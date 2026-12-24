@@ -432,6 +432,7 @@ dependencies = [
  "hayro",
  "rune",
  "rune-fs-watch",
+ "rune-json",
  "rune-kit",
  "win32job",
  "windows-registry",

@@ -11,8 +11,9 @@ publish = false
 hayro = { git = "https://github.com/LaurenzV/hayro", rev = "b2a41ae0ee82d0c7bc4e30e836bd71b717748058" }
 # A fork of https://github.com/anomalyco/rune at fe9b5cfd with one change: it keeps the images of
 # formulas in memory. Without it, a document with many formulas keeps the CPU busy.
-rune = { git = "https://github.com/junetech/rune", rev = "9dc18d29fd406cc3356f51c2005aeb38f600f916" }
+rune = { git = "https://github.com/junetech/rune", rev = "9dc18d29fd406cc3356f51c2005aeb38f600f916", features = ["native-file-dialog"] }
 rune-fs-watch = { git = "https://github.com/junetech/rune", rev = "9dc18d29fd406cc3356f51c2005aeb38f600f916" }
+rune-json = { git = "https://github.com/junetech/rune", rev = "9dc18d29fd406cc3356f51c2005aeb38f600f916" }
 rune-kit = { git = "https://github.com/junetech/rune", rev = "9dc18d29fd406cc3356f51c2005aeb38f600f916", default-features = false, features = ["code-editor", "markdown", "math", "syntax"] }
 win32job = "2.1.0"
 windows-registry = "0.6"

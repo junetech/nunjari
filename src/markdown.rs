@@ -14,6 +14,7 @@ use rune_kit::{Kit, Markdown};
 
 use crate::app::{App, Wake};
 use crate::document::Text;
+use crate::session::Place;
 use crate::source::{self, Loaded, Location};
 
 pub struct Rendered {
@@ -26,7 +27,7 @@ pub struct Rendered {
     /// An image has finished loading.
     image_ready: Arc<AtomicBool>,
     scroll: f32,
-    /// The block at the top of the window when the document left the screen. A long document is
+    /// The block at the top of the window. A long document that comes back to the screen is
     /// scrolled to it, because the heights of the blocks above are not known at first.
     top: Option<ScrollAnchor>,
     /// Set until the blocks exist again and the document has been scrolled to `top`.
@@ -43,9 +44,16 @@ pub enum Target {
 }
 
 impl Rendered {
-    pub fn new(at: &Location, key: &str, wake: Wake) -> Self {
+    pub fn new(at: &Location, key: &str, wake: Wake, place: &Place) -> Self {
         let image_ready = Arc::new(AtomicBool::new(false));
         let ready = image_ready.clone();
+        let (scroll, top) = match place {
+            Place::Rendered { scroll, top } => {
+                let top = top.as_ref();
+                (*scroll, top.map(|t| ScrollAnchor::new(t.0.as_str(), t.1)))
+            }
+            _ => (0.0, None),
+        };
         Rendered {
             key: format!("{key}-rendered"),
             folder: at.parent(),
@@ -55,8 +63,8 @@ impl Rendered {
             }))),
             held: Rc::default(),
             image_ready,
-            scroll: 0.0,
-            top: None,
+            scroll,
+            top,
             returning: false,
         }
     }
@@ -66,15 +74,29 @@ impl Rendered {
         self.image_ready.swap(false, Ordering::AcqRel)
     }
 
+    pub fn place(&self) -> Place {
+        let top = self.top.as_ref();
+        Place::Rendered {
+            scroll: self.scroll,
+            top: top.map(|t| (t.key.clone(), t.local_offset)),
+        }
+    }
+
     /// Remembers the place, and frees the images while something else is on screen.
     pub fn hide(&self, tx: &mut Tx) {
         self.held.borrow_mut().clear();
+        self.read_top(tx);
+    }
+
+    fn read_top(&self, tx: &mut Tx) {
         let key = self.key.clone();
         // The name that Rune gives the list of blocks. A short document has none.
-        tx.read_anchors("vblocks", 1, move |s: &mut App, anchors, _| {
+        tx.read_anchors("vblocks", 1, move |s: &mut App, anchors, tx| {
             if let Some(r) = s.find_rendered(&key) {
                 r.top = anchors.into_iter().next();
             }
+            // Nothing drawn by the view changed.
+            tx.live_only();
         });
     }
 
@@ -89,12 +111,15 @@ impl Rendered {
 
     fn scrolled(&mut self, y: f32, tx: &mut Tx) {
         self.scroll = y;
-        if let Some(top) = self.top.take_if(|_| self.returning) {
+        if std::mem::take(&mut self.returning)
+            && let Some(top) = self.top.clone()
+        {
             tx.scroll_to_anchor(top);
-        } else {
-            // Nothing drawn by the view changed.
-            tx.live_only();
+            return;
         }
+        self.read_top(tx);
+        // Nothing drawn by the view changed.
+        tx.live_only();
     }
 
     pub fn target(&self, link: &str) -> Target {
@@ -202,12 +227,12 @@ mod tests {
 
     #[test]
     fn opens_relative_files_and_web_pages_only() {
-        let folder = &Location::parse(r"C:\논문\절".as_ref());
-        let file = |p: &str| Target::File(Location::parse(p.as_ref()));
+        let folder = &Location::parse(r"C:\논문\절".as_ref(), None);
+        let file = |p: &str| Target::File(Location::parse(p.as_ref(), None));
         assert_eq!(target(folder, "a%20b.md#절"), file(r"C:\논문\절\a b.md"));
         assert_eq!(target(folder, "../그림/a.png"), file(r"C:\논문\그림\a.png"));
         assert_eq!(target(folder, "%EA%B0%80.md"), file(r"C:\논문\절\가.md"));
-        let server = Location::parse("server:/논문/절".as_ref());
+        let server = Location::parse("server:/논문/절".as_ref(), None);
         assert_eq!(
             target(&server, "../그림/a.png"),
             file("server:/논문/그림/a.png")

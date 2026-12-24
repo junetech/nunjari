@@ -5,9 +5,10 @@ use std::collections::HashMap;
 use rune::{El, Key, KeyEvent, Pixels, ScrollPos, Tx, col, el, row, text};
 use rune_kit::Kit;
 
-use crate::app::{App, BAR, Wake, button};
-use crate::layout::{Layout, Zoom, step};
+use crate::app::{App, BAR, Wake, button, note};
+use crate::layout::{Anchor, Layout, Zoom, step};
 use crate::render::{Event, Job, Renderer};
+use crate::session::Place;
 use crate::source::Location;
 use crate::watch::Watch;
 
@@ -35,10 +36,12 @@ pub struct Pdf {
     scroll: f32,
     page: usize,
     images: HashMap<usize, Image>,
+    /// Where to start, until the pages have been drawn once.
+    start: Option<Anchor>,
 }
 
 impl Pdf {
-    pub fn open(at: Location, key: String, wake: Wake) -> Self {
+    pub fn open(at: Location, key: String, wake: Wake, place: &Place) -> Self {
         // Watch first, so that no change after the first read is missed.
         let watch = Watch::start(&at, {
             let wake = wake.clone();
@@ -48,6 +51,14 @@ impl Pdf {
             Ok(r) => (Some(r), "여는 중입니다.".to_owned()),
             Err(e) => (None, format!("시작할 수 없습니다: {e}")),
         };
+        let (start, zoom) = match *place {
+            Place::Page {
+                page,
+                fraction,
+                zoom,
+            } => (Some(Anchor { page, fraction }), zoom),
+            _ => (None, None),
+        };
         Pdf {
             key,
             renderer,
@@ -55,7 +66,7 @@ impl Pdf {
             message: Some(message),
             document: 0,
             sizes: Vec::new(),
-            zoom: Zoom::FitWidth,
+            zoom: zoom.map_or(Zoom::FitWidth, Zoom::Factor),
             layout: Layout::default(),
             // The first drawing reports the real size.
             viewport: (900.0, 900.0),
@@ -63,6 +74,26 @@ impl Pdf {
             scroll: 0.0,
             page: 0,
             images: HashMap::new(),
+            start,
+        }
+    }
+
+    #[cfg(test)]
+    pub fn pages(&self) -> usize {
+        self.layout.pages.len()
+    }
+
+    pub fn place(&self) -> Place {
+        let Some(anchor) = self.start.or_else(|| self.layout.anchor(self.scroll)) else {
+            return Place::Start;
+        };
+        Place::Page {
+            page: anchor.page,
+            fraction: anchor.fraction,
+            zoom: match self.zoom {
+                Zoom::FitWidth => None,
+                Zoom::Factor(f) => Some(f),
+            },
         }
     }
 
@@ -75,10 +106,15 @@ impl Pdf {
         let anchor = self.layout.anchor(self.scroll);
         self.layout = new;
         if let Some(anchor) = anchor {
-            let limit = self.layout.height as f32 / self.scale - self.viewport.1;
-            self.scroll = self.layout.offset(anchor).min(limit).max(0.0);
-            tx.scroll_to_y(self.key.as_str(), self.scroll);
+            self.go(anchor, tx);
         }
+        self.page = self.layout.current(self.scroll, self.viewport.1);
+    }
+
+    fn go(&mut self, anchor: Anchor, tx: &mut Tx) {
+        let limit = self.layout.height as f32 / self.scale - self.viewport.1;
+        self.scroll = self.layout.offset(anchor).min(limit).max(0.0);
+        tx.scroll_to_y(self.key.as_str(), self.scroll);
         self.page = self.layout.current(self.scroll, self.viewport.1);
     }
 
@@ -124,6 +160,14 @@ impl Pdf {
     fn scrolled(&mut self, at: ScrollPos, tx: &mut Tx) {
         let viewport = (at.viewport[0], at.viewport[1]);
         self.scroll = at.offset[1];
+        if let Some(anchor) = self.start.take() {
+            // The first drawing: only now is the size of the window known.
+            self.viewport = viewport;
+            self.relayout(tx);
+            self.go(anchor, tx);
+            self.request();
+            return;
+        }
         if viewport != self.viewport {
             self.viewport = viewport;
             self.relayout(tx);
@@ -217,7 +261,7 @@ impl Pdf {
         let root = col().w_full().h_full().fill(k.c.bg_deep);
         if self.layout.pages.is_empty() {
             let message = self.message.clone().unwrap_or_default();
-            return root.center().child(text(message).color(k.c.text_base));
+            return root.center().child(note(k, message));
         }
         let pt = |px: u32| px as f32 / self.layout.scale;
         let mut pages = el().w(pt(self.layout.width)).h(pt(self.layout.height));

@@ -1,0 +1,332 @@
+//! Remembers the open tabs between two runs. The file holds paths and places, never the text of a
+//! document.
+
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::channel;
+use std::time::{Duration, Instant};
+
+use rune_json::{Value, json};
+
+use crate::source::Location;
+
+/// A drive that does not answer within this time does not hold up the start.
+const LONGEST_CHECK: Duration = Duration::from_millis(300);
+
+/// Where the reader was in a document.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum Place {
+    #[default]
+    Start,
+    Page {
+        /// Counted from 0.
+        page: usize,
+        /// How far down the page the top of the window is.
+        fraction: f32,
+        /// `None` fits the width.
+        zoom: Option<f32>,
+    },
+    /// The first line on screen, counted from 0. For Markdown this is a line of the source.
+    Line(usize),
+    /// How far a rendered Markdown document is scrolled.
+    Rendered {
+        scroll: f32,
+        /// The first block on screen of a long document, and how far down it the window starts.
+        top: Option<(String, f64)>,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Saved {
+    pub at: Location,
+    /// The changes of the work tree at `at`, rather than a file.
+    pub changes: bool,
+    pub place: Place,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Session {
+    pub folder: Option<Location>,
+    pub tabs: Vec<Saved>,
+    pub active: usize,
+}
+
+/// The file of the session. `None` when Windows does not name the folder.
+pub fn file() -> Option<PathBuf> {
+    let folder = std::env::var_os("LOCALAPPDATA").filter(|f| !f.is_empty())?;
+    Some(Path::new(&folder).join("Natjang").join("session.json"))
+}
+
+impl Session {
+    /// The session in `file`, or an empty one when there is none or it can't be understood.
+    pub fn read(file: &Path) -> Self {
+        let text = std::fs::read_to_string(file).unwrap_or_default();
+        Self::parse(&text).unwrap_or_default()
+    }
+
+    /// Writes a new file and puts it in place of the old one, so that the file is never half
+    /// written.
+    pub fn write(&self, file: &Path) -> std::io::Result<()> {
+        if let Some(folder) = file.parent() {
+            std::fs::create_dir_all(folder)?;
+        }
+        let new = file.with_extension("new");
+        std::fs::write(&new, self.text())?;
+        std::fs::rename(new, file)
+    }
+
+    fn text(&self) -> String {
+        let tabs: Vec<Value> = self.tabs.iter().filter_map(write_tab).collect();
+        json!({
+            "folder": self.folder.as_ref().and_then(write_location),
+            "active": self.active as u64,
+            "tabs": tabs,
+        })
+        .to_string()
+    }
+
+    fn parse(text: &str) -> Option<Self> {
+        let value = rune_json::parse_owned(text).ok()?;
+        let tabs = value.get("tabs")?.as_array()?;
+        Some(Session {
+            folder: value.get("folder").and_then(read_location),
+            tabs: tabs.iter().filter_map(read_tab).collect(),
+            active: number(&value, "active").unwrap_or_default(),
+        })
+    }
+
+    /// Leaves out the files of this computer that no longer exist. A file on a drive that is not
+    /// there or does not answer stays, and so does every file on a server.
+    pub fn without_missing(mut self) -> Self {
+        let (tx, rx) = channel();
+        let mut paths: Vec<(usize, PathBuf)> = Vec::new();
+        for (i, tab) in self.tabs.iter().enumerate() {
+            if let Location::Local(path) = &tab.at {
+                paths.push((i, path.clone()));
+            }
+        }
+        if let Some(Location::Local(path)) = &self.folder {
+            paths.push((usize::MAX, path.clone()));
+        }
+        let mut waiting = 0;
+        for (i, path) in paths {
+            let tx = tx.clone();
+            // A thread for each file: one slow drive must not hide the answers of the others.
+            let spawned = std::thread::Builder::new().spawn(move || {
+                let _ = tx.send((i, is_missing(&path)));
+            });
+            waiting += usize::from(spawned.is_ok());
+        }
+        let start = Instant::now();
+        let mut missing = Vec::new();
+        for _ in 0..waiting {
+            let left = LONGEST_CHECK.saturating_sub(start.elapsed());
+            match rx.recv_timeout(left) {
+                Ok((i, true)) => missing.push(i),
+                Ok((_, false)) => {}
+                Err(_) => break,
+            }
+        }
+        if missing.contains(&usize::MAX) {
+            self.folder = None;
+        }
+        let before = missing.iter().filter(|&&i| i < self.active).count();
+        self.active -= before.min(self.active);
+        let mut i = 0;
+        self.tabs.retain(|_| {
+            i += 1;
+            !missing.contains(&(i - 1))
+        });
+        self.active = self.active.min(self.tabs.len().saturating_sub(1));
+        self
+    }
+}
+
+/// Whether the drive is there and the file is not.
+fn is_missing(path: &Path) -> bool {
+    let gone =
+        |p: &Path| std::fs::metadata(p).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
+    gone(path) && path.ancestors().last().is_some_and(|root| root.exists())
+}
+
+fn number(value: &Value, key: &str) -> Option<usize> {
+    value.get(key)?.as_u64()?.try_into().ok()
+}
+
+fn real(value: &Value, key: &str) -> Option<f64> {
+    let value = value.get(key)?;
+    let number = match value {
+        Value::Float(f) => *f,
+        _ => value.as_i64()? as f64,
+    };
+    Some(number).filter(|n| n.is_finite())
+}
+
+/// `None` for a path that is not Unicode, which JSON can't hold.
+fn write_location(at: &Location) -> Option<Value> {
+    Some(match at {
+        Location::Local(path) => json!({ "path": path.to_str()? }),
+        Location::Remote { host, path } => json!({ "host": host, "path": path }),
+    })
+}
+
+fn read_location(value: &Value) -> Option<Location> {
+    let path = value.get("path")?.as_str()?;
+    match value.get("host") {
+        None => {
+            let path = PathBuf::from(path);
+            path.is_absolute().then_some(Location::Local(path))
+        }
+        Some(host) => Location::remote(host.as_str()?, path),
+    }
+}
+
+fn write_tab(tab: &Saved) -> Option<Value> {
+    let place = match &tab.place {
+        Place::Start => Value::Null,
+        Place::Page {
+            page,
+            fraction,
+            zoom,
+        } => json!({ "page": *page as u64, "fraction": *fraction, "zoom": *zoom }),
+        Place::Line(line) => json!({ "line": *line as u64 }),
+        Place::Rendered { scroll, top } => {
+            let (block, offset) = top.clone().unzip();
+            json!({ "scroll": *scroll, "block": block, "offset": offset })
+        }
+    };
+    Some(json!({ "at": write_location(&tab.at)?, "changes": tab.changes, "place": place }))
+}
+
+fn read_tab(value: &Value) -> Option<Saved> {
+    let place = value.get("place").and_then(|p| {
+        if let Some(page) = number(p, "page") {
+            return Some(Place::Page {
+                page,
+                fraction: real(p, "fraction")? as f32,
+                zoom: real(p, "zoom").map(|z| z as f32),
+            });
+        }
+        if let Some(line) = number(p, "line") {
+            return Some(Place::Line(line));
+        }
+        let block = p.get("block").and_then(Value::as_str);
+        Some(Place::Rendered {
+            scroll: real(p, "scroll")? as f32,
+            top: block.map(str::to_owned).zip(real(p, "offset")),
+        })
+    });
+    Some(Saved {
+        at: read_location(value.get("at")?)?,
+        changes: matches!(value.get("changes"), Some(Value::Bool(true))),
+        place: place.unwrap_or_default(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::render::tests::TempDir;
+
+    fn saved(at: Location, place: Place) -> Saved {
+        Saved {
+            at,
+            changes: false,
+            place,
+        }
+    }
+
+    #[test]
+    fn a_session_comes_back_as_it_was() {
+        let dir = TempDir::new("session");
+        let file = dir.0.join("없던 폴더").join("session.json");
+        let local = Location::Local(r"C:\논문 \ a.pdf".into());
+        let remote = Location::remote("server", "/논문/\"b\" \\.md").unwrap();
+        let page = Place::Page {
+            page: 3,
+            fraction: 0.25,
+            zoom: Some(1.5),
+        };
+        let fitted = Place::Page {
+            page: 0,
+            fraction: -0.5,
+            zoom: None,
+        };
+        let long = Place::Rendered {
+            scroll: 1234.0,
+            top: Some(("b12".into(), 7.5)),
+        };
+        let short = Place::Rendered {
+            scroll: 10.5,
+            top: None,
+        };
+        let mut changes = saved(Location::Local(r"C:\논문".into()), Place::Start);
+        changes.changes = true;
+        let session = Session {
+            folder: Location::remote("server", "/논문"),
+            tabs: vec![
+                saved(local.clone(), page),
+                saved(local, fitted),
+                saved(remote.clone(), long),
+                saved(remote.clone(), short),
+                saved(remote, Place::Line(41)),
+                changes,
+            ],
+            active: 2,
+        };
+        // Twice: the second time there is a file to replace.
+        for _ in 0..2 {
+            session.write(&file).unwrap();
+            assert_eq!(Session::read(&file), session);
+        }
+        let names = std::fs::read_dir(file.parent().unwrap()).unwrap();
+        assert_eq!(names.count(), 1);
+    }
+
+    #[test]
+    fn a_broken_file_gives_an_empty_session() {
+        let dir = TempDir::new("broken");
+        let file = dir.0.join("session.json");
+        assert_eq!(Session::read(&file), Session::default());
+        for text in ["", "{", "[]", "{\"tabs\":3}"] {
+            std::fs::write(&file, text).unwrap();
+            assert_eq!(Session::read(&file), Session::default(), "{text}");
+        }
+        // One tab that can't be understood does not cost the others. `ssh` would read the host of
+        // the second one as an option.
+        let text = r#"{"tabs":[{"at":{}},{"at":{"host":"-oX","path":"/a"}},
+            {"at":{"path":"C:\\a.txt"},"place":{"line":-1}}],"active":9}"#;
+        std::fs::write(&file, text).unwrap();
+        let tabs = Session::read(&file).tabs;
+        let only = saved(Location::Local(r"C:\a.txt".into()), Place::Start);
+        assert_eq!(tabs, [only]);
+    }
+
+    #[test]
+    fn missing_files_are_left_out() {
+        let dir = TempDir::new("missing");
+        let here = |name: &str| {
+            let path = dir.0.join(name);
+            std::fs::write(&path, "").unwrap();
+            saved(Location::Local(path), Place::Start)
+        };
+        let (a, b) = (here("a"), here("b"));
+        let gone = saved(Location::Local(dir.0.join("c")), Place::Start);
+        let free = ('D'..='Z')
+            .rev()
+            .find(|d| !Path::new(&format!("{d}:\\")).exists());
+        let away = saved(
+            Location::Local(format!("{}:\\a", free.unwrap()).into()),
+            Place::Start,
+        );
+        let server = saved(Location::remote("server", "/a").unwrap(), Place::Start);
+        let session = Session {
+            folder: Some(gone.at.clone()),
+            tabs: vec![gone, a.clone(), away.clone(), b.clone(), server.clone()],
+            active: 3,
+        };
+        let left = session.without_missing();
+        assert_eq!(left.folder, None);
+        assert_eq!(left.tabs, [a, away, b.clone(), server]);
+        assert_eq!(left.tabs[left.active], b);
+    }
+}

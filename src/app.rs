@@ -1,8 +1,12 @@
 //! The window: a folder's file list, tabs, and the viewer of the tab on screen.
 
+use std::path::PathBuf;
 use std::sync::Arc;
 
-use rune::{Cx, El, GrowthSpec, Key, KeyEvent, ScrollSpec, Tx, Waker, col, el, row, text};
+use rune::{
+    Cx, El, FileDialogOptions, GrowthSpec, Key, KeyEvent, LaunchArgs, PopupItem, PopupMenu,
+    ScrollSpec, Tx, Waker, col, el, row, text,
+};
 use rune_kit::diff::DiffState;
 use rune_kit::{Kit, math};
 
@@ -10,6 +14,8 @@ use crate::changes::{Changes, Item, Other, status_name};
 use crate::folder::Folder;
 use crate::markdown::{Rendered, Target};
 use crate::pdf::Pdf;
+use crate::servers::Servers;
+use crate::session::{Place, Saved, Session};
 use crate::source::Location;
 use crate::text::TextView;
 use crate::watch;
@@ -18,23 +24,46 @@ pub type Wake = Arc<dyn Fn() + Send + Sync>;
 
 pub const BAR: f32 = 40.0;
 const SIDE: f32 = 260.0;
-const ROW: f32 = 26.0;
+pub const ROW: f32 = 26.0;
+
+const ADD: &str = "탭 추가";
+const FILES: &str = "파일 열기";
+const FOLDER: &str = "폴더 열기";
+const SERVER: &str = "서버에서 열기";
 
 enum Viewer {
     Pdf(Box<Pdf>),
     Text(Box<TextView>),
     Changes(Box<Changes>),
+    Servers(Box<Servers>),
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    File,
+    /// The changes of the work tree in the folder.
+    Changes,
+    /// Chooses a file on a server. There is at most one, and the session leaves it out.
+    Servers,
 }
 
 struct Tab {
     id: u64,
+    kind: Kind,
     path: Location,
-    viewer: Viewer,
+    /// Where to start once the tab is on screen for the first time.
+    place: Place,
+    /// Exists once the tab has been on screen.
+    viewer: Option<Viewer>,
 }
 
 pub struct App {
-    /// The path from the command line, until the window exists.
-    start: Option<Location>,
+    /// The paths from the command line, until the window exists.
+    start: Vec<Location>,
+    /// Where the session is kept. `None` keeps none.
+    store: Option<PathBuf>,
+    /// What the file of the session holds.
+    stored: Session,
     wake: Option<Wake>,
     folder: Option<Folder>,
     /// The list on the left shows the changed files.
@@ -44,66 +73,97 @@ pub struct App {
     tabs: Vec<Tab>,
     /// The tab on screen.
     active: usize,
+    /// What the title bar shows.
+    title: String,
     next_id: u64,
+    /// The server and its folder that were on screen last.
+    server: Option<(String, String)>,
     /// Tells when formulas have been drawn.
     math: math::Client,
 }
 
 impl App {
-    pub fn new(start: Option<Location>) -> Self {
+    pub fn new(store: Option<PathBuf>, start: Vec<Location>) -> Self {
         App {
             start,
+            store,
+            stored: Session::default(),
             wake: None,
             folder: None,
             list_changes: false,
             no_diff: DiffState::new(Vec::new()),
             tabs: Vec::new(),
             active: 0,
+            title: String::new(),
             next_id: 0,
+            server: None,
             math: math::Client::default(),
         }
     }
 
+    fn viewer(&self) -> Option<&Viewer> {
+        self.tabs.get(self.active)?.viewer.as_ref()
+    }
+
+    fn viewer_mut(&mut self) -> Option<&mut Viewer> {
+        self.tabs.get_mut(self.active)?.viewer.as_mut()
+    }
+
+    /// The PDF on screen.
     pub fn pdf(&mut self) -> Option<&mut Pdf> {
-        match &mut self.tabs.get_mut(self.active)?.viewer {
-            Viewer::Pdf(p) => Some(p),
+        match self.viewer_mut() {
+            Some(Viewer::Pdf(p)) => Some(p),
             _ => None,
         }
     }
 
     pub fn text(&mut self) -> Option<&mut TextView> {
-        match &mut self.tabs.get_mut(self.active)?.viewer {
-            Viewer::Text(t) => Some(t),
+        match self.viewer_mut() {
+            Some(Viewer::Text(t)) => Some(t),
             _ => None,
         }
     }
 
-    /// Finds a Markdown document in any tab.
+    /// The Markdown document whose element has `key`, also in a tab that is not on screen.
     pub fn find_rendered(&mut self, key: &str) -> Option<&mut Rendered> {
         self.tabs.iter_mut().find_map(|t| match &mut t.viewer {
-            Viewer::Text(t) => t.find_rendered(key),
+            Some(Viewer::Text(t)) => t.find_rendered(key),
             _ => None,
         })
     }
 
     pub fn shown_text(&self) -> Option<&TextView> {
-        match &self.tabs.get(self.active)?.viewer {
-            Viewer::Text(t) => Some(t),
+        match self.viewer() {
+            Some(Viewer::Text(t)) => Some(t),
             _ => None,
         }
     }
 
-    /// The changes that are not committed, on screen or not. There is one such tab at most.
+    pub fn servers(&mut self) -> Option<&mut Servers> {
+        match self.viewer_mut() {
+            Some(Viewer::Servers(s)) => Some(s),
+            _ => None,
+        }
+    }
+
+    pub fn shown_servers(&self) -> Option<&Servers> {
+        match self.viewer() {
+            Some(Viewer::Servers(s)) => Some(s),
+            _ => None,
+        }
+    }
+
+    /// The changes, also while another tab is on screen.
     pub fn changes(&self) -> Option<&Changes> {
         self.tabs.iter().find_map(|t| match &t.viewer {
-            Viewer::Changes(c) => Some(&**c),
+            Some(Viewer::Changes(c)) => Some(&**c),
             _ => None,
         })
     }
 
     pub fn changes_mut(&mut self) -> Option<&mut Changes> {
         self.tabs.iter_mut().find_map(|t| match &mut t.viewer {
-            Viewer::Changes(c) => Some(&mut **c),
+            Some(Viewer::Changes(c)) => Some(&mut **c),
             _ => None,
         })
     }
@@ -113,64 +173,139 @@ impl App {
     }
 
     pub fn diff_mut(&mut self) -> &mut DiffState {
-        match self.changes_tab() {
-            Some(i) => match &mut self.tabs[i].viewer {
-                Viewer::Changes(c) => c.state_mut(),
-                _ => &mut self.no_diff,
-            },
+        let changes = self.tabs.iter_mut().find_map(|t| match &mut t.viewer {
+            Some(Viewer::Changes(c)) => Some(c),
+            _ => None,
+        });
+        match changes {
+            Some(c) => c.state_mut(),
             None => &mut self.no_diff,
         }
     }
 
-    fn changes_tab(&self) -> Option<usize> {
-        let is = |t: &Tab| matches!(t.viewer, Viewer::Changes(_));
-        self.tabs.iter().position(is)
+    fn tab_of(&self, kind: Kind) -> Option<usize> {
+        self.tabs.iter().position(|t| t.kind == kind)
     }
 
     fn show_changes(&mut self, tx: &mut Tx) {
-        let index = match (self.changes_tab(), &self.folder, &self.wake) {
-            (Some(i), ..) => i,
-            (None, Some(folder), Some(wake)) => {
+        let index = match (self.tab_of(Kind::Changes), &self.folder) {
+            (Some(i), _) => i,
+            (None, Some(folder)) => {
                 let path = folder.root().to_owned();
-                let changes = Changes::open(path.clone(), wake.clone());
-                self.push(path, |_| Viewer::Changes(Box::new(changes)))
+                self.push(Kind::Changes, path, Place::Start)
             }
             _ => return,
         };
         self.open_tab(index, tx);
         self.list_changes = true;
+        self.save();
     }
 
-    /// Adds a tab for `path`, or finds the one that has it. Returns its index.
+    /// Adds a tab for the file at `path`, or finds the one that has it. Returns its index.
     fn add(&mut self, path: Location) -> usize {
-        if let Some(i) = self.tabs.iter().position(|t| t.path == path) {
-            return i;
+        let is = |t: &Tab| t.kind == Kind::File && t.path == path;
+        match self.tabs.iter().position(is) {
+            Some(i) => i,
+            None => self.push(Kind::File, path, Place::Start),
         }
-        let Some(wake) = self.wake.clone() else {
-            return self.active;
-        };
-        let is_pdf = path.has_extension(&["pdf"]);
-        self.push(path.clone(), |key| {
-            if is_pdf {
-                Viewer::Pdf(Box::new(Pdf::open(path, key, wake)))
-            } else {
-                Viewer::Text(Box::new(TextView::open(path, key, wake)))
-            }
-        })
     }
 
-    fn push(&mut self, path: Location, viewer: impl FnOnce(String) -> Viewer) -> usize {
+    fn push(&mut self, kind: Kind, path: Location, place: Place) -> usize {
         let id = self.next_id;
         self.next_id += 1;
-        let viewer = viewer(format!("document{id}"));
-        self.tabs.push(Tab { id, path, viewer });
+        self.tabs.push(Tab {
+            id,
+            kind,
+            path,
+            place,
+            viewer: None,
+        });
         self.tabs.len() - 1
+    }
+
+    /// Starts the viewer of the tab on screen, which reads the file and watches it.
+    fn start_viewer(&mut self) {
+        let (Some(tab), Some(wake)) = (self.tabs.get_mut(self.active), &self.wake) else {
+            return;
+        };
+        if tab.viewer.is_some() {
+            return;
+        }
+        let (path, wake) = (tab.path.clone(), wake.clone());
+        let key = format!("document{}", tab.id);
+        tab.viewer = Some(match tab.kind {
+            Kind::Changes => Viewer::Changes(Box::new(Changes::open(path, wake))),
+            Kind::Servers => Viewer::Servers(Box::new(Servers::open(self.server.clone(), wake))),
+            Kind::File if path.has_extension(&["pdf"]) => {
+                Viewer::Pdf(Box::new(Pdf::open(path, key, wake, &tab.place)))
+            }
+            Kind::File => Viewer::Text(Box::new(TextView::open(path, key, wake, &tab.place))),
+        });
+    }
+
+    /// Opens files in tabs, and a folder in the list on the left. Shows the last of them.
+    pub fn open(&mut self, paths: Vec<Location>, tx: &mut Tx) {
+        let mut last = None;
+        for path in paths {
+            if path.is_folder() {
+                self.open_folder(path, tx);
+            } else {
+                last = Some(self.add(path));
+            }
+        }
+        if let Some(i) = last {
+            self.open_tab(i, tx);
+        }
+        self.save();
+    }
+
+    /// Opens one file. A file from a list has been seen to be one, whatever its name.
+    pub fn open_file(&mut self, path: Location, tx: &mut Tx) {
+        let i = self.add(path);
+        self.open_tab(i, tx);
+        self.save();
+    }
+
+    fn open_folder(&mut self, path: Location, tx: &mut Tx) {
+        let Some(wake) = self.wake.clone() else {
+            return;
+        };
+        // The changes belong to the folder.
+        if let Some(i) = self.tab_of(Kind::Changes)
+            && self.tabs[i].path != path
+        {
+            self.close(i, tx);
+        }
+        self.folder = Some(Folder::open(path, wake));
+        self.save();
+    }
+
+    fn close_folder(&mut self, tx: &mut Tx) {
+        self.folder = None;
+        if let Some(i) = self.tab_of(Kind::Changes) {
+            self.close(i, tx);
+        }
+        self.save();
+    }
+
+    /// Opens what was chosen on a server, in place of the tab where it was chosen.
+    pub fn open_from_server(&mut self, path: Location, folder: bool, tx: &mut Tx) {
+        self.server = self.servers().and_then(|s| s.place());
+        if folder {
+            self.open_folder(path, tx);
+        } else {
+            self.open_file(path, tx);
+        }
+        if let Some(i) = self.tab_of(Kind::Servers) {
+            self.close(i, tx);
+        }
     }
 
     /// Shows a tab that may be new.
     fn open_tab(&mut self, index: usize, tx: &mut Tx) {
-        if self.tabs.len() == 1 {
-            // The first tab is active without having been shown.
+        if self.viewer().is_none() {
+            // The active tab has not been shown, as when there was none before.
+            self.active = index;
             self.show(tx);
         } else {
             self.activate(index, tx);
@@ -188,8 +323,7 @@ impl App {
                 let _ = tx.open_url(link);
             }
             Target::File(path) if !matches!(&path, Location::Local(p) if p.is_dir()) => {
-                let i = self.add(path);
-                self.activate(i, tx);
+                self.open_file(path, tx);
             }
             Target::File(_) | Target::Refused => {}
         }
@@ -199,20 +333,22 @@ impl App {
         if index == self.active {
             return;
         }
-        match self.tabs.get_mut(self.active).map(|t| &mut t.viewer) {
+        match self.viewer_mut() {
             Some(Viewer::Pdf(p)) => p.hide(),
             Some(Viewer::Text(t)) => t.hide(tx),
-            Some(Viewer::Changes(_)) | None => {}
+            Some(Viewer::Changes(_) | Viewer::Servers(_)) | None => {}
         }
         self.active = index;
         self.show(tx);
     }
 
     fn show(&mut self, tx: &mut Tx) {
-        if let Some(tab) = self.tabs.get(self.active) {
-            tx.scroll_into_view(format!("tab{}", tab.id));
-        }
-        match self.tabs.get_mut(self.active).map(|t| &mut t.viewer) {
+        self.start_viewer();
+        let Some(tab) = self.tabs.get_mut(self.active) else {
+            return;
+        };
+        tx.scroll_into_view(format!("tab{}", tab.id));
+        match &mut tab.viewer {
             Some(Viewer::Pdf(p)) => {
                 p.show(tx);
                 p.poll(tx);
@@ -225,6 +361,8 @@ impl App {
                 c.show(tx);
                 self.list_changes = true;
             }
+            // Its answers are taken at the next drawing.
+            Some(Viewer::Servers(_)) => tx.request_poll(),
             None => {}
         }
     }
@@ -233,28 +371,147 @@ impl App {
         if index >= self.tabs.len() {
             return;
         }
+        if let Some(Viewer::Servers(s)) = &self.tabs[index].viewer {
+            self.server = s.place().or(self.server.take());
+        }
         self.tabs.remove(index);
-        self.list_changes &= self.changes_tab().is_some();
+        self.list_changes &= self.tab_of(Kind::Changes).is_some();
         if index < self.active {
             self.active -= 1;
         } else if index == self.active {
             self.active = index.min(self.tabs.len().saturating_sub(1));
             self.show(tx);
         }
+        self.save();
+    }
+
+    /// Opens a dialog of Windows, or the list of servers.
+    fn choose(&mut self, what: &str, tx: &mut Tx) {
+        let options = |title: &str| FileDialogOptions {
+            title: title.to_owned(),
+            ..FileDialogOptions::default()
+        };
+        let local = |paths: Vec<PathBuf>| paths.into_iter().map(Location::Local).collect();
+        // A dialog that can't be shown opens nothing, as one that is cancelled.
+        match what {
+            FILES => tx.open_files(options("파일 열기"), move |s: &mut App, chosen, tx| {
+                if let Ok(Some(paths)) = chosen {
+                    s.open(local(paths), tx);
+                }
+            }),
+            FOLDER => tx.open_folder(options("폴더 열기"), move |s: &mut App, chosen, tx| {
+                if let Ok(Some(path)) = chosen {
+                    s.open(local(vec![path]), tx);
+                }
+            }),
+            SERVER => {
+                let i = self.tab_of(Kind::Servers).unwrap_or_else(|| {
+                    self.push(Kind::Servers, Location::Local(PathBuf::new()), Place::Start)
+                });
+                self.open_tab(i, tx);
+            }
+            _ => {}
+        }
+    }
+
+    fn session(&self) -> Session {
+        let mut session = Session {
+            folder: self.folder.as_ref().map(|f| f.root().to_owned()),
+            ..Session::default()
+        };
+        for (i, tab) in self.tabs.iter().enumerate() {
+            if tab.kind == Kind::Servers {
+                continue;
+            }
+            if i <= self.active {
+                session.active = session.tabs.len();
+            }
+            session.tabs.push(Saved {
+                at: tab.path.clone(),
+                changes: tab.kind == Kind::Changes,
+                place: match &tab.viewer {
+                    Some(Viewer::Pdf(p)) => p.place(),
+                    Some(Viewer::Text(t)) => t.place(),
+                    Some(Viewer::Changes(_) | Viewer::Servers(_)) => Place::Start,
+                    None => tab.place.clone(),
+                },
+            });
+        }
+        session
+    }
+
+    /// Writes the session if it has changed. Called when a tab or a folder opens or closes, and at
+    /// the end: never while nothing happens.
+    fn save(&mut self) {
+        let Some(file) = &self.store else { return };
+        let session = self.session();
+        // A session that can't be written costs the next start its tabs, and nothing else.
+        if session != self.stored && session.write(file).is_ok() {
+            self.stored = session;
+        }
+    }
+
+    fn restore(&mut self, session: Session) {
+        self.stored = session.clone();
+        let session = session.without_missing();
+        if let (Some(path), Some(wake)) = (session.folder, &self.wake) {
+            self.folder = Some(Folder::open(path, wake.clone()));
+        }
+        for tab in session.tabs {
+            let kind = if tab.changes {
+                Kind::Changes
+            } else {
+                Kind::File
+            };
+            self.push(kind, tab.at, tab.place);
+        }
+        self.active = session.active;
     }
 }
 
 pub fn setup(s: &mut App, wake: Waker) {
     s.math.set_waker(wake.clone());
-    let wake: Wake = Arc::new(move || wake());
-    s.wake = Some(wake.clone());
-    match s.start.take() {
-        Some(path) if path.is_folder() => s.folder = Some(Folder::open(path, wake)),
-        Some(path) => {
-            s.add(path);
+    s.begin(Arc::new(move || wake()));
+}
+
+impl App {
+    /// Opens the tabs of the last session and what the command line names. Only the tab on screen
+    /// is read.
+    fn begin(&mut self, wake: Wake) {
+        self.wake = Some(wake.clone());
+        if let Some(file) = &self.store {
+            let session = Session::read(file);
+            self.restore(session);
         }
-        None => {}
+        for path in std::mem::take(&mut self.start) {
+            if path.is_folder() {
+                if let Some(i) = self.tab_of(Kind::Changes)
+                    && self.tabs[i].path != path
+                {
+                    self.tabs.remove(i);
+                    self.active -= usize::from(i < self.active);
+                    self.active = self.active.min(self.tabs.len().saturating_sub(1));
+                }
+                self.folder = Some(Folder::open(path, wake.clone()));
+            } else {
+                self.active = self.add(path);
+            }
+        }
+        self.start_viewer();
+        self.list_changes = matches!(self.viewer(), Some(Viewer::Changes(_)));
+        self.save();
     }
+}
+
+/// Opens what a later start of Natjang was asked to open.
+pub fn on_open_args(s: &mut App, launch: LaunchArgs, tx: &mut Tx) {
+    let folder = launch.cwd();
+    let paths = launch.args().iter().map(|a| Location::parse(a, folder));
+    s.open(paths.collect(), tx);
+}
+
+pub fn on_quit(s: &mut App, _: &mut Tx) {
+    s.save();
 }
 
 /// While the window is hidden nothing is handled: files that change are read once it is visible.
@@ -264,35 +521,58 @@ pub fn poll(s: &mut App, _: f64, tx: &mut Tx) -> bool {
         return false;
     }
     let listed = s.folder.as_mut().is_some_and(Folder::poll);
-    let shown = match s.tabs.get_mut(s.active).map(|t| &mut t.viewer) {
+    let mut found = None;
+    let shown = match s.viewer_mut() {
         Some(Viewer::Pdf(p)) => p.poll(tx),
         Some(Viewer::Text(t)) => t.poll(tx),
+        Some(Viewer::Servers(v)) => {
+            let (changed, file) = v.poll();
+            found = file;
+            changed
+        }
         Some(Viewer::Changes(_)) | None => false,
     };
+    if let Some(path) = found {
+        s.open_from_server(path, false, tx);
+    }
     // The list on the left can show them while another tab is active.
     let compared = s.changes_mut().is_some_and(|c| c.poll(tx));
     let drawn = s.math.changed();
+    let title = match s.tabs.get(s.active) {
+        Some(tab) => format!("{} - Natjang", title(tab)),
+        None => "Natjang".to_owned(),
+    };
+    if s.title != title {
+        tx.set_title(title.as_str());
+        s.title = title;
+    }
     listed || shown || compared || drawn
 }
 
 pub fn on_key(s: &mut App, key: &KeyEvent, tx: &mut Tx) -> bool {
     match key.key {
         Key::Command('w') => s.close(s.active, tx),
+        Key::Command('o') => s.choose(FILES, tx),
         Key::Tab if key.mods.cmd || key.mods.ctrl => {
             let count = s.tabs.len().max(1);
             let step = if key.mods.shift { count - 1 } else { 1 };
             s.activate((s.active + step) % count, tx);
         }
         _ => {
-            return match s.tabs.get_mut(s.active).map(|t| &mut t.viewer) {
+            return match s.viewer_mut() {
                 Some(Viewer::Pdf(p)) => p.on_key(key, tx),
                 Some(Viewer::Text(t)) => t.on_key(key, tx),
                 Some(Viewer::Changes(c)) => c.on_key(key, tx),
-                None => false,
+                Some(Viewer::Servers(_)) | None => false,
             };
         }
     }
     true
+}
+
+/// Text in place of a document. A long one continues on the next line.
+pub fn note(k: &Kit, message: String) -> El {
+    text(message).max_w(600.0).color(k.c.text_base)
 }
 
 pub fn button(k: &Kit, help: &'static str, label: &'static str) -> El {
@@ -306,34 +586,48 @@ pub fn button(k: &Kit, help: &'static str, label: &'static str) -> El {
 }
 
 fn title(tab: &Tab) -> String {
-    if let Viewer::Changes(_) = tab.viewer {
-        return "변경 내용".to_owned();
+    match tab.kind {
+        Kind::File => tab.path.name(),
+        Kind::Changes => "변경 내용".to_owned(),
+        Kind::Servers => SERVER.to_owned(),
     }
-    tab.path.name()
 }
 
 pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     let dark = cx.system_dark();
     let k = Kit::neutral(dark);
-    let document = match s.tabs.get(s.active).map(|t| &t.viewer) {
+    let document = match s.viewer() {
         Some(Viewer::Pdf(p)) => p.view(&k),
         Some(Viewer::Text(t)) => t.view(&k, dark),
         Some(Viewer::Changes(c)) => c.view(s, &k),
+        Some(Viewer::Servers(v)) => v.view(&k, dark),
         None => {
             let message = match s.folder {
                 Some(_) => "왼쪽 목록에서 파일을 고르면 여기에 표시합니다.",
-                None => "사용법: natjang <파일 또는 폴더 경로>",
+                None => "파일이나 폴더를 이 창에 끌어다 놓아도 열립니다.",
             };
+            let choice = |what: &'static str| {
+                button(&k, what, what)
+                    .fill(k.c.bg_base)
+                    .radius(4.0)
+                    .on_press(move |s: &mut App, tx: &mut Tx| s.choose(what, tx))
+            };
+            let choices = row()
+                .gap(12.0)
+                .child(choice(FILES))
+                .child(choice(FOLDER))
+                .child(choice(SERVER));
             col()
                 .w_full()
                 .h_full()
                 .center()
+                .gap(16.0)
+                .child(choices)
                 .child(text(message).color(k.c.text_muted))
         }
     };
     let mut main = col().grow(1.0).min_w(0.0).h_full();
-    // One file on its own needs no tabs.
-    if s.folder.is_some() || s.tabs.len() > 1 {
+    if s.folder.is_some() || !s.tabs.is_empty() {
         main = main.child(tabs(s, &k));
     }
     main = main.child(col().w_full().grow(1.0).min_h(0.0).child(document));
@@ -342,16 +636,19 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         root = root.child(side(s, folder, &k, dark));
     }
     root.on_window_focus(|s: &mut App, focused, _| {
-        let shown = s.list_changes || s.changes_tab() == Some(s.active);
+        let shown = s.list_changes || s.tab_of(Kind::Changes) == Some(s.active);
         if let Some(c) = s.changes_mut().filter(|_| focused && shown) {
             c.refresh();
         }
+    })
+    .on_drop_files(|s: &mut App, paths, tx| {
+        s.open(paths.iter().cloned().map(Location::Local).collect(), tx);
     })
     .child(main)
 }
 
 fn tabs(s: &App, k: &Kit) -> El {
-    let mut strip = row().key("tabs").w_full().h(BAR).scroll_x().fill(k.c.page);
+    let mut strip = row().key("tabs").shrink().min_w(0.0).h(BAR).scroll_x();
     for (i, tab) in s.tabs.iter().enumerate() {
         let (id, title) = (tab.id, title(tab));
         let on = i == s.active;
@@ -382,6 +679,11 @@ fn tabs(s: &App, k: &Kit) -> El {
             .h_full()
             .px(6.0)
             .items_center()
+            .on_middle_press(move |s: &mut App, tx: &mut Tx| {
+                if let Some(i) = index(s) {
+                    s.close(i, tx);
+                }
+            })
             .child(label)
             .child(close);
         if on {
@@ -389,7 +691,23 @@ fn tabs(s: &App, k: &Kit) -> El {
         }
         strip = strip.child(tab);
     }
-    strip
+    let add = button(k, ADD, "+").on_press(|_: &mut App, tx: &mut Tx| {
+        let item = |what: &str| PopupItem::new(what, what);
+        let menu = PopupMenu::new().items([FILES, FOLDER, SERVER].map(item));
+        tx.popup_menu(menu, ADD, |s: &mut App, what, tx| {
+            if let Some(what) = what {
+                s.choose(what, tx);
+            }
+        });
+    });
+    // Beside the tabs, so that it stays in sight when they do not fit.
+    row()
+        .w_full()
+        .h(BAR)
+        .items_center()
+        .fill(k.c.page)
+        .child(strip)
+        .child(add)
 }
 
 fn side(s: &App, folder: &Folder, k: &Kit, dark: bool) -> El {
@@ -454,11 +772,12 @@ fn side(s: &App, folder: &Folder, k: &Kit, dark: bool) -> El {
             stick_bottom: false,
         })
         .child(rows);
+    let close = button(k, "폴더 닫기", "×").on_press(|s: &mut App, tx: &mut Tx| s.close_folder(tx));
     let mut side = col()
         .w(SIDE)
         .h_full()
         .fill(k.c.page)
-        .child(head.child(refresh));
+        .child(head.child(refresh).child(el().grow(1.0)).child(close));
     if let Some(message) = folder.message().filter(|_| changes.is_none()) {
         side = side.child(
             col()
@@ -499,8 +818,7 @@ fn file(s: &App, i: usize, k: &Kit) -> El {
                 folder.toggle(&path);
             } else {
                 let path = folder.full_path(&path);
-                let i = s.add(path);
-                s.open_tab(i, tx);
+                s.open_file(path, tx);
             }
         })
         .child(col().w(16.0).child(text(mark).color(k.c.text_muted)))
@@ -540,8 +858,7 @@ fn changed_file(s: &App, i: usize, k: &Kit) -> El {
                 }
             } else if let Some(c) = s.changes() {
                 let path = c.full_path(&target);
-                let i = s.add(path);
-                s.open_tab(i, tx);
+                s.open_file(path, tx);
             }
         })
         .child(
@@ -564,11 +881,13 @@ mod tests {
     use super::*;
     use crate::render::tests::TempDir;
 
+    /// The tabs and the bar of the viewer are above the document.
+    const TOP: f32 = 2.0 * BAR;
+
     fn open(path: &Path) -> (Runtime<App>, Receiver<()>) {
         let (tx, rx) = channel();
-        let mut app = App::new(None);
-        app.wake = Some(Arc::new(move || tx.send(()).unwrap_or_default()));
-        app.add(Location::Local(path.to_owned()));
+        let mut app = App::new(None, vec![Location::Local(path.to_owned())]);
+        app.begin(Arc::new(move || tx.send(()).unwrap_or_default()));
         let env = Env {
             system_dark: true,
             scale: 1.0,
@@ -598,18 +917,18 @@ mod tests {
         std::fs::write(&path, &body).unwrap();
         let (mut rt, rx) = open(&path);
         run(&mut rt, &rx, 1);
-        rt.pointer_move(100.0, BAR + 5.0);
-        rt.pointer_down(100.0, BAR + 5.0);
-        rt.pointer_move(700.0, BAR + 200.0);
+        rt.pointer_move(100.0, TOP + 5.0);
+        rt.pointer_down(100.0, TOP + 5.0);
+        rt.pointer_move(700.0, TOP + 200.0);
         rt.frame(0.1);
         rt.update(|s, tx| {
             let text = s.text().unwrap();
             text.scroll_to(2000, tx);
         });
         rt.frame(0.1);
-        rt.pointer_move(700.0, BAR + 201.0);
+        rt.pointer_move(700.0, TOP + 201.0);
         rt.frame(0.1);
-        rt.pointer_up(700.0, BAR + 201.0);
+        rt.pointer_up(700.0, TOP + 201.0);
         let selected = rt.selection().expect("a selection").text().to_owned();
         assert!(
             selected.lines().count() > 1900,
@@ -683,17 +1002,17 @@ mod tests {
         std::fs::write(&path, &body).unwrap();
         let (mut rt, rx) = open(&path);
         run(&mut rt, &rx, 1);
-        rt.pointer_move(25.0, BAR + 36.0);
-        rt.pointer_down(25.0, BAR + 36.0);
-        rt.pointer_move(700.0, BAR + 200.0);
+        rt.pointer_move(25.0, TOP + 36.0);
+        rt.pointer_down(25.0, TOP + 36.0);
+        rt.pointer_move(700.0, TOP + 200.0);
         rt.frame(0.1);
         for _ in 0..60 {
-            rt.wheel(700.0, BAR + 200.0, -300.0);
+            rt.wheel(700.0, TOP + 200.0, -300.0);
             rt.frame(0.1);
         }
-        rt.pointer_move(700.0, BAR + 201.0);
+        rt.pointer_move(700.0, TOP + 201.0);
         rt.frame(0.1);
-        rt.pointer_up(700.0, BAR + 201.0);
+        rt.pointer_up(700.0, TOP + 201.0);
         let selected = rt.selection().expect("a selection").text().to_owned();
         let count = (0..400)
             .take_while(|i| selected.contains(&format!("문단 {i} 끝")))
@@ -737,8 +1056,7 @@ mod tests {
         rt.update(|s, tx| s.activate(0, tx));
         rt.frame(0.1);
         rt.frame(0.1);
-        // The tabs have appeared above the document.
-        let before = before[1] + BAR;
+        let before = before[1];
         let after = shown(&mut rt).expect("the link on screen again");
         assert!((after[1] - before).abs() < 2.0, "{before:?} {after:?}");
         // The source and back.
@@ -765,13 +1083,251 @@ mod tests {
         assert!((after[1] - before).abs() < 150.0, "{before:?} {after:?}");
     }
 
+    /// Starts Natjang with the session in `store`, as `main` does.
+    fn begin(store: &Path, start: Vec<Location>) -> (Runtime<App>, Receiver<()>) {
+        let (tx, rx) = channel();
+        let mut app = App::new(Some(store.to_owned()), start);
+        app.begin(Arc::new(move || tx.send(()).unwrap_or_default()));
+        let env = Env {
+            system_dark: true,
+            scale: 1.0,
+        };
+        let mut rt = Runtime::new(app, view, (900.0, 600.0), env);
+        rt.frame(0.0);
+        (rt, rx)
+    }
+
+    /// Handles wake-ups until `done`.
+    fn until(rt: &mut Runtime<App>, rx: &Receiver<()>, done: impl Fn(&App) -> bool) {
+        while !done(&rt.state) {
+            rx.recv_timeout(Duration::from_secs(20)).expect("a wake-up");
+            rt.update(|s, tx| {
+                poll(s, 0.0, tx);
+            });
+        }
+        for _ in 0..4 {
+            rt.frame(0.1);
+        }
+    }
+
+    fn names(s: &App) -> Vec<String> {
+        s.tabs.iter().map(title).collect()
+    }
+
+    /// Whether the document on screen has been read.
+    fn loaded(s: &App) -> bool {
+        match s.viewer() {
+            Some(Viewer::Pdf(p)) => p.pages() > 0,
+            Some(Viewer::Text(t)) => !t.top_line().is_empty(),
+            _ => false,
+        }
+    }
+
+    #[test]
+    fn a_new_start_opens_the_tabs_where_they_were() {
+        let dir = TempDir::new("restore");
+        let (store, a, b, c, d) = (
+            dir.0.join("session.json"),
+            dir.0.join("가 나.txt"),
+            dir.0.join("b.md"),
+            dir.0.join("c.pdf"),
+            dir.0.join("d.txt"),
+        );
+        let lines: String = (0..3000).map(|i| format!("line {i}\n")).collect();
+        let blocks: String = (0..300)
+            .map(|i| format!("{}\n\n## 절 {i}\n\n", "긴 문단 ".repeat(1 + i % 97)))
+            .collect();
+        std::fs::write(&a, lines).unwrap();
+        std::fs::write(&b, blocks).unwrap();
+        std::fs::write(&c, crate::render::tests::pdf(9)).unwrap();
+        std::fs::write(&d, "d").unwrap();
+        let files = [&a, &b, &d, &c].map(|p| Location::Local(p.clone()));
+        let (mut rt, rx) = begin(&store, files.to_vec());
+        until(&mut rt, &rx, loaded);
+        rt.wheel(400.0, 300.0, -3000.0);
+        rt.frame(0.1);
+        rt.update(|s, tx| {
+            s.pdf()
+                .unwrap()
+                .on_key(&KeyEvent::from(Key::Command('+')), tx);
+        });
+        rt.frame(0.1);
+        rt.update(|s, tx| s.activate(0, tx));
+        until(&mut rt, &rx, loaded);
+        rt.update(|s, tx| s.text().unwrap().scroll_to(1500, tx));
+        rt.frame(0.1);
+        rt.update(|s, tx| s.activate(1, tx));
+        until(&mut rt, &rx, loaded);
+        for _ in 0..80 {
+            rt.wheel(400.0, 300.0, -300.0);
+            rt.frame(0.1);
+        }
+        // The headings on screen, and how far down they are.
+        let headings = |rt: &Runtime<App>| -> Vec<(usize, f32)> {
+            (0..300)
+                .filter_map(|i| Some((i, rt.find_by_role("heading", &format!("절 {i}")).ok()?)))
+                .map(|(i, e)| (i, e.rect[1]))
+                .filter(|h| (0.0..600.0).contains(&h.1))
+                .collect()
+        };
+        let before = headings(&rt);
+        assert!(before[0].0 > 5, "{before:?}");
+        rt.update(on_quit);
+        let session = rt.state.session();
+        drop(rt);
+        std::fs::remove_file(&d).unwrap();
+
+        let (mut rt, rx) = begin(&store, Vec::new());
+        assert_eq!(names(&rt.state), ["가 나.txt", "b.md", "c.pdf"]);
+        let read = |s: &App| {
+            s.tabs
+                .iter()
+                .map(|t| t.viewer.is_some())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            read(&rt.state),
+            [false, true, false],
+            "only the tab on screen"
+        );
+        until(&mut rt, &rx, loaded);
+        let after = headings(&rt);
+        assert_eq!(after[0].0, before[0].0);
+        assert!(
+            (after[0].1 - before[0].1).abs() < 2.0,
+            "{before:?} {after:?}"
+        );
+        rt.update(|s, tx| s.activate(0, tx));
+        until(&mut rt, &rx, loaded);
+        assert_eq!(rt.state.shown_text().unwrap().top_line(), "line 1500");
+        rt.update(|s, tx| s.activate(2, tx));
+        until(&mut rt, &rx, loaded);
+        let place = |place: &Place| match place {
+            Place::Page {
+                page,
+                fraction,
+                zoom,
+            } => (*page, *fraction, zoom.expect("a zoom")),
+            other => panic!("{other:?}"),
+        };
+        let was = place(&session.tabs[3].place);
+        let is = place(&rt.state.session().tabs[2].place);
+        assert!(
+            was.0 > 0 && was.0 == is.0 && was.2 == is.2,
+            "{was:?} {is:?}"
+        );
+        assert!((was.1 - is.1).abs() < 0.01, "{was:?} {is:?}");
+    }
+
+    #[test]
+    fn a_forced_end_keeps_the_tabs() {
+        let dir = TempDir::new("forced");
+        let store = dir.0.join("session.json");
+        let paths = ["a.txt", "b.txt", "c.txt"].map(|n| dir.0.join(n));
+        for path in &paths {
+            std::fs::write(path, "글").unwrap();
+        }
+        let (mut rt, _rx) = begin(&store, Vec::new());
+        rt.update(|s, tx| s.open(paths.iter().cloned().map(Location::Local).collect(), tx));
+        rt.update(|s, tx| s.close(1, tx));
+        rt.update(|s, tx| s.open(vec![Location::Local(dir.0.clone())], tx));
+        // Without `on_quit`.
+        drop(rt);
+        let (rt, _rx) = begin(&store, vec![Location::Local(paths[0].clone())]);
+        assert_eq!(names(&rt.state), ["a.txt", "c.txt"]);
+        assert_eq!(rt.state.active, 0, "the file of the command line");
+        let folder = rt.state.folder.as_ref().unwrap().root();
+        assert_eq!(*folder, Location::Local(dir.0.clone()));
+    }
+
+    #[test]
+    fn the_middle_button_closes_the_tab_under_it() {
+        let dir = TempDir::new("middle");
+        let store = dir.0.join("session.json");
+        let paths = ["a.txt", "b.txt", "c.txt"].map(|n| dir.0.join(n));
+        for path in &paths {
+            std::fs::write(path, "글").unwrap();
+        }
+        let (mut rt, _rx) = begin(&store, paths.map(Location::Local).to_vec());
+        rt.update(|s, tx| s.activate(1, tx));
+        rt.frame(0.1);
+        let mut press = |name: &str| {
+            let tab = rt.find_by_role("tab", name).unwrap().rect;
+            let (x, y) = (tab[0] + tab[2] / 2.0, tab[1] + tab[3] / 2.0);
+            rt.button_down(x, y, rune::PointerButton::Middle);
+            rt.button_up(x, y, rune::PointerButton::Middle);
+            rt.frame(0.1);
+            (names(&rt.state), rt.state.active)
+        };
+        assert_eq!(press("a.txt"), (vec!["b.txt".into(), "c.txt".into()], 0));
+        assert_eq!(press("c.txt"), (vec!["b.txt".into()], 0));
+        assert_eq!(press("b.txt"), (vec![], 0));
+        // The three ways to open something are offered again.
+        assert!(rt.find_by_role("button", SERVER).is_ok());
+    }
+
+    #[test]
+    fn files_are_added_in_every_way() {
+        let dir = TempDir::new("add");
+        let store = dir.0.join("session.json");
+        let file = |name: &str| {
+            let path = dir.0.join(name);
+            std::fs::write(&path, "글").unwrap();
+            path
+        };
+        let (mut rt, _rx) = begin(&store, Vec::new());
+        // Dropped files, one of them twice, and a folder.
+        let folder = dir.0.join("폴더 1");
+        std::fs::create_dir(&folder).unwrap();
+        let dropped = vec![
+            file("가 1.txt"),
+            folder.clone(),
+            file("b.md"),
+            file("가 1.txt"),
+        ];
+        rt.drop_files(dropped, Some((400.0, 300.0)));
+        rt.frame(0.1);
+        assert_eq!(names(&rt.state), ["가 1.txt", "b.md"]);
+        assert_eq!(rt.state.active, 0);
+        assert_eq!(
+            *rt.state.folder.as_ref().unwrap().root(),
+            Location::Local(folder)
+        );
+        // The button and the dialog of Windows.
+        rt.click_by_role("button", ADD);
+        rt.frame(0.1);
+        rt.resolve_popup(Some(FILES)).unwrap();
+        rt.frame(0.1);
+        assert!(rt.file_dialog_multiple());
+        let chosen = vec![file("c.txt"), file("d.txt")];
+        rt.resolve_file_dialog_files(Some(chosen)).unwrap();
+        rt.frame(0.1);
+        assert_eq!(names(&rt.state), ["가 1.txt", "b.md", "c.txt", "d.txt"]);
+        assert_eq!(rt.state.active, 3);
+        // A dialog that is cancelled.
+        rt.update(|s, tx| {
+            on_key(s, &KeyEvent::from(Key::Command('o')), tx);
+        });
+        rt.frame(0.1);
+        rt.resolve_file_dialog_files(None).unwrap();
+        // A second start, from another folder.
+        file("e 1.txt");
+        let launch = LaunchArgs::new(vec!["e 1.txt".into()], Some(dir.0.clone()));
+        rt.update(|s, tx| on_open_args(s, launch, tx));
+        assert_eq!(names(&rt.state)[4..], ["e 1.txt"]);
+        assert_eq!(rt.state.active, 4);
+        // The servers, which the session leaves out.
+        rt.update(|s, tx| s.choose(SERVER, tx));
+        assert_eq!(names(&rt.state)[5..], [SERVER]);
+        let session = Session::read(&store);
+        assert_eq!((session.tabs.len(), session.active), (5, 4));
+    }
+
     /// Opens the changes of the work tree at `path` and waits for Git.
     fn open_changes(path: &Path) -> (Runtime<App>, Receiver<()>) {
         let (tx, rx) = channel();
-        let mut app = App::new(None);
-        let wake: Wake = Arc::new(move || tx.send(()).unwrap_or_default());
-        app.wake = Some(wake.clone());
-        app.folder = Some(Folder::open(Location::Local(path.to_owned()), wake));
+        let mut app = App::new(None, vec![Location::Local(path.to_owned())]);
+        app.begin(Arc::new(move || tx.send(()).unwrap_or_default()));
         let env = Env {
             system_dark: true,
             scale: 1.0,

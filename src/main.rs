@@ -12,10 +12,15 @@ mod pdf;
 mod render;
 #[cfg(test)]
 mod server_tests;
+mod servers;
+mod session;
 mod source;
 mod ssh;
 mod text;
 mod watch;
+
+use std::cell::OnceCell;
+use std::rc::Rc;
 
 use rune::AppSpec;
 
@@ -39,18 +44,29 @@ fn icon_resource() -> u16 {
 }
 
 fn main() {
+    // There is one window: a later start hands over what it was asked to open, and ends here.
+    if !rune::single_instance("natjang") {
+        return;
+    }
     rune::set_app_icon_resource(icon_resource());
-    let start = std::env::args_os().nth(1).map(|a| Location::parse(&a));
-    let title = match &start {
-        Some(at) => format!("{} - Natjang", at.name()),
-        None => "Natjang".to_owned(),
-    };
-    AppSpec {
+    let start = std::env::args_os().skip(1);
+    let start = start.map(|a| Location::parse(&a, None)).collect();
+    let window = Rc::new(OnceCell::new());
+    let later = window.clone();
+    let app = AppSpec {
         setup: Some(app::setup),
         poll: Some(app::poll),
         on_key: Some(app::on_key),
-        ..AppSpec::without_init(title, SIZE, app::view)
+        ..AppSpec::without_init("Natjang", SIZE, app::view)
     }
-    .with_state(app::App::new(start))
-    .run();
+    .with_state(app::App::new(session::file(), start))
+    .on_quit(app::on_quit)
+    .on_open_args(move |s, launch, tx| {
+        app::on_open_args(s, launch, tx);
+        if let Some(window) = later.get() {
+            rune::AppHandle::open(window);
+        }
+    });
+    let _ = window.set(app.handle());
+    app.run();
 }

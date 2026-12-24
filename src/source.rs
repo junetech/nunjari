@@ -33,23 +33,31 @@ pub enum Location {
 }
 
 impl Location {
-    /// Reads `server:/path`, or a path on this computer, which may be relative.
-    pub fn parse(arg: &OsStr) -> Self {
+    /// Reads `server:/path`, or a path on this computer, which may start from `folder`.
+    pub fn parse(arg: &OsStr, folder: Option<&Path>) -> Self {
         let remote = arg.to_str().and_then(|a| a.split_once(':'));
         if let Some((host, path)) = remote
-            // One letter is a drive, and a leading dash would be an option of `ssh`.
+            // One letter is a drive.
             && host.len() > 1
-            && !host.starts_with('-')
-            && !host.contains(['/', '\\'])
-            && path.starts_with('/')
+            && let Some(remote) = Location::remote(host, path)
         {
-            return Location::Remote {
-                host: host.to_owned(),
-                path: path.to_owned(),
-            };
+            return remote;
         }
-        let path = PathBuf::from(arg);
+        let path = folder.map_or_else(|| PathBuf::from(arg), |f| f.join(arg));
         Location::Local(std::path::absolute(&path).unwrap_or(path))
+    }
+
+    /// `None` when `host` can't be the name of a server, or `path` does not start from the top.
+    pub fn remote(host: &str, path: &str) -> Option<Self> {
+        let named = !host.is_empty()
+            // It would be an option of `ssh`.
+            && !host.starts_with('-')
+            && !host.contains(['/', '\\', ':'])
+            && !host.contains(char::is_whitespace);
+        (named && path.starts_with('/')).then(|| Location::Remote {
+            host: host.to_owned(),
+            path: path.to_owned(),
+        })
     }
 
     /// Whether to list a folder. A server is not asked: a path there names a folder when it ends
@@ -250,11 +258,16 @@ mod tests {
 
     #[test]
     fn tells_servers_from_drives() {
-        let parse = |a: &str| Location::parse(OsStr::new(a));
+        let parse = |a: &str| Location::parse(OsStr::new(a), None);
         assert_eq!(parse("server:/논문/a b.pdf"), remote("/논문/a b.pdf"));
         for local in [r"C:\a.pdf", "C:/a.pdf", "-oProxyCommand=x:/a", "a.pdf"] {
             assert!(matches!(parse(local), Location::Local(_)), "{local}");
         }
+        let folder = Some(Path::new(r"C:\논문"));
+        let from = |a: &str| Location::parse(OsStr::new(a), folder);
+        assert_eq!(from("a.pdf"), Location::Local(r"C:\논문\a.pdf".into()));
+        assert_eq!(from(r"D:\a.pdf"), Location::Local(r"D:\a.pdf".into()));
+        assert_eq!(from("server:/a"), remote("/a"));
     }
 
     #[test]

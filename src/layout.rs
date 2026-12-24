@@ -40,8 +40,8 @@ pub struct Layout {
 /// A position in the document that survives a change of zoom, window size or page sizes.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Anchor {
-    page: usize,
-    fraction: f32,
+    pub page: usize,
+    pub fraction: f32,
 }
 
 impl Layout {

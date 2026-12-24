@@ -50,7 +50,7 @@ pub fn run(host: &str, script: &str, args: &[&str]) -> Result<Finished, String> 
         })
         .map_err(|e| format!("ssh를 실행할 수 없습니다: {e}"))?;
     let error = String::from_utf8_lossy(&output.stderr);
-    let error = error.lines().last().unwrap_or_default().trim().to_owned();
+    let error = without_escapes(error.lines().last().unwrap_or_default());
     match output.status.code() {
         Some(DISCONNECTED) | None => Err(format!("서버에 연결할 수 없습니다: {error}")),
         Some(code) => Ok(Finished {
@@ -59,6 +59,18 @@ pub fn run(host: &str, script: &str, args: &[&str]) -> Result<Finished, String> 
             error,
         }),
     }
+}
+
+/// `ssh` writes each byte of a message that Windows has translated as `\` and three digits, which
+/// nobody can read. What it says itself comes before that.
+fn without_escapes(line: &str) -> String {
+    let escape = |at: usize| {
+        let digits = line.as_bytes().get(at + 1..at + 4);
+        digits.is_some_and(|d| d.iter().all(|b| (b'0'..=b'7').contains(b)))
+    };
+    let end = line.match_indices('\\').find(|&(at, _)| escape(at));
+    let line = end.map_or(line, |(at, _)| &line[..at]);
+    line.trim_end_matches([' ', ':', '\r']).trim().to_owned()
 }
 
 pub struct Finished {
@@ -85,6 +97,16 @@ pub fn end_with_natjang(child: &Child) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn leaves_out_what_nobody_can_read() {
+        let line = r"ssh: Could not resolve hostname a.invalid: \276\313\267 \310\243. ";
+        let readable = "ssh: Could not resolve hostname a.invalid";
+        assert_eq!(without_escapes(line), readable);
+        let line = "user@a: Permission denied (publickey).\r";
+        assert_eq!(without_escapes(line), line.trim());
+        assert_eq!(without_escapes(r"cat: C:\new: no"), r"cat: C:\new: no");
+    }
 
     #[test]
     fn quotes_words_for_the_shell() {

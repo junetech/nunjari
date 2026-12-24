@@ -13,9 +13,10 @@ use rune_kit::search::Fold;
 use rune_kit::syntax::{Highlight, SyntaxTheme};
 use rune_kit::{CodeView, Kit};
 
-use crate::app::{App, BAR, Wake, button};
+use crate::app::{App, BAR, Wake, button, note};
 use crate::document::{Event, Loader, Text};
 use crate::markdown::Rendered;
+use crate::session::Place;
 use crate::source::Location;
 use crate::watch::Watch;
 
@@ -72,7 +73,7 @@ fn line_key(id: u32) -> String {
 }
 
 impl TextView {
-    pub fn open(at: Location, key: String, wake: Wake) -> Self {
+    pub fn open(at: Location, key: String, wake: Wake, place: &Place) -> Self {
         // Watch first, so that no change after the first read is missed.
         let watch = Watch::start(&at, {
             let wake = wake.clone();
@@ -80,7 +81,11 @@ impl TextView {
         });
         let markdown = at
             .has_extension(&["md", "markdown"])
-            .then(|| Rendered::new(&at, &key, wake.clone()));
+            .then(|| Rendered::new(&at, &key, wake.clone(), place));
+        let line = match *place {
+            Place::Line(line) => Some(line),
+            _ => None,
+        };
         let (loader, message) = match Loader::start(at, move || wake()) {
             Ok(l) => (Some(l), "여는 중입니다.".to_owned()),
             Err(e) => (None, format!("시작할 수 없습니다: {e}")),
@@ -96,17 +101,18 @@ impl TextView {
             revision: 0,
             message: Some(message),
             large: None,
-            top: 0,
+            top: line.unwrap_or_default(),
             query: TextEdit::default(),
             search: RefCell::default(),
             line: TextEdit::default(),
+            // A line belongs to the source.
+            source: markdown.is_some() && line.is_some(),
             markdown,
-            source: false,
         }
     }
 
     /// Runs only while the viewer is on screen, as [`crate::pdf::Pdf::poll`] does.
-    pub fn poll(&mut self, _: &mut Tx) -> bool {
+    pub fn poll(&mut self, tx: &mut Tx) -> bool {
         let Some(loader) = &self.loader else {
             return false;
         };
@@ -117,7 +123,14 @@ impl TextView {
         let mut changed = !events.is_empty();
         for event in events {
             match event {
-                Event::Loaded(text) => self.set_text(text),
+                Event::Loaded(text) => {
+                    let first = self.text.is_none();
+                    self.set_text(text);
+                    if first {
+                        // The place may come from the last session.
+                        self.show(tx);
+                    }
+                }
                 Event::Colours(colours) => self.colours = colours,
                 Event::Notice(message) => self.set_message(message.to_owned(), None),
                 Event::Large(bytes) => self.set_message(
@@ -176,8 +189,17 @@ impl TextView {
     }
 
     pub fn hide(&mut self, tx: &mut Tx) {
-        if let Some(r) = self.rendered() {
+        if self.text.is_some()
+            && let Some(r) = self.rendered()
+        {
             r.hide(tx);
+        }
+    }
+
+    pub fn place(&self) -> Place {
+        match self.markdown.as_ref().filter(|_| !self.source) {
+            Some(r) => r.place(),
+            None => Place::Line(self.top),
         }
     }
 
@@ -286,10 +308,7 @@ impl TextView {
         let root = col().w_full().h_full().fill(k.c.bg_base);
         let Some(document) = &self.text else {
             let message = self.message.clone().unwrap_or_default();
-            let mut center = root
-                .center()
-                .gap(12.0)
-                .child(text(message).color(k.c.text_base));
+            let mut center = root.center().gap(12.0).child(note(k, message));
             if self.large.is_some() {
                 center = center.child(button(k, "열기", "열기").on_press(|s: &mut App| {
                     if let Some(loader) = s.text().and_then(|t| t.loader.as_ref()) {

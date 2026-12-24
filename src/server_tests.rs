@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 
 use crate::changes::tests::summary;
 use crate::folder::Folder;
+use crate::servers::{Found, find};
 use crate::source::{Loaded, Location, load};
 use crate::ssh;
 use crate::watch::Watch;
@@ -34,7 +35,7 @@ impl Server {
     }
 
     fn at(&self, path: &str) -> Location {
-        Location::parse(format!("{}:{}", self.host, self.folder).as_ref()).join(path)
+        Location::parse(format!("{}:{}", self.host, self.folder).as_ref(), None).join(path)
     }
 }
 
@@ -70,7 +71,7 @@ fn server_files_load_once() {
     assert!(folder.contains("폴더입니다"), "{folder}");
     // The file name did not run as a command.
     assert_eq!(server.run("ls x 2>/dev/null; true"), "");
-    let nowhere = Location::parse("natjang-no-such-host.invalid:/a.b".as_ref());
+    let nowhere = Location::parse("natjang-no-such-host.invalid:/a.b".as_ref(), None);
     let error = load(&nowhere, None, None).err().unwrap();
     assert!(error.contains("연결할 수 없습니다"), "{error}");
 }
@@ -174,4 +175,48 @@ fn server_reports_changes_and_nothing_stays_running() {
         assert!(start.elapsed() < Duration::from_secs(15), "still running");
         std::thread::sleep(Duration::from_millis(500));
     }
+}
+
+#[test]
+#[ignore = "needs a server"]
+fn server_folders_are_found() {
+    let server = Server::new();
+    server.run(
+        "mkdir '가 나' .b; : > \"it's.md\"; : > Makefile; : > .a; mkfifo pipe; ln -s '가 나' z",
+    );
+    let find = |path: &str| find(&server.host, path);
+    let start = Instant::now();
+    let Ok(Found::Folder(home, entries)) = find("") else {
+        panic!("no home folder")
+    };
+    println!(
+        "the home folder, {} entries: {:?}",
+        entries.len(),
+        start.elapsed()
+    );
+    assert!(home.starts_with('/'));
+    let Ok(Found::Folder(path, entries)) = find(&server.folder) else {
+        panic!("no folder")
+    };
+    assert_eq!(path, server.folder);
+    let entries: Vec<_> = entries.iter().map(|e| (e.path.as_str(), e.dir)).collect();
+    // Neither the pipe, nor a link to a folder shown as a file.
+    let expected = [
+        ("z", true),
+        ("가 나", true),
+        ("it's.md", false),
+        ("Makefile", false),
+        (".b", true),
+        (".a", false),
+    ];
+    assert_eq!(entries, expected);
+    let file = format!("{}/it's.md", server.folder);
+    let indirect = format!("{}/가 나/../it's.md", server.folder);
+    assert_eq!(find(&file), Ok(Found::File(file.clone())));
+    assert!(matches!(find(&indirect), Ok(Found::File(_))));
+    assert_eq!(find(&format!("{}/가 나", server.folder)), {
+        Ok(Found::Folder(format!("{}/가 나", server.folder), vec![]))
+    });
+    let error = find("/없는 폴더").unwrap_err();
+    assert!(error.contains("열 수 없습니다"), "{error}");
 }
