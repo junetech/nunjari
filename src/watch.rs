@@ -1,40 +1,39 @@
 //! Notices changes to one file through Windows change notifications, without polling.
+//!
+//! The `notify` crate is not used: on Windows it wakes up every 100 ms for each watcher.
 
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use notify::{EventKind, RecursiveMode, Watcher};
+use rune_fs_watch::{RecursiveMode, WatchEvent, Watcher};
 
 /// Watches the folder of a file, so that an editor may replace the file with a new one.
 pub struct Watch {
     changed: Arc<AtomicBool>,
-    _watcher: notify::RecommendedWatcher,
+    _watcher: Watcher,
 }
 
 impl Watch {
     /// `wake` is called when the file may have changed, once until [`Self::take`].
-    pub fn start(path: &Path, wake: impl Fn() + Send + 'static) -> notify::Result<Self> {
+    pub fn start(path: &Path, wake: impl Fn() + Send + 'static) -> rune_fs_watch::Result<Self> {
         let changed = Arc::new(AtomicBool::new(false));
         let flag = changed.clone();
         let name = path.file_name().map(|n| n.to_string_lossy().to_lowercase());
-        let mut watcher =
-            notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
-                let relevant = match &event {
-                    // Lost events or an error: the file may have changed.
-                    Err(_) => true,
-                    Ok(e) if e.need_rescan() => true,
-                    Ok(e) => {
-                        !matches!(e.kind, EventKind::Access(_))
-                            && e.paths.iter().any(|p| {
-                                p.file_name().map(|n| n.to_string_lossy().to_lowercase()) == name
-                            })
-                    }
-                };
-                if relevant && !flag.swap(true, Ordering::AcqRel) {
-                    wake();
-                }
-            })?;
+        let mut watcher = Watcher::new(move |event: rune_fs_watch::Result<WatchEvent>| {
+            let relevant = match &event {
+                // Lost events or an error: the file may have changed.
+                Err(_) => true,
+                Ok(e) if e.need_rescan() => true,
+                Ok(e) => e
+                    .paths
+                    .iter()
+                    .any(|p| p.file_name().map(|n| n.to_string_lossy().to_lowercase()) == name),
+            };
+            if relevant && !flag.swap(true, Ordering::AcqRel) {
+                wake();
+            }
+        })?;
         let folder = path
             .parent()
             .filter(|p| !p.as_os_str().is_empty())

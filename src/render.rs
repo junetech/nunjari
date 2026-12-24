@@ -8,23 +8,14 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
-use std::time::{Duration, Instant, SystemTime};
+use std::time::Instant;
 
 use hayro::hayro_interpret::InterpreterSettings;
 use hayro::hayro_syntax::Pdf;
 use hayro::vello_cpu::color::palette::css::WHITE;
 use hayro::{PixmapSettings, RenderCache, RenderSettings};
 
-/// Events that arrive within this time are handled together.
-const SETTLE: Duration = Duration::from_millis(100);
-/// Waits before each new attempt to read a file that is missing or incomplete.
-const RETRY: [Duration; 5] = [
-    Duration::from_millis(300),
-    Duration::from_millis(600),
-    Duration::from_millis(1200),
-    Duration::from_millis(2400),
-    Duration::from_millis(4800),
-];
+use crate::source::{self, RETRY, SETTLE, Stamp};
 
 /// One page to render, `width` device pixels wide. `document` guards against a page number of a
 /// document that has been replaced.
@@ -138,8 +129,6 @@ impl Output {
         ControlFlow::Continue(())
     }
 }
-
-type Stamp = (Option<SystemTime>, u64);
 
 enum Work {
     Load,
@@ -263,6 +252,8 @@ impl Worker {
             Err(message) => {
                 self.retry = (!last).then(|| (Instant::now() + RETRY[failed], failed + 1));
                 if last || (!has_document && failed == 0) {
+                    // The same file must load again to clear the message.
+                    self.loaded = None;
                     self.out.send(Event::Failed(message))?;
                 }
                 ControlFlow::Continue(None)
@@ -276,17 +267,11 @@ fn read(
     loaded: Option<Stamp>,
     complete: bool,
 ) -> Result<Option<(Stamp, Pdf)>, String> {
-    let error = |e: std::io::Error| match e.kind() {
-        std::io::ErrorKind::NotFound => "파일을 찾을 수 없습니다.".to_owned(),
-        _ => format!("파일을 읽을 수 없습니다: {e}"),
-    };
-    // Taken before the read: a write in between leaves an old stamp, and its event loads again.
-    let meta = std::fs::metadata(path).map_err(error)?;
-    let stamp = (meta.modified().ok(), meta.len());
+    let stamp = source::stamp(path)?;
     if loaded == Some(stamp) {
         return Ok(None);
     }
-    let data = std::fs::read(path).map_err(error)?;
+    let data = source::read(path)?;
     let broken = || "PDF로 열 수 없는 파일입니다.".to_owned();
     if complete && !has_end_marker(&data) {
         return Err(broken());
@@ -337,6 +322,8 @@ fn render<'a>(pdf: &'a Pdf, cache: &RenderCache<'a>, job: Job) -> Option<Page> {
 
 #[cfg(test)]
 pub mod tests {
+    use std::time::Duration;
+
     use super::*;
 
     /// A valid PDF with `pages` empty pages of 200 x 100 points.

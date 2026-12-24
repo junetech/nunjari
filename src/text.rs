@@ -1,0 +1,416 @@
+//! The text viewer: line numbers, syntax colours, search and going to a line.
+
+use std::borrow::Cow;
+use std::cell::RefCell;
+use std::ops::Range;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use rune::{
+    El, GrowthSpec, Key, KeyEvent, ScrollSpec, TextEdit, TextHighlight, Tx, col, row, text,
+    text_input,
+};
+use rune_kit::search::Fold;
+use rune_kit::syntax::{Highlight, SyntaxTheme};
+use rune_kit::{CodeView, Kit};
+
+use crate::app::{App, BAR, Wake, button};
+use crate::document::{Event, Loader, Text};
+use crate::watch::Watch;
+
+const SEARCH: &str = "search";
+const GO_TO: &str = "goto";
+
+/// Matches of the search field, found again only after the text or the query has changed.
+#[derive(Default)]
+struct Search {
+    revision: u64,
+    query: String,
+    /// Byte ranges in the whole text.
+    matches: Vec<Range<usize>>,
+    /// The match gone to last.
+    current: Option<usize>,
+}
+
+pub struct TextView {
+    /// The key of the scrolled element.
+    key: String,
+    loader: Option<Loader>,
+    watch: Option<Watch>,
+    text: Option<Arc<Text>>,
+    /// A number for each line that stays the same when lines are added or removed elsewhere, so
+    /// that the reader's place stays on screen.
+    ids: Vec<u32>,
+    next_id: u32,
+    colours: Vec<Vec<Highlight>>,
+    /// Counts the texts loaded.
+    revision: u64,
+    /// Why there is no text, or why it may be out of date.
+    message: Option<String>,
+    /// The size of a file that needs the user's consent.
+    large: Option<u64>,
+    /// The first line on screen.
+    top: usize,
+    query: TextEdit,
+    search: RefCell<Search>,
+    line: TextEdit,
+}
+
+type Field = (
+    fn(&TextView) -> &TextEdit,
+    fn(&mut TextView) -> &mut TextEdit,
+);
+type Submit = fn(&mut TextView, &mut Tx);
+
+fn line_key(id: u32) -> String {
+    format!("line{id}")
+}
+
+impl TextView {
+    pub fn open(path: PathBuf, key: String, wake: Wake) -> Self {
+        // Watch first, so that no change after the first read is missed.
+        let watch = Watch::start(&path, {
+            let wake = wake.clone();
+            move || wake()
+        });
+        let (loader, message) = match Loader::start(path, move || wake()) {
+            Ok(l) => (Some(l), "여는 중입니다.".to_owned()),
+            Err(e) => (None, format!("시작할 수 없습니다: {e}")),
+        };
+        TextView {
+            key,
+            loader,
+            watch: watch.ok(),
+            text: None,
+            ids: Vec::new(),
+            next_id: 0,
+            colours: Vec::new(),
+            revision: 0,
+            message: Some(message),
+            large: None,
+            top: 0,
+            query: TextEdit::default(),
+            search: RefCell::default(),
+            line: TextEdit::default(),
+        }
+    }
+
+    /// Runs only while the viewer is on screen, as [`crate::pdf::Pdf::poll`] does.
+    pub fn poll(&mut self, _: &mut Tx) -> bool {
+        let Some(loader) = &self.loader else {
+            return false;
+        };
+        if self.watch.as_ref().is_some_and(Watch::take) {
+            loader.reload();
+        }
+        let events: Vec<Event> = std::iter::from_fn(|| loader.next_event()).collect();
+        let changed = !events.is_empty();
+        for event in events {
+            match event {
+                Event::Loaded(text) => self.set_text(text),
+                Event::Colours(colours) => self.colours = colours,
+                Event::Notice(message) => self.set_message(message.to_owned(), None),
+                Event::Large(bytes) => self.set_message(
+                    format!("파일 크기가 {:.1} MB입니다. 열까요?", bytes as f64 / 1e6),
+                    Some(bytes),
+                ),
+                Event::Failed(message) => self.message = Some(message),
+            }
+        }
+        changed
+    }
+
+    fn set_message(&mut self, message: String, large: Option<u64>) {
+        self.text = None;
+        self.ids.clear();
+        self.colours.clear();
+        self.message = Some(message);
+        self.large = large;
+        self.revision += 1;
+    }
+
+    fn set_text(&mut self, new: Arc<Text>) {
+        let old = self.text.take();
+        let (start, end) = old.as_ref().map_or((0, 0), |old| old.common(&new));
+        let middle = new.count() - start - end;
+        // Lines that did not change keep their number and, until new colours arrive, their colours.
+        let tail = self.ids.split_off(self.ids.len() - end);
+        self.ids.truncate(start);
+        self.ids
+            .extend((0..middle as u32).map(|i| self.next_id.wrapping_add(i)));
+        self.ids.extend(tail);
+        self.next_id = self.next_id.wrapping_add(middle as u32);
+        if self.colours.len() == old.map_or(0, |o| o.count()) {
+            let tail = self.colours.split_off(self.colours.len() - end);
+            self.colours.truncate(start);
+            self.colours.resize(start + middle, Vec::new());
+            self.colours.extend(tail);
+        } else {
+            self.colours.clear();
+        }
+        self.text = Some(new);
+        self.message = None;
+        self.large = None;
+        self.revision += 1;
+    }
+
+    /// Goes back to the first line that was on screen.
+    pub fn show(&mut self, tx: &mut Tx) {
+        self.scroll_to(self.top, tx);
+    }
+
+    fn find(&self) -> std::cell::RefMut<'_, Search> {
+        let mut search = self.search.borrow_mut();
+        if search.revision != self.revision || search.query != self.query.text {
+            let matches = self.text.as_ref().map_or(Vec::new(), |t| {
+                Fold::default().find(&t.body, &self.query.text)
+            });
+            *search = Search {
+                revision: self.revision,
+                query: self.query.text.clone(),
+                matches,
+                current: None,
+            };
+        }
+        search
+    }
+
+    /// Shows the next or the previous match, starting at the first line on screen.
+    fn go(&mut self, forward: bool, tx: &mut Tx) {
+        let Some(text) = &self.text else { return };
+        let mut search = self.find();
+        let count = search.matches.len();
+        if count == 0 {
+            return;
+        }
+        let next = match search.current.filter(|&c| c < count) {
+            Some(c) if forward => (c + 1) % count,
+            Some(c) => (c + count - 1) % count,
+            None => {
+                let top = text.range(self.top.min(text.count() - 1)).start;
+                let next = search.matches.partition_point(|m| m.start < top);
+                if forward {
+                    next % count
+                } else {
+                    (next + count - 1) % count
+                }
+            }
+        };
+        let id = self.ids[text.line_at(search.matches[next].start)];
+        search.current = Some(next);
+        drop(search);
+        tx.scroll_center_in_instant(self.key.as_str(), line_key(id));
+    }
+
+    fn go_to_line(&mut self, tx: &mut Tx) {
+        if let Ok(line) = self.line.text.trim().parse::<usize>() {
+            self.scroll_to(line.saturating_sub(1), tx);
+        }
+    }
+
+    /// Puts a line, counted from 0, at the top of the window.
+    pub fn scroll_to(&mut self, line: usize, tx: &mut Tx) {
+        if let Some(&id) = self.ids.get(line).or(self.ids.last()) {
+            tx.scroll_key_to(line_key(id), 0.0);
+        }
+    }
+
+    #[cfg(test)]
+    pub fn top(&self) -> usize {
+        self.top
+    }
+
+    #[cfg(test)]
+    pub fn top_line(&self) -> &str {
+        self.text.as_ref().map_or("", |t| t.line(self.top))
+    }
+
+    pub fn on_key(&mut self, key: &KeyEvent, tx: &mut Tx) -> bool {
+        match key.key {
+            Key::Command('f') => tx.focus(SEARCH, true),
+            Key::Command('g') => tx.focus(GO_TO, true),
+            Key::Function(3) => self.go(!key.mods.shift, tx),
+            Key::Escape if !self.query.text.is_empty() => {
+                self.query = TextEdit::default();
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    pub fn view(&self, k: &Kit, dark: bool) -> El {
+        let root = col().w_full().h_full().fill(k.c.bg_base);
+        let Some(document) = &self.text else {
+            let message = self.message.clone().unwrap_or_default();
+            let mut center = root
+                .center()
+                .gap(12.0)
+                .child(text(message).color(k.c.text_base));
+            if self.large.is_some() {
+                center = center.child(button(k, "열기", "열기").on_press(|s: &mut App| {
+                    if let Some(loader) = s.text().and_then(|t| t.loader.as_ref()) {
+                        loader.allow_large();
+                    }
+                }));
+            }
+            return center;
+        };
+        let digits = document.count().to_string().len();
+        let copy = document.clone();
+        let lines = col()
+            .key("lines")
+            .w_full()
+            .selection_group(true)
+            .growth(GrowthSpec::default())
+            .virtual_rows(
+                document.count(),
+                k.ty.mono.line_px(),
+                |s: &App, i| {
+                    let id = s.shown_text().and_then(|t| t.ids.get(i));
+                    Cow::Owned(id.map_or_else(|| format!("none{i}"), |&id| line_key(id)))
+                },
+                move |s: &App, i| match s.shown_text() {
+                    Some(t) => t.line_view(i, digits, &Kit::neutral(dark)),
+                    None => row(),
+                },
+            )
+            .virtual_rows_version((&self.key, self.revision))
+            .on_visible_rows(|s: &mut App, rows| {
+                if let Some(t) = s.text() {
+                    t.top = rows.start;
+                }
+                false
+            })
+            .virtual_document_copy(self.revision, move |range| {
+                let at = |e: &rune::VirtualDocumentEndpoint| (e.row_index(), e.byte_offset());
+                copy.slice(at(range.start()), at(range.end()))
+                    .map(str::to_owned)
+            });
+        let viewport = col()
+            .key(self.key.as_str())
+            .w_full()
+            .grow(1.0)
+            .min_h(0.0)
+            .scroll(ScrollSpec {
+                stick_bottom: false,
+            })
+            .child(lines);
+        root.child(self.bar(k)).child(k.scroll_bar(viewport))
+    }
+
+    fn line_view(&self, i: usize, digits: usize, k: &Kit) -> El {
+        let Some(document) = self.text.as_ref().filter(|t| i < t.count()) else {
+            return row();
+        };
+        let mono = k.ty.mono;
+        let range = document.range(i);
+        let mut code = CodeView::new(document.line(i))
+            .line_numbers(false)
+            .plain()
+            .padding(0.0, 0.0)
+            .wrap_anywhere(true);
+        if let Some(colours) = self.colours.get(i).filter(|c| !c.is_empty()) {
+            code = code.spans(SyntaxTheme::from_kit(k).spans(colours, 0));
+        }
+        let search = self.find();
+        let first = search.matches.partition_point(|m| m.end <= range.start);
+        let colours = k.find_highlight_colors();
+        for (n, m) in search.matches.iter().enumerate().skip(first) {
+            if m.start >= range.end {
+                break;
+            }
+            let bg = if search.current == Some(n) {
+                colours.current_bg
+            } else {
+                colours.bg
+            };
+            let at = m.start.max(range.start) - range.start..m.end.min(range.end) - range.start;
+            code = code.text_highlight(TextHighlight::new(at, bg));
+        }
+        // Padded with spaces: every line number is as wide as the largest one.
+        let number = text(format!("{:>digits$}", i + 1))
+            .font(mono)
+            .color(k.c.text_muted)
+            .nowrap();
+        row()
+            .w_full()
+            .px(12.0)
+            .gap(16.0)
+            .child(number)
+            .child(col().grow(1.0).min_w(0.0).child(code.build(k)))
+    }
+
+    fn bar(&self, k: &Kit) -> El {
+        let field = |key, help: &'static str, width, get: Field, submit: Submit| {
+            row()
+                .w(width)
+                .px(8.0)
+                .py(4.0)
+                .radius(4.0)
+                .fill(k.c.bg_base)
+                .child(
+                    text_input(get.0(self), k.ty.ui)
+                        .key(key)
+                        .label(help)
+                        .single_line()
+                        .caret_blink(false)
+                        .on_edit_opt(move |s: &mut App| s.text().map(get.1))
+                        .on_submit(move |s: &mut App, tx: &mut Tx| {
+                            if let Some(t) = s.text() {
+                                submit(t, tx);
+                            }
+                        })
+                        .w_full()
+                        .color(k.c.text_base)
+                        .placeholder(help, k.c.text_muted),
+                )
+        };
+        let status = |t: String| text(t).color(k.c.text_muted);
+        let search = field(
+            SEARCH,
+            "검색",
+            220.0,
+            (|t| &t.query, |t| &mut t.query),
+            |t, tx| t.go(true, tx),
+        );
+        let line = field(
+            GO_TO,
+            "줄 번호",
+            90.0,
+            (|t| &t.line, |t| &mut t.line),
+            TextView::go_to_line,
+        );
+        let found = self.find();
+        let (found, current) = (found.matches.len(), found.current);
+        let count = match current {
+            _ if self.query.text.is_empty() => String::new(),
+            Some(c) if c < found => format!("{} / {found}", c + 1),
+            _ => format!("{found}개"),
+        };
+        let step = |label, help, forward| {
+            button(k, help, label).on_press(move |s: &mut App, tx: &mut Tx| {
+                if let Some(t) = s.text() {
+                    t.go(forward, tx);
+                }
+            })
+        };
+        let mut bar = row()
+            .w_full()
+            .h(BAR)
+            .px(12.0)
+            .gap(12.0)
+            .items_center()
+            .fill(k.c.page)
+            .child(search)
+            .child(step("이전", "이전 결과", false))
+            .child(step("다음", "다음 결과", true))
+            // A fixed width: the field after it stays in place.
+            .child(col().w(80.0).child(status(count)))
+            .child(line)
+            .child(status(format!("{}줄", self.ids.len())));
+        if let Some(message) = &self.message {
+            bar = bar.child(status(format!("{message} 이전 내용을 표시합니다.")));
+        }
+        bar
+    }
+}

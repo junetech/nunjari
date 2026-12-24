@@ -2,9 +2,14 @@
 #![forbid(unsafe_code)]
 #![cfg_attr(not(test), windows_subsystem = "windows")]
 
+mod app;
+mod document;
+mod folder;
 mod layout;
+mod pdf;
 mod render;
-mod view;
+mod source;
+mod text;
 mod watch;
 
 use std::path::PathBuf;
@@ -24,11 +29,11 @@ fn main() {
         None => "Natjang".to_owned(),
     };
     AppSpec {
-        setup: Some(view::setup),
-        poll: Some(view::poll),
-        on_key: Some(view::on_key),
-        ..AppSpec::without_init(title, SIZE, view::view)
+        setup: Some(app::setup),
+        poll: Some(app::poll),
+        on_key: Some(app::on_key),
+        ..AppSpec::without_init(title, SIZE, app::view)
     }
-    .with_state(view::State::new(path, SIZE))
+    .with_state(app::App::new(path))
     .run();
 }

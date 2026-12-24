@@ -1,0 +1,340 @@
+//! Loads a text file and finds its syntax colours on one background thread, which sleeps while
+//! it has nothing to do.
+
+use std::ops::ControlFlow;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
+
+use rune_kit::syntax::{Highlight, SyntaxSession, lang_for_path};
+
+use crate::source::{self, RETRY, SETTLE, Stamp};
+
+/// A larger file opens only after the user agrees.
+pub const LARGE: u64 = 10_000_000;
+
+/// A text and the places where its lines start. Lines end with `\n` only.
+#[derive(Debug, PartialEq)]
+pub struct Text {
+    pub body: String,
+    starts: Vec<usize>,
+}
+
+impl Text {
+    pub fn new(body: String) -> Self {
+        let body = if body.contains('\r') {
+            body.replace("\r\n", "\n").replace('\r', "\n")
+        } else {
+            body
+        };
+        let starts = std::iter::once(0)
+            .chain(body.match_indices('\n').map(|(i, _)| i + 1))
+            .collect();
+        Text { body, starts }
+    }
+
+    pub fn count(&self) -> usize {
+        self.starts.len()
+    }
+
+    /// The byte range of a line without its line end.
+    pub fn range(&self, line: usize) -> std::ops::Range<usize> {
+        let end = self.starts.get(line + 1).map_or(self.body.len(), |s| s - 1);
+        self.starts[line]..end
+    }
+
+    pub fn line(&self, line: usize) -> &str {
+        &self.body[self.range(line)]
+    }
+
+    pub fn line_at(&self, byte: usize) -> usize {
+        self.starts.partition_point(|&s| s <= byte) - 1
+    }
+
+    /// How many lines at the start and at the end are the same in `other`.
+    pub fn common(&self, other: &Text) -> (usize, usize) {
+        let most = self.count().min(other.count());
+        let start = (0..most)
+            .take_while(|&i| self.line(i) == other.line(i))
+            .count();
+        let end = (1..=most - start)
+            .take_while(|&i| self.line(self.count() - i) == other.line(other.count() - i))
+            .count();
+        (start, end)
+    }
+
+    /// The text between two positions, each a line and a byte offset in it.
+    pub fn slice(&self, from: (usize, usize), to: (usize, usize)) -> Option<&str> {
+        let at = |(line, byte): (usize, usize)| {
+            (line < self.count()).then(|| {
+                let range = self.range(line);
+                (range.start + byte).min(range.end)
+            })
+        };
+        self.body.get(at(from)?..at(to)?)
+    }
+}
+
+pub enum Event {
+    Loaded(Arc<Text>),
+    /// Highlights for each line of the text loaded last.
+    Colours(Vec<Vec<Highlight>>),
+    /// The file has no text to show, and this says why.
+    Notice(&'static str),
+    /// The file has this many bytes, more than [`LARGE`].
+    Large(u64),
+    /// The file can't be read. An earlier text stays usable.
+    Failed(String),
+}
+
+enum Command {
+    Reload,
+    AllowLarge,
+}
+
+pub struct Loader {
+    commands: Sender<Command>,
+    events: Receiver<Event>,
+}
+
+impl Loader {
+    /// Starts the thread and loads `path`. `wake` is called after each event.
+    pub fn start(path: PathBuf, wake: impl Fn() + Send + 'static) -> std::io::Result<Self> {
+        let (commands, rx) = channel();
+        let (tx, events) = channel();
+        let send = move |event| {
+            if tx.send(event).is_err() {
+                return ControlFlow::Break(());
+            }
+            wake();
+            ControlFlow::Continue(())
+        };
+        std::thread::Builder::new()
+            .name("text".into())
+            .spawn(move || run(&path, &rx, &send))?;
+        commands.send(Command::Reload).ok();
+        Ok(Self { commands, events })
+    }
+
+    /// Reads the file again if it has changed.
+    pub fn reload(&self) {
+        self.commands.send(Command::Reload).ok();
+    }
+
+    /// Opens a file larger than [`LARGE`].
+    pub fn allow_large(&self) {
+        self.commands.send(Command::AllowLarge).ok();
+    }
+
+    pub fn next_event(&self) -> Option<Event> {
+        self.events.try_recv().ok()
+    }
+}
+
+/// Ends when the window has gone.
+fn run(
+    path: &Path,
+    commands: &Receiver<Command>,
+    send: &dyn Fn(Event) -> ControlFlow<()>,
+) -> ControlFlow<()> {
+    let mut loaded: Option<Stamp> = None;
+    let mut large = false;
+    let mut shown = false;
+    let mut first = true;
+    let mut next = None;
+    loop {
+        let command = match next.take() {
+            Some(command) => command,
+            None => match commands.recv() {
+                Ok(command) => command,
+                Err(_) => return ControlFlow::Break(()),
+            },
+        };
+        if !std::mem::take(&mut first) {
+            std::thread::sleep(SETTLE);
+        }
+        for command in std::iter::once(command).chain(commands.try_iter()) {
+            if matches!(command, Command::AllowLarge) {
+                large = true;
+                loaded = None;
+            }
+        }
+        for attempt in 0..=RETRY.len() {
+            let message = match read(path, loaded, large) {
+                Ok(None) => break,
+                Ok(Some((stamp, event))) => {
+                    loaded = Some(stamp);
+                    shown = true;
+                    let text = match &event {
+                        Event::Loaded(text) => Some(text.clone()),
+                        _ => None,
+                    };
+                    send(event)?;
+                    if let Some(text) = text
+                        && let Some(colours) = colours(path, &text)
+                    {
+                        send(Event::Colours(colours))?;
+                    }
+                    break;
+                }
+                Err(message) => message,
+            };
+            let wait = RETRY.get(attempt);
+            if wait.is_none() || (!shown && attempt == 0) {
+                // The same file must load again to clear the message.
+                loaded = None;
+                send(Event::Failed(message))?;
+            }
+            let Some(&wait) = wait else { break };
+            match commands.recv_timeout(wait) {
+                Ok(command) => {
+                    next = Some(command);
+                    break;
+                }
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => return ControlFlow::Break(()),
+            }
+        }
+    }
+}
+
+fn read(path: &Path, loaded: Option<Stamp>, large: bool) -> Result<Option<(Stamp, Event)>, String> {
+    let stamp = source::stamp(path)?;
+    if loaded == Some(stamp) {
+        return Ok(None);
+    }
+    if stamp.1 > LARGE && !large {
+        return Ok(Some((stamp, Event::Large(stamp.1))));
+    }
+    let event = match decode(source::read(path)?) {
+        Some(body) => Event::Loaded(Arc::new(Text::new(body))),
+        None => Event::Notice(
+            "바이너리 파일이거나 UTF-8이 아닌 인코딩을 쓴 파일이어서 내용을 표시하지 않습니다.",
+        ),
+    };
+    Ok(Some((stamp, event)))
+}
+
+/// UTF-8 text without a byte order mark, or `None` for anything else.
+fn decode(mut data: Vec<u8>) -> Option<String> {
+    if data.starts_with(b"\xEF\xBB\xBF") {
+        data.drain(..3);
+    }
+    if data.contains(&0) {
+        return None;
+    }
+    String::from_utf8(data).ok()
+}
+
+/// `None` when the language is unknown.
+fn colours(path: &Path, text: &Text) -> Option<Vec<Vec<Highlight>>> {
+    let lang = lang_for_path(&path.to_string_lossy())?;
+    let mut session = SyntaxSession::new(Some(lang), &text.body);
+    session.flush();
+    // Colours on the wrong line would mislead.
+    (session.line_count() == text.count()).then(|| {
+        (0..text.count())
+            .map(|i| {
+                session
+                    .line_highlights(i)
+                    .map_or(Vec::new(), |l| l.highlights)
+            })
+            .collect()
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::*;
+    use crate::render::tests::TempDir;
+
+    #[test]
+    fn splits_lines_and_slices_across_them() {
+        let t = Text::new("가나\r\nb\rc\n".into());
+        assert_eq!(t.count(), 4);
+        assert_eq!(
+            (0..4).map(|i| t.line(i)).collect::<Vec<_>>(),
+            ["가나", "b", "c", ""]
+        );
+        assert_eq!(t.line_at(0), 0);
+        assert_eq!(t.line_at(7), 1);
+        assert_eq!(t.slice((0, 3), (2, 1)), Some("나\nb\nc"));
+        assert_eq!(t.slice((0, 0), (9, 0)), None);
+        assert_eq!(Text::new(String::new()).count(), 1);
+    }
+
+    #[test]
+    fn finds_the_unchanged_lines_of_an_edit() {
+        let t = |s: &str| Text::new(s.into());
+        assert_eq!(t("a\nb\nc").common(&t("a\nx\ny\nc")), (1, 1));
+        assert_eq!(t("a\na").common(&t("a\na\na")), (2, 0));
+        assert_eq!(t("a").common(&t("a")), (1, 0));
+    }
+
+    #[test]
+    fn decodes_utf8_only() {
+        assert_eq!(decode(b"\xEF\xBB\xBFabc".into()).as_deref(), Some("abc"));
+        assert_eq!(decode(b"a\0b".into()), None);
+        assert_eq!(decode(b"\xB0\xA1".into()), None);
+    }
+
+    #[test]
+    fn colours_the_languages_of_the_first_version() {
+        for (name, body, token) in [
+            ("a.tex", "x % c\n\\section{a}", "% c"),
+            ("a.py", "x = 1 # c", "# c"),
+            ("a.sh", "ls # c", "# c"),
+            ("a.yaml", "a: 1 # c", "# c"),
+            ("a.toml", "a = 1 # c", "# c"),
+            ("a.json", "{\"a\": \"b\"}", "\"b\""),
+            ("a.md", "# title", "# title"),
+            ("a.tex", "x \\section{a}", "\\section"),
+            ("a.py", "x = 'b'", "'b'"),
+            ("a.sh", "echo 'b'", "'b'"),
+            ("a.yaml", "a: 'b'", "'b'"),
+            ("a.toml", "a = 'b'", "'b'"),
+            ("a.md", "x `code`", "`code`"),
+        ] {
+            let lines = colours(Path::new(name), &Text::new(body.into())).unwrap();
+            let start = body.find(token).unwrap();
+            assert!(
+                lines[0]
+                    .iter()
+                    .any(|(r, _)| r.end > start && r.start < start + token.len()),
+                "{name}: {:?}",
+                lines[0]
+            );
+        }
+        assert!(colours(Path::new("a.log"), &Text::new("x".into())).is_none());
+    }
+
+    #[test]
+    fn loads_reloads_and_reports() {
+        let dir = TempDir::new("text 문서");
+        let path = dir.0.join("메모.py");
+        std::fs::write(&path, "x = 1\n").unwrap();
+        let (tx, rx) = channel();
+        let loader = Loader::start(path.clone(), move || tx.send(()).unwrap()).unwrap();
+        let next = || {
+            rx.recv_timeout(Duration::from_secs(5)).expect("an event");
+            loader.next_event().unwrap()
+        };
+        assert!(matches!(next(), Event::Loaded(t) if t.count() == 2));
+        assert!(matches!(next(), Event::Colours(c) if c.len() == 2));
+
+        std::fs::write(&path, "y = 2\nz = 3\n").unwrap();
+        loader.reload();
+        assert!(matches!(next(), Event::Loaded(t) if t.line(1) == "z = 3"));
+        assert!(matches!(next(), Event::Colours(_)));
+
+        std::fs::write(&path, b"\0\x01").unwrap();
+        loader.reload();
+        assert!(matches!(next(), Event::Notice(_)));
+
+        std::fs::write(&path, vec![b'a'; LARGE as usize + 1]).unwrap();
+        loader.reload();
+        assert!(matches!(next(), Event::Large(n) if n == LARGE + 1));
+    }
+}
