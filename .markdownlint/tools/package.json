@@ -1,0 +1,12 @@
+{
+  "name": "natjang-markdown-tools",
+  "private": true,
+  "description": "Markdown helper scripts for this repository: line reflow and rendering diff",
+  "type": "module",
+  "dependencies": {
+    "markdownlint": "0.40.0",
+    "micromark": "4.0.3",
+    "micromark-extension-gfm": "3.0.0",
+    "micromark-extension-math": "3.1.0"
+  }
+}

@@ -1,0 +1,35 @@
+{
+  "config": {
+    "MD004": { "style": "dash" },      // 불릿 마커 '-' 통일 (prettier 기본)
+    "MD029": false,  // 끔. 번호를 1부터 다시 세라고 해서 이어지는 번호(5, 6, 7)를 막음
+    "MD030": {                          // 마커 뒤 공백 1칸
+      "ul_multi": 1, "ul_single": 1,
+      "ol_multi": 1, "ol_single": 1
+    },
+    "MD048": { "style": "backtick" },  // 코드펜스 ``` 통일
+    "MD049": { "style": "asterisk" },  // 이탤릭 * 통일. _는 한국어 조사에 붙으면 렌더링 안 됨
+    "MD050": { "style": "asterisk" },  // 볼드 ** 통일 (prettier 기본)
+    "MD060": { "style": "compact" }, // 표는 '| a | b |'. 열 맞춤 공백을 넣지 않음
+    "MD013": false,  // 끔. 글자 수로 세서 한글 줄이 실제보다 짧게 잡힘. line-length-display-width가 대신함
+    "line-length-display-width": { "tables": false, "headings": false, "code_blocks": false, "stern": true }, // 줄 길이 표시 폭 80칸(한글 2칸). 표와 제목은 줄을 나눌 수 없고, 코드 블록과 수식 블록은 나누면 명령어·출력·수식이 바뀌어 검사하지 않음. stern: 마지막 낱말이 넘쳐도 잡고, 공백 없는 줄(URL 등)만 봐줌
+    "markdown-syntax-chars": true, // 글자로 쓴 문법 문자(~ $ * _ < [)와 뜻하지 않게 생긴 강조·수식·링크·번호 목록. 규칙은 AGENTS.md의 Markdown 문법 문자 절
+    "MD024": { "siblings_only": true }, // 부모가 다른 같은 제목은 허용
+    "MD041": false,  // 끔. 프롬프트·LLM 응답 사본과 발췌문은 첫 줄이 제목이 아님
+    "MD009": true,   // trailing space 제거
+    "MD012": true,   // 연속 빈 줄 정리
+    "MD022": true,   // 헤딩 앞뒤 빈 줄
+    "MD031": true,   // 코드펜스 앞뒤 빈 줄
+    "MD032": true,   // 리스트 앞뒤 빈 줄
+    "MD047": true    // 파일 끝 개행 1개
+  },
+  "ignores": [
+    "**/.venv/**",        // Python 가상환경의 패키지 문서
+    "**/node_modules/**",
+    "**/target/**" // Rust 빌드 결과
+  ],
+  "customRules": [
+    "./.markdownlint/table-delimiter-dashes.cjs", // 표 구분행 대시 3개
+    "./.markdownlint/line-length-display-width.cjs", // 줄 길이를 표시 폭으로 잼
+    "./.markdownlint/markdown-syntax-chars.cjs" // Markdown 문법 문자 점검
+  ]
+}
