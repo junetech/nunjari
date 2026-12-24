@@ -1,0 +1,16 @@
+[package]
+name = "natjang"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+license = "MIT"
+description = "A read-only document viewer with low idle power use"
+publish = false
+
+[dependencies]
+hayro = { git = "https://github.com/LaurenzV/hayro", rev = "b2a41ae0ee82d0c7bc4e30e836bd71b717748058" }
+notify = { version = "8", default-features = false }
+rune = { git = "https://github.com/anomalyco/rune", rev = "fe9b5cfd5409a32d66958d3ecad4645197ae2c75" }
+rune-kit = { git = "https://github.com/anomalyco/rune", rev = "fe9b5cfd5409a32d66958d3ecad4645197ae2c75", default-features = false }
+# Not used directly. hayro at this revision does not compile with zune-jpeg 0.5.19.
+zune-jpeg = { version = "=0.5.17", default-features = false }
