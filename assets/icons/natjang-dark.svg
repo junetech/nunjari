@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <title>Natjang — Dark C</title>
+  <defs>
+    <linearGradient id="ink" x1="0" y1="0" x2="0.15" y2="1"><stop stop-color="#536578"/><stop offset="1" stop-color="#202d3a"/></linearGradient>
+    <linearGradient id="paper" x1="0" y1="0" x2="0.15" y2="1"><stop stop-color="#fff8df"/><stop offset="1" stop-color="#f7e8ca"/></linearGradient>
+    <linearGradient id="fold" x1="0" y1="0" x2="0.15" y2="1"><stop stop-color="#ff996d"/><stop offset="1" stop-color="#ff7342"/></linearGradient>
+  </defs>
+  <rect x="16" y="48" width="192" height="192" rx="16" fill="url(#paper)"/>
+  <path fill="#162332" opacity=".18" d="M76 48H208V214H144L76 146Z"/>
+  <path fill="url(#ink)" stroke="#768595" stroke-width="4" stroke-linejoin="round"
+        d="M82 143V32Q82 18 96 18H224Q238 18 238 32V192Q238 206 224 206H145Z"/>
+  <path fill="#381e14" opacity=".16" d="M80 144L137 139Q150 138 150 152L144 208Z"/>
+  <path fill="url(#fold)" d="M80 144H132Q144 144 144 156V208Z"/>
+</svg>
