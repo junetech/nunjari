@@ -4,7 +4,7 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Component, Path};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -14,11 +14,12 @@ use rune_kit::{Kit, Markdown};
 
 use crate::app::{App, Wake};
 use crate::document::Text;
+use crate::source::{self, Loaded, Location};
 
 pub struct Rendered {
     /// The key of the scrolled element.
     key: String,
-    folder: PathBuf,
+    folder: Location,
     images: Rc<ImageCache>,
     /// The cache forgets an image that nothing holds.
     held: Rc<RefCell<HashMap<ImageId, Image>>>,
@@ -36,18 +37,18 @@ pub struct Rendered {
 #[derive(Debug, PartialEq)]
 pub enum Target {
     Web,
-    File(PathBuf),
+    File(Location),
     /// Anything else, which is not opened: it could start another program.
     Refused,
 }
 
 impl Rendered {
-    pub fn new(path: &Path, key: &str, wake: Wake) -> Self {
+    pub fn new(at: &Location, key: &str, wake: Wake) -> Self {
         let image_ready = Arc::new(AtomicBool::new(false));
         let ready = image_ready.clone();
         Rendered {
             key: format!("{key}-rendered"),
-            folder: path.parent().unwrap_or(Path::new(".")).to_owned(),
+            folder: at.parent(),
             images: Rc::new(ImageCache::new(Arc::new(move || {
                 ready.store(true, Ordering::Release);
                 wake();
@@ -110,7 +111,7 @@ impl Rendered {
             // Long inline code in a table would be cut off otherwise.
             .wrap_anywhere(true)
             .images(move |source| match target(&folder, source) {
-                Target::File(path) => Some(load(&images, &mut held.borrow_mut(), path)),
+                Target::File(at) => Some(load(&images, &mut held.borrow_mut(), at)),
                 // Images from the web are not fetched.
                 _ => None,
             })
@@ -134,28 +135,31 @@ impl Rendered {
     }
 }
 
-/// Reads and decodes on the cache's own thread. A changed file has another key.
-fn load(images: &ImageCache, held: &mut HashMap<ImageId, Image>, path: PathBuf) -> Image {
-    let stamp = crate::source::stamp(&path).ok();
+/// Reads and decodes on the cache's own thread. A changed file has another key, but one on a
+/// server is read again only after its document has left the screen.
+fn load(images: &ImageCache, held: &mut HashMap<ImageId, Image>, at: Location) -> Image {
+    let stamp = match &at {
+        Location::Local(path) => source::stamp(path).ok(),
+        Location::Remote { .. } => None,
+    };
     let mut key = ImageId::default();
     for (i, part) in key.as_chunks_mut::<8>().0.iter_mut().enumerate() {
         let mut hasher = DefaultHasher::new();
-        (i, &path, stamp).hash(&mut hasher);
+        (i, &at, stamp).hash(&mut hasher);
         *part = hasher.finish().to_le_bytes();
     }
     let image = || {
         images.fetch_keyed(key, move |most| {
-            if stamp.is_none_or(|(_, bytes)| bytes > most as u64) {
-                return Err(ImageError("missing or too large".to_owned()));
+            match source::load(&at, None, Some(most as u64)).map_err(ImageError)? {
+                Loaded::Data(_, data) => Ok(data.into()),
+                Loaded::Same | Loaded::Large(_) => Err(ImageError("too large".to_owned())),
             }
-            let data = std::fs::read(&path).map_err(|e| ImageError(e.to_string()))?;
-            Ok(data.into())
         })
     };
     held.entry(key).or_insert_with(image).clone()
 }
 
-fn target(folder: &Path, link: &str) -> Target {
+fn target(folder: &Location, link: &str) -> Target {
     let lower = link.to_ascii_lowercase();
     if lower.starts_with("https://") || lower.starts_with("http://") {
         return Target::Web;
@@ -172,11 +176,7 @@ fn target(folder: &Path, link: &str) -> Target {
     if path.is_empty() || path.contains(':') || !relative {
         return Target::Refused;
     }
-    // Resolves `..`, so that a file has one path however it is reached.
-    match std::path::absolute(folder.join(path)) {
-        Ok(path) => Target::File(path),
-        Err(_) => Target::Refused,
-    }
+    Target::File(folder.join(&path).normal())
 }
 
 /// Replaces `%20` and the like. A text that does not decode to UTF-8 stays as it is.
@@ -202,11 +202,16 @@ mod tests {
 
     #[test]
     fn opens_relative_files_and_web_pages_only() {
-        let folder = Path::new(r"C:\논문\절");
-        let file = |p: &str| Target::File(PathBuf::from(p));
+        let folder = &Location::parse(r"C:\논문\절".as_ref());
+        let file = |p: &str| Target::File(Location::parse(p.as_ref()));
         assert_eq!(target(folder, "a%20b.md#절"), file(r"C:\논문\절\a b.md"));
         assert_eq!(target(folder, "../그림/a.png"), file(r"C:\논문\그림\a.png"));
         assert_eq!(target(folder, "%EA%B0%80.md"), file(r"C:\논문\절\가.md"));
+        let server = Location::parse("server:/논문/절".as_ref());
+        assert_eq!(
+            target(&server, "../그림/a.png"),
+            file("server:/논문/그림/a.png")
+        );
         assert_eq!(target(folder, "HTTPS://example.com"), Target::Web);
         for link in [
             "",

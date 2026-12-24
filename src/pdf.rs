@@ -1,7 +1,6 @@
 //! The PDF viewer: state, input and drawing.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
 
 use rune::{El, Key, KeyEvent, Pixels, ScrollPos, Tx, col, el, row, text};
 use rune_kit::Kit;
@@ -9,6 +8,7 @@ use rune_kit::Kit;
 use crate::app::{App, BAR, Wake, button};
 use crate::layout::{Layout, Zoom, step};
 use crate::render::{Event, Job, Renderer};
+use crate::source::Location;
 use crate::watch::Watch;
 
 /// Limit for the rendered pages kept. Only the pages on screen may exceed it.
@@ -38,13 +38,13 @@ pub struct Pdf {
 }
 
 impl Pdf {
-    pub fn open(path: PathBuf, key: String, wake: Wake) -> Self {
+    pub fn open(at: Location, key: String, wake: Wake) -> Self {
         // Watch first, so that no change after the first read is missed.
-        let watch = Watch::start(&path, {
+        let watch = Watch::start(&at, {
             let wake = wake.clone();
             move || wake()
         });
-        let (renderer, message) = match Renderer::start(path, move || wake()) {
+        let (renderer, message) = match Renderer::start(at, move || wake()) {
             Ok(r) => (Some(r), "여는 중입니다.".to_owned()),
             Err(e) => (None, format!("시작할 수 없습니다: {e}")),
         };

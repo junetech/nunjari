@@ -1,2 +1,5 @@
 # Auto detect text files and perform LF normalization
 * text=auto
+# These run on Linux servers.
+src/watch.sh text eol=lf
+src/watch.py text eol=lf

@@ -2,12 +2,13 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::os::windows::process::CommandExt;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 
-pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+use crate::source::Location;
+use crate::ssh::{self, CREATE_NO_WINDOW};
 
 /// Paths are relative to the folder and use `/`. The folder itself is `""`.
 #[derive(Clone, Debug, PartialEq)]
@@ -40,7 +41,7 @@ enum Listing {
 }
 
 pub struct Folder {
-    root: PathBuf,
+    root: Location,
     git: bool,
     children: Children,
     open: HashSet<String>,
@@ -54,7 +55,7 @@ pub struct Folder {
 }
 
 impl Folder {
-    pub fn open(root: PathBuf, wake: Arc<dyn Fn() + Send + Sync>) -> Self {
+    pub fn open(root: Location, wake: Arc<dyn Fn() + Send + Sync>) -> Self {
         let (tx, rx) = channel();
         let mut folder = Folder {
             root,
@@ -72,7 +73,7 @@ impl Folder {
         folder
     }
 
-    pub fn root(&self) -> &Path {
+    pub fn root(&self) -> &Location {
         &self.root
     }
 
@@ -93,10 +94,8 @@ impl Folder {
         self.message.as_deref()
     }
 
-    pub fn full_path(&self, path: &str) -> PathBuf {
-        // Joining the parts gives Windows separators, so that equal paths compare equal.
-        path.split('/')
-            .fold(self.root.clone(), |p, part| p.join(part))
+    pub fn full_path(&self, path: &str) -> Location {
+        self.root.join(path)
     }
 
     /// Reads the list again. Folders that are open stay open.
@@ -116,14 +115,11 @@ impl Folder {
 
     fn list(&mut self, path: String, try_git: bool) {
         let (tx, wake) = (self.tx.clone(), self.wake.clone());
-        let (root, full) = (self.root.clone(), self.full_path(&path));
+        let root = self.root.clone();
         let spawned = std::thread::Builder::new()
             .name("list".into())
             .spawn(move || {
-                let listing = match try_git.then(|| git_files(&root)).flatten() {
-                    Some(files) => Listing::Git(tree(&files)),
-                    None => Listing::Folder(path.clone(), read_folder(&full, &path)),
-                };
+                let listing = read(&root, path, try_git);
                 if tx.send(listing).is_ok() {
                     wake();
                 }
@@ -191,6 +187,85 @@ impl Folder {
             }
         }
     }
+}
+
+fn read(root: &Location, path: String, try_git: bool) -> Listing {
+    match root {
+        Location::Local(root) => match try_git.then(|| git_files(root)).flatten() {
+            Some(files) => Listing::Git(tree(&files)),
+            None => {
+                let entries = read_folder(&root.join(&path), &path);
+                Listing::Folder(path, entries)
+            }
+        },
+        Location::Remote { host, path: root } => read_remote(host, root, path, try_git),
+    }
+}
+
+/// Lists a work tree if `$2` is not empty and there is one: the files, the deleted files and the
+/// PDFs of the folder, each list ending with an empty name. Otherwise lists the folder, with the
+/// type before each name.
+const LIST: &str = r#"cd -- "$1" || exit 1
+if [ "$2" ] && git -c core.fsmonitor=false rev-parse --show-toplevel >/dev/null 2>&1; then
+    printf 'git\0'
+    git -c core.fsmonitor=false ls-files -z -co --exclude-standard; printf '\0'
+    git -c core.fsmonitor=false ls-files -z -d; printf '\0'
+    find . -maxdepth 1 -iname '*.pdf' -type f -printf '%f\0'
+else
+    printf 'folder\0'
+    find . -mindepth 1 -maxdepth 1 -printf '%Y%f\0'
+fi"#;
+
+fn read_remote(host: &str, root: &str, path: String, try_git: bool) -> Listing {
+    let full = if path.is_empty() {
+        root.to_owned()
+    } else {
+        format!("{}/{path}", root.trim_end_matches('/'))
+    };
+    let flag = if try_git { "git" } else { "" };
+    let done = match ssh::run(host, LIST, &[&full, flag]) {
+        Ok(done) => done,
+        Err(e) => return Listing::Folder(path, Err(e)),
+    };
+    let output = String::from_utf8_lossy(&done.output);
+    let mut names = output.split_terminator('\0');
+    match names.next() {
+        Some("git") => {
+            let mut files: Vec<String> = list(&mut names);
+            let deleted: HashSet<String> = list(&mut names);
+            files.retain(|f| !deleted.contains(f));
+            files.extend(names.map(str::to_owned));
+            Listing::Git(tree(&files))
+        }
+        Some("folder") => {
+            let entry = |name: &str| {
+                let (kind, name) = name.split_at_checked(1)?;
+                Some(Entry {
+                    path: if path.is_empty() {
+                        name.to_owned()
+                    } else {
+                        format!("{path}/{name}")
+                    },
+                    dir: kind == "d",
+                })
+            };
+            let mut entries: Vec<Entry> = names.filter_map(entry).collect();
+            sort(&mut entries);
+            Listing::Folder(path, Ok(entries))
+        }
+        _ => {
+            let error = format!("폴더를 읽을 수 없습니다: {}", done.error);
+            Listing::Folder(path, Err(error))
+        }
+    }
+}
+
+/// The names up to an empty one.
+fn list<'a, T: FromIterator<String>>(names: &mut impl Iterator<Item = &'a str>) -> T {
+    names
+        .take_while(|n| !n.is_empty())
+        .map(str::to_owned)
+        .collect()
 }
 
 /// The files Git knows or would add, and the PDFs directly in `root`, which `.gitignore` often
@@ -294,7 +369,7 @@ mod tests {
     fn open(root: &Path) -> (Folder, Receiver<()>) {
         let (tx, rx) = channel();
         let wake = Arc::new(move || tx.send(()).unwrap_or_default());
-        (Folder::open(root.to_owned(), wake), rx)
+        (Folder::open(Location::Local(root.to_owned()), wake), rx)
     }
 
     fn wait(folder: &mut Folder, rx: &Receiver<()>) {
@@ -317,7 +392,7 @@ mod tests {
         assert_eq!(names(&folder), ["절/", " 서론.tex", "a.pdf", "B.md"]);
         assert_eq!(
             folder.full_path("절/서론.tex"),
-            dir.0.join("절").join("서론.tex")
+            Location::Local(dir.0.join("절").join("서론.tex"))
         );
         folder.toggle("절");
         assert_eq!(names(&folder), ["절/", "a.pdf", "B.md"]);

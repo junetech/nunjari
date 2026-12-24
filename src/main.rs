@@ -10,24 +10,23 @@ mod layout;
 mod markdown;
 mod pdf;
 mod render;
+#[cfg(test)]
+mod server_tests;
 mod source;
+mod ssh;
 mod text;
 mod watch;
 
-use std::path::PathBuf;
-
 use rune::AppSpec;
+
+use crate::source::Location;
 
 const SIZE: (f32, f32) = (900.0, 1000.0);
 
 fn main() {
-    // A relative path counts from the current folder.
-    let path = std::env::args_os().nth(1).map(|a| {
-        let path = PathBuf::from(a);
-        std::path::absolute(&path).unwrap_or(path)
-    });
-    let title = match path.as_ref().and_then(|p| p.file_name()) {
-        Some(name) => format!("{} - Natjang", name.to_string_lossy()),
+    let start = std::env::args_os().nth(1).map(|a| Location::parse(&a));
+    let title = match &start {
+        Some(at) => format!("{} - Natjang", at.name()),
         None => "Natjang".to_owned(),
     };
     AppSpec {
@@ -36,6 +35,6 @@ fn main() {
         on_key: Some(app::on_key),
         ..AppSpec::without_init(title, SIZE, app::view)
     }
-    .with_state(app::App::new(path))
+    .with_state(app::App::new(start))
     .run();
 }

@@ -1,0 +1,177 @@
+//! Tests with a real server: `NATJANG_SERVER=name cargo test server -- --ignored`. They write only
+//! to a new folder in `/tmp` of the server, and delete it.
+
+use std::sync::Arc;
+use std::sync::mpsc::{Receiver, channel};
+use std::time::{Duration, Instant};
+
+use crate::changes::tests::summary;
+use crate::folder::Folder;
+use crate::source::{Loaded, Location, load};
+use crate::ssh;
+use crate::watch::Watch;
+
+struct Server {
+    host: String,
+    folder: String,
+}
+
+impl Server {
+    fn new() -> Self {
+        let host = std::env::var("NATJANG_SERVER").expect("the name of a server");
+        let done = ssh::run(&host, "mktemp -d /tmp/natjang-test-XXXXXXXX", &[]).unwrap();
+        let folder = String::from_utf8(done.output).unwrap().trim().to_owned();
+        assert!(folder.starts_with("/tmp/natjang-test-"), "{}", done.error);
+        Server { host, folder }
+    }
+
+    /// Runs a script in the folder.
+    fn run(&self, script: &str) -> String {
+        let script = format!("cd \"$1\" || exit 1\n{script}");
+        let done = ssh::run(&self.host, &script, &[&self.folder]).unwrap();
+        assert_eq!(done.code, 0, "{}", done.error);
+        String::from_utf8(done.output).unwrap()
+    }
+
+    fn at(&self, path: &str) -> Location {
+        Location::parse(format!("{}:{}", self.host, self.folder).as_ref()).join(path)
+    }
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        let script = "case $1 in /tmp/natjang-test-*) rm -rf -- \"$1\" ;; esac";
+        let _ = ssh::run(&self.host, script, &[&self.folder]);
+    }
+}
+
+fn wait(rx: &Receiver<()>, what: &str) {
+    rx.recv_timeout(Duration::from_secs(20)).expect(what);
+}
+
+#[test]
+#[ignore = "needs a server"]
+fn server_files_load_once() {
+    let server = Server::new();
+    server.run("printf 'a\\0\\n\\nb' > \"가 나's \\$(touch x).bin\"; ls > list");
+    let file = server.at("가 나's $(touch x).bin");
+    let start = Instant::now();
+    let Ok(Loaded::Data(stamp, data)) = load(&file, None, None) else {
+        panic!("not loaded")
+    };
+    println!("one file: {:?}", start.elapsed());
+    assert_eq!(data, b"a\0\n\nb");
+    assert!(matches!(load(&file, Some(stamp), None), Ok(Loaded::Same)));
+    let large = load(&file, None, Some(4));
+    assert!(matches!(large, Ok(Loaded::Large(s)) if s == stamp));
+    let missing = load(&server.at("없음"), None, None).err().unwrap();
+    assert!(missing.contains("찾을 수 없습니다"), "{missing}");
+    let folder = load(&server.at(""), None, None).err().unwrap();
+    assert!(folder.contains("폴더입니다"), "{folder}");
+    // The file name did not run as a command.
+    assert_eq!(server.run("ls x 2>/dev/null; true"), "");
+    let nowhere = Location::parse("natjang-no-such-host.invalid:/a.b".as_ref());
+    let error = load(&nowhere, None, None).err().unwrap();
+    assert!(error.contains("연결할 수 없습니다"), "{error}");
+}
+
+#[test]
+#[ignore = "needs a server"]
+fn server_folders_and_changes() {
+    let server = Server::new();
+    server.run(
+        "git init -q -b main .; git config user.name t; git config user.email t@example.com
+        git config commit.gpgsign false; mkdir '절 1'
+        seq 1 100 > '절 1/본문.tex'; echo a > 삭제.txt; echo '*.pdf' > .gitignore
+        git add -A; git commit -qm a
+        sed -i 's/^50$/오십/' '절 1/본문.tex'; rm 삭제.txt; echo b > '추적 안 함.txt'
+        touch 원고.pdf '절 1/그림.pdf'",
+    );
+    let index = "sha256sum .git/index; stat -c %y .git/index";
+    let before = server.run(index);
+    let names = |at: Location| {
+        let (tx, rx) = channel();
+        let wake = Arc::new(move || tx.send(()).unwrap_or_default());
+        let mut folder = Folder::open(at, wake);
+        wait(&rx, "a list");
+        folder.poll();
+        folder.toggle("절 1");
+        if !folder.is_git() {
+            wait(&rx, "a list below");
+            folder.poll();
+        }
+        let rows = folder.rows().iter();
+        rows.map(|r| r.path.clone()).collect::<Vec<_>>()
+    };
+    assert_eq!(
+        names(server.at("")),
+        [
+            "절 1",
+            "절 1/본문.tex",
+            ".gitignore",
+            "원고.pdf",
+            "추적 안 함.txt"
+        ]
+    );
+    let start = Instant::now();
+    let (files, others, text) = summary(&server.at("절 1"));
+    println!("changes and one whole file: {:?}", start.elapsed());
+    assert_eq!(files, ["삭제.txt +0 -1", "절 1/본문.tex +1 -1"]);
+    assert_eq!(others, ["추적 안 함.txt"]);
+    assert_eq!(text.unwrap(), server.run("cat '절 1/본문.tex'"));
+    assert_eq!(server.run(index), before);
+
+    server.run("rm -rf .git");
+    let plain = names(server.at(""));
+    assert_eq!(plain[..3], ["절 1", "절 1/그림.pdf", "절 1/본문.tex"]);
+}
+
+#[test]
+#[ignore = "needs a server"]
+fn server_reports_changes_and_nothing_stays_running() {
+    let server = Server::new();
+    server.run("echo 1 > 'a 가.tex'; echo 1 > b.tex");
+    let (tx, rx) = channel();
+    let watch = |name: &str| {
+        let tx = tx.clone();
+        let wake = move || tx.send(()).unwrap_or_default();
+        Watch::start(&server.at(name), wake).unwrap()
+    };
+    let (a, b) = (watch("a 가.tex"), watch("b.tex"));
+    wait(&rx, "a first report");
+    wait(&rx, "another first report");
+    assert!(a.take() && b.take());
+
+    let quiet = |ms| rx.recv_timeout(Duration::from_millis(ms)).is_err();
+    server.run("echo 22 > 'a 가.tex'");
+    wait(&rx, "a write");
+    assert!(a.take() && !b.take());
+    server.run("echo 333 > new; mv new b.tex");
+    wait(&rx, "a replacement");
+    assert!(b.take() && !a.take());
+    server.run("echo x > other");
+    assert!(quiet(1500));
+    server.run("rm b.tex");
+    wait(&rx, "a deletion");
+    assert!(b.take());
+
+    // The connection breaks: it is made again, and tells what changed in between.
+    let find = format!("pgrep -f -- 'python3 -c .*{}'", server.folder);
+    let count = || {
+        let script = format!("{find} | grep -vx $$ | wc -l");
+        server.run(&script).trim().parse::<usize>().unwrap()
+    };
+    assert!(count() > 0);
+    server.run(&format!(
+        "for p in $({find}); do [ $p = $$ ] || kill $p; done; echo 4444 > 'a 가.tex'"
+    ));
+    wait(&rx, "a report after connecting again");
+    assert!(a.take());
+
+    drop((a, b));
+    let start = Instant::now();
+    while count() > 0 {
+        assert!(start.elapsed() < Duration::from_secs(15), "still running");
+        std::thread::sleep(Duration::from_millis(500));
+    }
+}

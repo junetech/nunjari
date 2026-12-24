@@ -3,7 +3,6 @@
 use std::borrow::Cow;
 use std::cell::RefCell;
 use std::ops::Range;
-use std::path::PathBuf;
 use std::sync::Arc;
 
 use rune::{
@@ -17,6 +16,7 @@ use rune_kit::{CodeView, Kit};
 use crate::app::{App, BAR, Wake, button};
 use crate::document::{Event, Loader, Text};
 use crate::markdown::Rendered;
+use crate::source::Location;
 use crate::watch::Watch;
 
 const SEARCH: &str = "search";
@@ -72,17 +72,16 @@ fn line_key(id: u32) -> String {
 }
 
 impl TextView {
-    pub fn open(path: PathBuf, key: String, wake: Wake) -> Self {
+    pub fn open(at: Location, key: String, wake: Wake) -> Self {
         // Watch first, so that no change after the first read is missed.
-        let watch = Watch::start(&path, {
+        let watch = Watch::start(&at, {
             let wake = wake.clone();
             move || wake()
         });
-        let markdown = path
-            .extension()
-            .is_some_and(|e| e.eq_ignore_ascii_case("md") || e.eq_ignore_ascii_case("markdown"))
-            .then(|| Rendered::new(&path, &key, wake.clone()));
-        let (loader, message) = match Loader::start(path, move || wake()) {
+        let markdown = at
+            .has_extension(&["md", "markdown"])
+            .then(|| Rendered::new(&at, &key, wake.clone()));
+        let (loader, message) = match Loader::start(at, move || wake()) {
             Ok(l) => (Some(l), "여는 중입니다.".to_owned()),
             Err(e) => (None, format!("시작할 수 없습니다: {e}")),
         };

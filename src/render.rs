@@ -5,7 +5,6 @@
 
 use std::ops::ControlFlow;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::Instant;
@@ -15,7 +14,7 @@ use hayro::hayro_syntax::Pdf;
 use hayro::vello_cpu::color::palette::css::WHITE;
 use hayro::{PixmapSettings, RenderCache, RenderSettings};
 
-use crate::source::{self, RETRY, SETTLE, Stamp};
+use crate::source::{self, Loaded, Location, RETRY, SETTLE, Stamp};
 
 /// One page to render, `width` device pixels wide. `document` guards against a page number of a
 /// document that has been replaced.
@@ -70,14 +69,14 @@ pub struct Renderer {
 }
 
 impl Renderer {
-    /// Starts the thread and loads `path`. `wake` is called after each event.
-    pub fn start(path: PathBuf, wake: impl Fn() + Send + 'static) -> std::io::Result<Self> {
+    /// Starts the thread and loads a file. `wake` is called after each event.
+    pub fn start(at: Location, wake: impl Fn() + Send + 'static) -> std::io::Result<Self> {
         let shared = Arc::new(Shared::default());
         shared.lock().reload = true;
         let (tx, events) = channel();
         let worker = Worker {
             shared: shared.clone(),
-            path,
+            at,
             out: Output {
                 tx,
                 wake: Box::new(wake),
@@ -137,7 +136,7 @@ enum Work {
 
 struct Worker {
     shared: Arc<Shared>,
-    path: PathBuf,
+    at: Location,
     out: Output,
     loaded: Option<Stamp>,
     documents: u64,
@@ -239,7 +238,7 @@ impl Worker {
         let failed = self.retry.map_or(0, |(_, n)| n);
         let last = failed == RETRY.len();
         // A build may still be writing the file: insist on a complete one until the last attempt.
-        match read(&self.path, self.loaded, has_document && !last) {
+        match read(&self.at, self.loaded, has_document && !last) {
             Ok(None) => {
                 self.retry = None;
                 ControlFlow::Continue(None)
@@ -263,15 +262,14 @@ impl Worker {
 }
 
 fn read(
-    path: &Path,
+    at: &Location,
     loaded: Option<Stamp>,
     complete: bool,
 ) -> Result<Option<(Stamp, Pdf)>, String> {
-    let stamp = source::stamp(path)?;
-    if loaded == Some(stamp) {
-        return Ok(None);
-    }
-    let data = source::read(path)?;
+    let (stamp, data) = match source::load(at, loaded, None)? {
+        Loaded::Data(stamp, data) => (stamp, data),
+        Loaded::Same | Loaded::Large(_) => return Ok(None),
+    };
     let broken = || "PDF로 열 수 없는 파일입니다.".to_owned();
     if complete && !has_end_marker(&data) {
         return Err(broken());
@@ -322,6 +320,7 @@ fn render<'a>(pdf: &'a Pdf, cache: &RenderCache<'a>, job: Job) -> Option<Page> {
 
 #[cfg(test)]
 pub mod tests {
+    use std::path::PathBuf;
     use std::time::Duration;
 
     use super::*;
@@ -384,7 +383,7 @@ pub mod tests {
         let dir = TempDir::new("한글 공백");
         let path = dir.0.join("원고 1.pdf");
         std::fs::write(&path, pdf(2)).unwrap();
-        let r = Renderer::start(path.clone(), || {}).unwrap();
+        let r = Renderer::start(Location::Local(path.clone()), || {}).unwrap();
         let Event::Loaded { document, sizes } = event(&r) else {
             panic!("not loaded")
         };
@@ -423,7 +422,7 @@ pub mod tests {
     fn reports_a_missing_file_and_opens_it_once_it_appears() {
         let dir = TempDir::new("missing");
         let path = dir.0.join("a.pdf");
-        let r = Renderer::start(path.clone(), || {}).unwrap();
+        let r = Renderer::start(Location::Local(path.clone()), || {}).unwrap();
         assert!(matches!(event(&r), Event::Failed(_)));
         std::fs::write(&path, pdf(1)).unwrap();
         r.reload();
@@ -435,7 +434,7 @@ pub mod tests {
         let dir = TempDir::new("stale");
         let path = dir.0.join("a.pdf");
         std::fs::write(&path, pdf(1)).unwrap();
-        let r = Renderer::start(path, || {}).unwrap();
+        let r = Renderer::start(Location::Local(path), || {}).unwrap();
         let Event::Loaded { document, .. } = event(&r) else {
             panic!("not loaded")
         };

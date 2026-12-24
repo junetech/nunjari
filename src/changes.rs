@@ -2,7 +2,6 @@
 //! only when the tab opens, when the window gets the focus again, or when the user asks.
 
 use std::os::windows::process::CommandExt;
-use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{Receiver, Sender, channel};
 
@@ -15,7 +14,8 @@ use rune_kit::headless::diff::word_diff_ranges;
 use rune_kit::{Kit, SegmentedControl};
 
 use crate::app::{App, BAR, Wake, button};
-use crate::folder::CREATE_NO_WINDOW;
+use crate::source::Location;
+use crate::ssh::{self, CREATE_NO_WINDOW};
 
 /// Narrower than this, both sides are shown in one column.
 const SPLIT_WIDTH: f32 = 700.0;
@@ -43,10 +43,10 @@ pub enum Other {
     Conflict,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 struct Report {
     /// The top folder of the work tree. The paths below are relative to it.
-    top: PathBuf,
+    top: Location,
     files: Vec<FileDiff>,
     others: Vec<(Other, String)>,
 }
@@ -72,13 +72,13 @@ struct Place {
 }
 
 pub struct Changes {
-    root: PathBuf,
+    root: Location,
     scope: Scope,
     /// The user wants the sides next to each other.
     split: bool,
     /// The window has room for that.
     wide: bool,
-    top: PathBuf,
+    top: Location,
     state: DiffState,
     others: Vec<(Other, String)>,
     /// Why there is nothing to show, or why it may be out of date.
@@ -99,16 +99,16 @@ pub struct Changes {
 }
 
 impl Changes {
-    pub fn open(root: PathBuf, wake: Wake) -> Self {
+    pub fn open(root: Location, wake: Wake) -> Self {
         let (tx, rx) = channel();
         let mut state = DiffState::new(Vec::new());
         state.set_wrap(true);
         Changes {
+            top: root.clone(),
             root,
             scope: Scope::All,
             split: false,
             wide: false,
-            top: PathBuf::new(),
             state,
             others: Vec::new(),
             message: Some("변경 내용을 읽는 중입니다.".to_owned()),
@@ -143,9 +143,8 @@ impl Changes {
         }
     }
 
-    pub fn full_path(&self, path: &str) -> PathBuf {
-        path.split('/')
-            .fold(self.top.clone(), |p, part| p.join(part))
+    pub fn full_path(&self, path: &str) -> Location {
+        self.top.join(path)
     }
 
     pub fn state(&self) -> &DiffState {
@@ -532,27 +531,87 @@ pub fn status_name(status: FileStatus) -> &'static str {
     }
 }
 
-fn git(root: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
-    let output = Command::new("git")
-        .args(["--no-pager", "--no-optional-locks"])
-        .args(["-c", "core.quotePath=false"])
-        // The setting could start another program.
-        .args(["-c", "core.fsmonitor=false", "-C"])
-        .arg(root)
-        .args(args)
-        .stdin(Stdio::null())
-        .creation_flags(CREATE_NO_WINDOW)
-        .output()
-        .map_err(|e| format!("Git을 실행할 수 없습니다: {e}"))?;
-    if output.status.success() {
-        return Ok(output.stdout);
+type Output = Result<Vec<u8>, String>;
+
+/// Runs Git once for each list of arguments. On a server one connection serves them all.
+fn git(at: &Location, calls: &[Vec<&str>]) -> Vec<Output> {
+    let mut options = vec!["--no-pager", "--no-optional-locks"];
+    options.extend(["-c", "core.quotePath=false"]);
+    // The setting could start another program.
+    options.extend(["-c", "core.fsmonitor=false", "-C"]);
+    match at {
+        Location::Local(root) => {
+            let run = |args: &Vec<&str>| {
+                let output = Command::new("git")
+                    .args(&options)
+                    .arg(root)
+                    .args(args)
+                    .stdin(Stdio::null())
+                    .creation_flags(CREATE_NO_WINDOW)
+                    .output()
+                    .map_err(|e| format!("Git을 실행할 수 없습니다: {e}"))?;
+                if output.status.success() {
+                    return Ok(output.stdout);
+                }
+                let error = String::from_utf8_lossy(&output.stderr);
+                Err(git_error(error.lines().next().unwrap_or_default()))
+            };
+            calls.iter().map(run).collect()
+        }
+        Location::Remote { host, path } => {
+            // Base64 keeps each output on a line of its own, and the last letter tells that Git
+            // succeeded.
+            options.push(path);
+            let mut script = String::new();
+            for args in calls {
+                let words = options.iter().chain(args);
+                let words: Vec<String> = words.map(|w| ssh::quote(w)).collect();
+                let git = words.join(" ");
+                script += &format!("(git {git} && printf x) | base64 -w0; echo\n");
+            }
+            let done = match ssh::run(host, &script, &[]) {
+                Ok(done) => done,
+                Err(e) => return calls.iter().map(|_| Err(e.clone())).collect(),
+            };
+            let mut lines = done.output.split(|&b| b == b'\n');
+            let read = |_| {
+                let output = lines.next().and_then(decode_base64);
+                output
+                    .and_then(|mut o| (o.pop() == Some(b'x')).then_some(o))
+                    .ok_or_else(|| git_error(&done.error))
+            };
+            calls.iter().map(read).collect()
+        }
     }
-    let error = String::from_utf8_lossy(&output.stderr);
-    let line = error.lines().next().unwrap_or_default();
-    Err(format!("Git이 오류를 보고했습니다: {line}"))
 }
 
-fn diff(root: &Path, scope: Scope, more: &[&str]) -> Result<String, String> {
+fn git_error(line: &str) -> String {
+    format!("Git이 오류를 보고했습니다: {line}")
+}
+
+fn decode_base64(text: &[u8]) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(text.len() / 4 * 3);
+    let (mut bits, mut count) = (0u32, 0);
+    for &b in text.iter().filter(|&&b| b != b'=') {
+        let value = match b {
+            b'A'..=b'Z' => b - b'A',
+            b'a'..=b'z' => b - b'a' + 26,
+            b'0'..=b'9' => b - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            _ => return None,
+        };
+        bits = bits << 6 | u32::from(value);
+        count += 6;
+        if count >= 8 {
+            count -= 8;
+            out.push((bits >> count) as u8);
+        }
+    }
+    Some(out)
+}
+
+fn diff_args<'a>(scope: Scope, more: &[&'a str]) -> Vec<&'a str> {
     let mut args = vec!["diff", "--no-color", "--no-ext-diff", "--no-textconv"];
     // The user's settings could change these, and the parser expects them.
     args.extend(["--src-prefix=a/", "--dst-prefix=b/", "--submodule=short"]);
@@ -562,7 +621,11 @@ fn diff(root: &Path, scope: Scope, more: &[&str]) -> Result<String, String> {
         Scope::Unstaged => {}
     }
     args.extend(more);
-    let output = git(root, &args)?;
+    args
+}
+
+fn diff(at: &Location, scope: Scope, more: &[&str]) -> Result<String, String> {
+    let output = git(at, &[diff_args(scope, more)]).remove(0)?;
     Ok(String::from_utf8_lossy(&output).into_owned())
 }
 
@@ -595,28 +658,39 @@ fn status(output: &str) -> Status {
     status
 }
 
-/// Compares with nothing where there is no commit to compare with.
-fn effective(scope: Scope, initial: bool) -> Scope {
-    if scope == Scope::All && initial {
-        Scope::Staged
+fn read(at: &Location, scope: Scope) -> Result<Report, String> {
+    let status_args = [
+        "status",
+        "--porcelain=v2",
+        "--branch",
+        "-z",
+        "--untracked-files=all",
+    ];
+    let calls = [
+        vec!["rev-parse", "--show-toplevel"],
+        status_args.to_vec(),
+        diff_args(scope, &[]),
+    ];
+    let [top, listed, patch] = git(at, &calls).try_into().expect("an output for each call");
+    let text = |o: Output| o.map(|o| String::from_utf8_lossy(&o).into_owned());
+    let top = text(top)?;
+    let top = top.trim_end_matches(['\r', '\n']);
+    let top = match at {
+        // Windows separators, so that equal paths compare equal.
+        Location::Local(_) => Location::Local(top.replace('/', "\\").into()),
+        Location::Remote { host, .. } => Location::Remote {
+            host: host.clone(),
+            path: top.to_owned(),
+        },
+    };
+    let status = status(&text(listed)?);
+    let patch = if scope == Scope::All && status.initial {
+        // There is no commit to compare with.
+        diff(at, Scope::Staged, &[])?
     } else {
-        scope
-    }
-}
-
-fn read_status(root: &Path) -> Result<Status, String> {
-    let args = ["status", "--porcelain=v2", "--branch", "-z"];
-    let output = git(root, &[&args[..], &["--untracked-files=all"]].concat())?;
-    Ok(status(&String::from_utf8_lossy(&output)))
-}
-
-fn read(root: &Path, scope: Scope) -> Result<Report, String> {
-    let top = git(root, &["rev-parse", "--show-toplevel"])?;
-    let top = String::from_utf8_lossy(&top);
-    // Windows separators, so that equal paths compare equal.
-    let top = top.trim_end_matches(['\r', '\n']).replace('/', "\\").into();
-    let status = read_status(root)?;
-    let mut files = parse(&diff(root, effective(scope, status.initial), &[])?);
+        text(patch)?
+    };
+    let mut files = parse(&patch);
     mark_words(&mut files);
     let mut others = status.others;
     others.retain(|(other, path)| match other {
@@ -628,8 +702,7 @@ fn read(root: &Path, scope: Scope) -> Result<Report, String> {
 
 /// The new side of `shown`, from a diff that includes every unchanged line. `None` when the file
 /// has changed since `shown` was read.
-fn whole_text(root: &Path, scope: Scope, shown: &FileDiff) -> Option<String> {
-    let initial = scope == Scope::All && read_status(root).ok()?.initial;
+fn whole_text(at: &Location, scope: Scope, shown: &FileDiff) -> Option<String> {
     let paths: Vec<String> = [&shown.old_path, &shown.new_path]
         .into_iter()
         .flatten()
@@ -637,7 +710,11 @@ fn whole_text(root: &Path, scope: Scope, shown: &FileDiff) -> Option<String> {
         .collect();
     let mut args = vec!["-U1000000", "--"];
     args.extend(paths.iter().map(String::as_str));
-    let patch = diff(root, effective(scope, initial), &args).ok()?;
+    let patch = match diff(at, scope, &args) {
+        // Perhaps there is no commit yet.
+        Err(_) if scope == Scope::All => diff(at, Scope::Staged, &args).ok()?,
+        patch => patch.ok()?,
+    };
     let file = parse_folded(&patch, CONTEXT).into_iter().next()?;
     if !changed_lines(&file).eq(changed_lines(shown)) {
         return None;
@@ -670,7 +747,9 @@ fn changed_lines(file: &FileDiff) -> impl Iterator<Item = (Option<u32>, Option<u
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
+    use std::path::Path;
+
     use super::*;
     use crate::render::tests::TempDir;
 
@@ -686,6 +765,10 @@ mod tests {
             .unwrap();
         // A merge with a conflict fails.
         assert!(output.status.success() || args[0] == "merge", "{output:?}");
+    }
+
+    fn at(path: &Path) -> Location {
+        Location::Local(path.to_owned())
     }
 
     fn lines(changed: usize) -> String {
@@ -741,7 +824,7 @@ mod tests {
         let index = || std::fs::read(dir.0.join(".git/index")).unwrap();
         let before = index();
         // From a folder below the top: paths still count from the top.
-        let all = read(&dir.0.join("절"), Scope::All).unwrap();
+        let all = read(&at(&dir.0.join("절")), Scope::All).unwrap();
         assert_eq!(
             files(&all),
             [
@@ -760,13 +843,13 @@ mod tests {
 
         // Every line that Git wrote, except the hashes, comes back from what is shown.
         let shown: String = all.files.iter().map(FileDiff::patch).collect();
-        let written = diff(&dir.0, Scope::All, &[]).unwrap();
+        let written = diff(&at(&dir.0), Scope::All, &[]).unwrap();
         let written = written.lines().filter(|l| !l.starts_with("index "));
         // Git ends a path that has a space with a tab.
         let written = written.map(|l| l.trim_end_matches('\t'));
         assert!(shown.lines().eq(written), "{shown}");
 
-        let staged = read(&dir.0, Scope::Staged).unwrap();
+        let staged = read(&at(&dir.0), Scope::Staged).unwrap();
         assert_eq!(
             files(&staged),
             [
@@ -776,7 +859,7 @@ mod tests {
         );
         assert_eq!(staged.others, std::slice::from_ref(&conflict));
 
-        let unstaged = read(&dir.0, Scope::Unstaged).unwrap();
+        let unstaged = read(&at(&dir.0), Scope::Unstaged).unwrap();
         assert_eq!(
             files(&unstaged),
             [
@@ -787,6 +870,25 @@ mod tests {
         );
         assert_eq!(unstaged.others, [conflict, untracked]);
         assert_eq!(index(), before);
+    }
+
+    /// The files with a diff, the others, and the whole new text of the last file.
+    pub fn summary(at: &Location) -> (Vec<String>, Vec<String>, Option<String>) {
+        let report = read(at, Scope::All).unwrap();
+        let file = |f: &FileDiff| format!("{} +{} -{}", f.path(), f.additions(), f.deletions());
+        let files = report.files.iter().map(file).collect();
+        let others = report.others.into_iter().map(|(_, p)| p).collect();
+        let text = whole_text(at, Scope::All, report.files.last().unwrap());
+        (files, others, text)
+    }
+
+    #[test]
+    fn reads_base64() {
+        assert_eq!(
+            decode_base64("7JWIeA==".as_bytes()).unwrap(),
+            "안x".as_bytes()
+        );
+        assert_eq!(decode_base64(b"a b"), None);
     }
 
     #[test]
@@ -811,13 +913,13 @@ mod tests {
     #[test]
     fn reads_the_unchanged_lines_of_one_file() {
         let dir = sample("변경 2");
-        let report = read(&dir.0, Scope::All).unwrap();
+        let report = read(&at(&dir.0), Scope::All).unwrap();
         let tex = report.files.iter().find(|f| f.path() == "절/서론 1.tex");
         let tex = tex.unwrap();
-        let text = whole_text(&dir.0.join("절"), Scope::All, tex);
+        let text = whole_text(&at(&dir.0.join("절")), Scope::All, tex);
         assert_eq!(text.as_deref(), Some(lines(50).as_str()));
         std::fs::write(dir.0.join("절/서론 1.tex"), lines(51)).unwrap();
-        assert_eq!(whole_text(&dir.0, Scope::All, tex), None);
+        assert_eq!(whole_text(&at(&dir.0), Scope::All, tex), None);
     }
 
     #[test]
@@ -826,12 +928,12 @@ mod tests {
         run(&dir.0, &["init", "-q"]);
         std::fs::write(dir.0.join("가.txt"), "가\n").unwrap();
         run(&dir.0, &["add", "가.txt"]);
-        let report = read(&dir.0, Scope::All).unwrap();
+        let report = read(&at(&dir.0), Scope::All).unwrap();
         assert_eq!(files(&report), [("가.txt", FileStatus::Added, 1, 0)]);
         // A `.git` that names no repository keeps Git from looking in the folders above.
         std::fs::create_dir(dir.0.join("밖")).unwrap();
         std::fs::write(dir.0.join("밖/.git"), "gitdir: 없음").unwrap();
-        let error = read(&dir.0.join("밖"), Scope::All).unwrap_err();
+        let error = read(&at(&dir.0.join("밖")), Scope::All).unwrap_err();
         assert!(error.starts_with("Git이 오류를"), "{error}");
     }
 }

@@ -1,6 +1,5 @@
 //! The window: a folder's file list, tabs, and the viewer of the tab on screen.
 
-use std::path::PathBuf;
 use std::sync::Arc;
 
 use rune::{Cx, El, GrowthSpec, Key, KeyEvent, ScrollSpec, Tx, Waker, col, el, row, text};
@@ -11,7 +10,9 @@ use crate::changes::{Changes, Item, Other, status_name};
 use crate::folder::Folder;
 use crate::markdown::{Rendered, Target};
 use crate::pdf::Pdf;
+use crate::source::Location;
 use crate::text::TextView;
+use crate::watch;
 
 pub type Wake = Arc<dyn Fn() + Send + Sync>;
 
@@ -27,13 +28,13 @@ enum Viewer {
 
 struct Tab {
     id: u64,
-    path: PathBuf,
+    path: Location,
     viewer: Viewer,
 }
 
 pub struct App {
     /// The path from the command line, until the window exists.
-    start: Option<PathBuf>,
+    start: Option<Location>,
     wake: Option<Wake>,
     folder: Option<Folder>,
     /// The list on the left shows the changed files.
@@ -49,7 +50,7 @@ pub struct App {
 }
 
 impl App {
-    pub fn new(start: Option<PathBuf>) -> Self {
+    pub fn new(start: Option<Location>) -> Self {
         App {
             start,
             wake: None,
@@ -141,16 +142,14 @@ impl App {
     }
 
     /// Adds a tab for `path`, or finds the one that has it. Returns its index.
-    fn add(&mut self, path: PathBuf) -> usize {
+    fn add(&mut self, path: Location) -> usize {
         if let Some(i) = self.tabs.iter().position(|t| t.path == path) {
             return i;
         }
         let Some(wake) = self.wake.clone() else {
             return self.active;
         };
-        let is_pdf = path
-            .extension()
-            .is_some_and(|e| e.eq_ignore_ascii_case("pdf"));
+        let is_pdf = path.has_extension(&["pdf"]);
         self.push(path.clone(), |key| {
             if is_pdf {
                 Viewer::Pdf(Box::new(Pdf::open(path, key, wake)))
@@ -160,7 +159,7 @@ impl App {
         })
     }
 
-    fn push(&mut self, path: PathBuf, viewer: impl FnOnce(String) -> Viewer) -> usize {
+    fn push(&mut self, path: Location, viewer: impl FnOnce(String) -> Viewer) -> usize {
         let id = self.next_id;
         self.next_id += 1;
         let viewer = viewer(format!("document{id}"));
@@ -188,7 +187,7 @@ impl App {
                 // A malformed address opens nothing.
                 let _ = tx.open_url(link);
             }
-            Target::File(path) if !path.is_dir() => {
+            Target::File(path) if !matches!(&path, Location::Local(p) if p.is_dir()) => {
                 let i = self.add(path);
                 self.activate(i, tx);
             }
@@ -250,7 +249,7 @@ pub fn setup(s: &mut App, wake: Waker) {
     let wake: Wake = Arc::new(move || wake());
     s.wake = Some(wake.clone());
     match s.start.take() {
-        Some(path) if path.is_dir() => s.folder = Some(Folder::open(path, wake)),
+        Some(path) if path.is_folder() => s.folder = Some(Folder::open(path, wake)),
         Some(path) => {
             s.add(path);
         }
@@ -260,6 +259,7 @@ pub fn setup(s: &mut App, wake: Waker) {
 
 /// While the window is hidden nothing is handled: files that change are read once it is visible.
 pub fn poll(s: &mut App, _: f64, tx: &mut Tx) -> bool {
+    watch::set_visible(tx.window_visible());
     if !tx.window_visible() {
         return false;
     }
@@ -309,10 +309,7 @@ fn title(tab: &Tab) -> String {
     if let Viewer::Changes(_) = tab.viewer {
         return "변경 내용".to_owned();
     }
-    let path = &tab.path;
-    path.file_name()
-        .map_or_else(|| path.to_string_lossy(), |n| n.to_string_lossy())
-        .into_owned()
+    tab.path.name()
 }
 
 pub fn view(s: &App, cx: &mut Cx<App>) -> El {
@@ -480,8 +477,8 @@ fn file(s: &App, i: usize, k: &Kit) -> El {
     else {
         return el();
     };
-    let shown = s.tabs.get(s.active).map(|t| t.path.as_path());
-    let selected = !r.dir && shown == Some(folder.full_path(&r.path).as_path());
+    let shown = s.tabs.get(s.active).map(|t| &t.path);
+    let selected = !r.dir && shown == Some(&folder.full_path(&r.path));
     let mark = match (r.dir, r.open) {
         (false, _) => "",
         (true, false) => "▸",
@@ -571,7 +568,7 @@ mod tests {
         let (tx, rx) = channel();
         let mut app = App::new(None);
         app.wake = Some(Arc::new(move || tx.send(()).unwrap_or_default()));
-        app.add(path.to_owned());
+        app.add(Location::Local(path.to_owned()));
         let env = Env {
             system_dark: true,
             scale: 1.0,
@@ -736,7 +733,7 @@ mod tests {
         assert!(before[1] < 400.0, "{before:?}");
         rt.click_by_role("link", "다음 문서");
         rt.frame(0.1);
-        rt.update(|s, _| assert_eq!(s.tabs[s.active].path, next));
+        rt.update(|s, _| assert_eq!(s.tabs[s.active].path, Location::Local(next.clone())));
         rt.update(|s, tx| s.activate(0, tx));
         rt.frame(0.1);
         rt.frame(0.1);
@@ -774,7 +771,7 @@ mod tests {
         let mut app = App::new(None);
         let wake: Wake = Arc::new(move || tx.send(()).unwrap_or_default());
         app.wake = Some(wake.clone());
-        app.folder = Some(Folder::open(path.to_owned(), wake));
+        app.folder = Some(Folder::open(Location::Local(path.to_owned()), wake));
         let env = Env {
             system_dark: true,
             scale: 1.0,
@@ -871,7 +868,10 @@ mod tests {
         rt.click_by_role("button", "추적 안 함 추가.txt");
         rt.frame(0.1);
         rt.update(|s, _| {
-            assert_eq!(s.tabs[s.active].path, dir.0.join("추가.txt"));
+            assert_eq!(
+                s.tabs[s.active].path,
+                Location::Local(dir.0.join("추가.txt"))
+            );
             assert!(s.list_changes);
         });
         rt.click_by_role("tab", "변경 내용");

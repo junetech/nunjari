@@ -14,5 +14,6 @@ hayro = { git = "https://github.com/LaurenzV/hayro", rev = "b2a41ae0ee82d0c7bc4e
 rune = { git = "https://github.com/junetech/rune", rev = "9dc18d29fd406cc3356f51c2005aeb38f600f916" }
 rune-fs-watch = { git = "https://github.com/junetech/rune", rev = "9dc18d29fd406cc3356f51c2005aeb38f600f916" }
 rune-kit = { git = "https://github.com/junetech/rune", rev = "9dc18d29fd406cc3356f51c2005aeb38f600f916", default-features = false, features = ["code-editor", "markdown", "math", "syntax"] }
+win32job = "2.1.0"
 # Not used directly. hayro at this revision does not compile with zune-jpeg 0.5.19.
 zune-jpeg = { version = "=0.5.17", default-features = false }

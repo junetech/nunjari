@@ -2,13 +2,12 @@
 //! it has nothing to do.
 
 use std::ops::ControlFlow;
-use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 
 use rune_kit::syntax::{Highlight, SyntaxSession, lang_for_path};
 
-use crate::source::{self, RETRY, SETTLE, Stamp};
+use crate::source::{self, Loaded, Location, RETRY, SETTLE, Stamp};
 
 /// A larger file opens only after the user agrees.
 pub const LARGE: u64 = 10_000_000;
@@ -98,8 +97,8 @@ pub struct Loader {
 }
 
 impl Loader {
-    /// Starts the thread and loads `path`. `wake` is called after each event.
-    pub fn start(path: PathBuf, wake: impl Fn() + Send + 'static) -> std::io::Result<Self> {
+    /// Starts the thread and loads a file. `wake` is called after each event.
+    pub fn start(at: Location, wake: impl Fn() + Send + 'static) -> std::io::Result<Self> {
         let (commands, rx) = channel();
         let (tx, events) = channel();
         let send = move |event| {
@@ -111,7 +110,7 @@ impl Loader {
         };
         std::thread::Builder::new()
             .name("text".into())
-            .spawn(move || run(&path, &rx, &send))?;
+            .spawn(move || run(&at, &rx, &send))?;
         commands.send(Command::Reload).ok();
         Ok(Self { commands, events })
     }
@@ -133,7 +132,7 @@ impl Loader {
 
 /// Ends when the window has gone.
 fn run(
-    path: &Path,
+    at: &Location,
     commands: &Receiver<Command>,
     send: &dyn Fn(Event) -> ControlFlow<()>,
 ) -> ControlFlow<()> {
@@ -160,7 +159,7 @@ fn run(
             }
         }
         for attempt in 0..=RETRY.len() {
-            let message = match read(path, loaded, large) {
+            let message = match read(at, loaded, large) {
                 Ok(None) => break,
                 Ok(Some((stamp, event))) => {
                     loaded = Some(stamp);
@@ -171,7 +170,7 @@ fn run(
                     };
                     send(event)?;
                     if let Some(text) = text
-                        && let Some(colours) = colours(path, &text)
+                        && let Some(colours) = colours(&at.path(), &text)
                     {
                         send(Event::Colours(colours))?;
                     }
@@ -198,15 +197,17 @@ fn run(
     }
 }
 
-fn read(path: &Path, loaded: Option<Stamp>, large: bool) -> Result<Option<(Stamp, Event)>, String> {
-    let stamp = source::stamp(path)?;
-    if loaded == Some(stamp) {
-        return Ok(None);
-    }
-    if stamp.1 > LARGE && !large {
-        return Ok(Some((stamp, Event::Large(stamp.1))));
-    }
-    let event = match decode(source::read(path)?) {
+fn read(
+    at: &Location,
+    loaded: Option<Stamp>,
+    large: bool,
+) -> Result<Option<(Stamp, Event)>, String> {
+    let (stamp, data) = match source::load(at, loaded, (!large).then_some(LARGE))? {
+        Loaded::Same => return Ok(None),
+        Loaded::Large(stamp) => return Ok(Some((stamp, Event::Large(stamp.1)))),
+        Loaded::Data(stamp, data) => (stamp, data),
+    };
+    let event = match decode(data) {
         Some(body) => Event::Loaded(Arc::new(Text::new(body))),
         None => Event::Notice(
             "바이너리 파일이거나 UTF-8이 아닌 인코딩을 쓴 파일이어서 내용을 표시하지 않습니다.",
@@ -227,8 +228,8 @@ fn decode(mut data: Vec<u8>) -> Option<String> {
 }
 
 /// `None` when the language is unknown.
-fn colours(path: &Path, text: &Text) -> Option<Vec<Vec<Highlight>>> {
-    let lang = lang_for_path(&path.to_string_lossy())?;
+fn colours(path: &str, text: &Text) -> Option<Vec<Vec<Highlight>>> {
+    let lang = lang_for_path(path)?;
     let mut session = SyntaxSession::new(Some(lang), &text.body);
     session.flush();
     // Colours on the wrong line would mislead.
@@ -297,7 +298,7 @@ mod tests {
             ("a.toml", "a = 'b'", "'b'"),
             ("a.md", "x `code`", "`code`"),
         ] {
-            let lines = colours(Path::new(name), &Text::new(body.into())).unwrap();
+            let lines = colours(name, &Text::new(body.into())).unwrap();
             let start = body.find(token).unwrap();
             assert!(
                 lines[0]
@@ -307,7 +308,7 @@ mod tests {
                 lines[0]
             );
         }
-        assert!(colours(Path::new("a.log"), &Text::new("x".into())).is_none());
+        assert!(colours("a.log", &Text::new("x".into())).is_none());
     }
 
     #[test]
@@ -316,7 +317,8 @@ mod tests {
         let path = dir.0.join("메모.py");
         std::fs::write(&path, "x = 1\n").unwrap();
         let (tx, rx) = channel();
-        let loader = Loader::start(path.clone(), move || tx.send(()).unwrap()).unwrap();
+        let loader =
+            Loader::start(Location::Local(path.clone()), move || tx.send(()).unwrap()).unwrap();
         let next = || {
             rx.recv_timeout(Duration::from_secs(5)).expect("an event");
             loader.next_event().unwrap()
