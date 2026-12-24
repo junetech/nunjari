@@ -7,7 +7,7 @@ use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 /// Paths are relative to the folder and use `/`. The folder itself is `""`.
 #[derive(Clone, Debug, PartialEq)]
@@ -70,6 +70,15 @@ impl Folder {
         };
         folder.refresh();
         folder
+    }
+
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    /// Whether the list comes from Git.
+    pub fn is_git(&self) -> bool {
+        self.git
     }
 
     pub fn rows(&self) -> &[Row] {

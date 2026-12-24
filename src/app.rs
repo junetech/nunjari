@@ -1,11 +1,13 @@
 //! The window: a folder's file list, tabs, and the viewer of the tab on screen.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use rune::{Cx, El, GrowthSpec, Key, KeyEvent, ScrollSpec, Tx, Waker, col, el, row, text};
+use rune_kit::diff::DiffState;
 use rune_kit::{Kit, math};
 
+use crate::changes::{Changes, Item, Other, status_name};
 use crate::folder::Folder;
 use crate::markdown::{Rendered, Target};
 use crate::pdf::Pdf;
@@ -20,6 +22,7 @@ const ROW: f32 = 26.0;
 enum Viewer {
     Pdf(Box<Pdf>),
     Text(Box<TextView>),
+    Changes(Box<Changes>),
 }
 
 struct Tab {
@@ -33,6 +36,10 @@ pub struct App {
     start: Option<PathBuf>,
     wake: Option<Wake>,
     folder: Option<Folder>,
+    /// The list on the left shows the changed files.
+    list_changes: bool,
+    /// Stands in for the changes after their tab has closed.
+    no_diff: DiffState,
     tabs: Vec<Tab>,
     /// The tab on screen.
     active: usize,
@@ -47,6 +54,8 @@ impl App {
             start,
             wake: None,
             folder: None,
+            list_changes: false,
+            no_diff: DiffState::new(Vec::new()),
             tabs: Vec::new(),
             active: 0,
             next_id: 0,
@@ -57,14 +66,14 @@ impl App {
     pub fn pdf(&mut self) -> Option<&mut Pdf> {
         match &mut self.tabs.get_mut(self.active)?.viewer {
             Viewer::Pdf(p) => Some(p),
-            Viewer::Text(_) => None,
+            _ => None,
         }
     }
 
     pub fn text(&mut self) -> Option<&mut TextView> {
         match &mut self.tabs.get_mut(self.active)?.viewer {
             Viewer::Text(t) => Some(t),
-            Viewer::Pdf(_) => None,
+            _ => None,
         }
     }
 
@@ -72,15 +81,63 @@ impl App {
     pub fn find_rendered(&mut self, key: &str) -> Option<&mut Rendered> {
         self.tabs.iter_mut().find_map(|t| match &mut t.viewer {
             Viewer::Text(t) => t.find_rendered(key),
-            Viewer::Pdf(_) => None,
+            _ => None,
         })
     }
 
     pub fn shown_text(&self) -> Option<&TextView> {
         match &self.tabs.get(self.active)?.viewer {
             Viewer::Text(t) => Some(t),
-            Viewer::Pdf(_) => None,
+            _ => None,
         }
+    }
+
+    /// The changes that are not committed, on screen or not. There is one such tab at most.
+    pub fn changes(&self) -> Option<&Changes> {
+        self.tabs.iter().find_map(|t| match &t.viewer {
+            Viewer::Changes(c) => Some(&**c),
+            _ => None,
+        })
+    }
+
+    pub fn changes_mut(&mut self) -> Option<&mut Changes> {
+        self.tabs.iter_mut().find_map(|t| match &mut t.viewer {
+            Viewer::Changes(c) => Some(&mut **c),
+            _ => None,
+        })
+    }
+
+    pub fn diff(&self) -> &DiffState {
+        self.changes().map_or(&self.no_diff, Changes::state)
+    }
+
+    pub fn diff_mut(&mut self) -> &mut DiffState {
+        match self.changes_tab() {
+            Some(i) => match &mut self.tabs[i].viewer {
+                Viewer::Changes(c) => c.state_mut(),
+                _ => &mut self.no_diff,
+            },
+            None => &mut self.no_diff,
+        }
+    }
+
+    fn changes_tab(&self) -> Option<usize> {
+        let is = |t: &Tab| matches!(t.viewer, Viewer::Changes(_));
+        self.tabs.iter().position(is)
+    }
+
+    fn show_changes(&mut self, tx: &mut Tx) {
+        let index = match (self.changes_tab(), &self.folder, &self.wake) {
+            (Some(i), ..) => i,
+            (None, Some(folder), Some(wake)) => {
+                let path = folder.root().to_owned();
+                let changes = Changes::open(path.clone(), wake.clone());
+                self.push(path, |_| Viewer::Changes(Box::new(changes)))
+            }
+            _ => return,
+        };
+        self.open_tab(index, tx);
+        self.list_changes = true;
     }
 
     /// Adds a tab for `path`, or finds the one that has it. Returns its index.
@@ -91,19 +148,34 @@ impl App {
         let Some(wake) = self.wake.clone() else {
             return self.active;
         };
-        let id = self.next_id;
-        self.next_id += 1;
-        let key = format!("document{id}");
         let is_pdf = path
             .extension()
             .is_some_and(|e| e.eq_ignore_ascii_case("pdf"));
-        let viewer = if is_pdf {
-            Viewer::Pdf(Box::new(Pdf::open(path.clone(), key, wake)))
-        } else {
-            Viewer::Text(Box::new(TextView::open(path.clone(), key, wake)))
-        };
+        self.push(path.clone(), |key| {
+            if is_pdf {
+                Viewer::Pdf(Box::new(Pdf::open(path, key, wake)))
+            } else {
+                Viewer::Text(Box::new(TextView::open(path, key, wake)))
+            }
+        })
+    }
+
+    fn push(&mut self, path: PathBuf, viewer: impl FnOnce(String) -> Viewer) -> usize {
+        let id = self.next_id;
+        self.next_id += 1;
+        let viewer = viewer(format!("document{id}"));
         self.tabs.push(Tab { id, path, viewer });
         self.tabs.len() - 1
+    }
+
+    /// Shows a tab that may be new.
+    fn open_tab(&mut self, index: usize, tx: &mut Tx) {
+        if self.tabs.len() == 1 {
+            // The first tab is active without having been shown.
+            self.show(tx);
+        } else {
+            self.activate(index, tx);
+        }
     }
 
     /// Opens a link of the document on screen.
@@ -131,7 +203,7 @@ impl App {
         match self.tabs.get_mut(self.active).map(|t| &mut t.viewer) {
             Some(Viewer::Pdf(p)) => p.hide(),
             Some(Viewer::Text(t)) => t.hide(tx),
-            None => {}
+            Some(Viewer::Changes(_)) | None => {}
         }
         self.active = index;
         self.show(tx);
@@ -150,6 +222,10 @@ impl App {
                 t.show(tx);
                 t.poll(tx);
             }
+            Some(Viewer::Changes(c)) => {
+                c.show(tx);
+                self.list_changes = true;
+            }
             None => {}
         }
     }
@@ -159,6 +235,7 @@ impl App {
             return;
         }
         self.tabs.remove(index);
+        self.list_changes &= self.changes_tab().is_some();
         if index < self.active {
             self.active -= 1;
         } else if index == self.active {
@@ -190,10 +267,12 @@ pub fn poll(s: &mut App, _: f64, tx: &mut Tx) -> bool {
     let shown = match s.tabs.get_mut(s.active).map(|t| &mut t.viewer) {
         Some(Viewer::Pdf(p)) => p.poll(tx),
         Some(Viewer::Text(t)) => t.poll(tx),
-        None => false,
+        Some(Viewer::Changes(_)) | None => false,
     };
+    // The list on the left can show them while another tab is active.
+    let compared = s.changes_mut().is_some_and(|c| c.poll(tx));
     let drawn = s.math.changed();
-    listed || shown || drawn
+    listed || shown || compared || drawn
 }
 
 pub fn on_key(s: &mut App, key: &KeyEvent, tx: &mut Tx) -> bool {
@@ -208,6 +287,7 @@ pub fn on_key(s: &mut App, key: &KeyEvent, tx: &mut Tx) -> bool {
             return match s.tabs.get_mut(s.active).map(|t| &mut t.viewer) {
                 Some(Viewer::Pdf(p)) => p.on_key(key, tx),
                 Some(Viewer::Text(t)) => t.on_key(key, tx),
+                Some(Viewer::Changes(c)) => c.on_key(key, tx),
                 None => false,
             };
         }
@@ -225,7 +305,11 @@ pub fn button(k: &Kit, help: &'static str, label: &'static str) -> El {
         .child(text(label).color(k.c.text_base))
 }
 
-fn name(path: &Path) -> String {
+fn title(tab: &Tab) -> String {
+    if let Viewer::Changes(_) = tab.viewer {
+        return "변경 내용".to_owned();
+    }
+    let path = &tab.path;
     path.file_name()
         .map_or_else(|| path.to_string_lossy(), |n| n.to_string_lossy())
         .into_owned()
@@ -237,6 +321,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     let document = match s.tabs.get(s.active).map(|t| &t.viewer) {
         Some(Viewer::Pdf(p)) => p.view(&k),
         Some(Viewer::Text(t)) => t.view(&k, dark),
+        Some(Viewer::Changes(c)) => c.view(s, &k),
         None => {
             let message = match s.folder {
                 Some(_) => "왼쪽 목록에서 파일을 고르면 여기에 표시합니다.",
@@ -257,15 +342,21 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     main = main.child(col().w_full().grow(1.0).min_h(0.0).child(document));
     let mut root = row().w_full().h_full().fill(k.c.bg_deep);
     if let Some(folder) = &s.folder {
-        root = root.child(side(folder, &k, dark));
+        root = root.child(side(s, folder, &k, dark));
     }
-    root.child(main)
+    root.on_window_focus(|s: &mut App, focused, _| {
+        let shown = s.list_changes || s.changes_tab() == Some(s.active);
+        if let Some(c) = s.changes_mut().filter(|_| focused && shown) {
+            c.refresh();
+        }
+    })
+    .child(main)
 }
 
 fn tabs(s: &App, k: &Kit) -> El {
     let mut strip = row().key("tabs").w_full().h(BAR).scroll_x().fill(k.c.page);
     for (i, tab) in s.tabs.iter().enumerate() {
-        let (id, title) = (tab.id, name(&tab.path));
+        let (id, title) = (tab.id, title(tab));
         let on = i == s.active;
         let index = move |s: &App| s.tabs.iter().position(|t| t.id == id);
         let label = col()
@@ -304,28 +395,61 @@ fn tabs(s: &App, k: &Kit) -> El {
     strip
 }
 
-fn side(folder: &Folder, k: &Kit, dark: bool) -> El {
+fn side(s: &App, folder: &Folder, k: &Kit, dark: bool) -> El {
+    let changes = s.changes().filter(|_| s.list_changes);
     let refresh = button(k, "목록 새로 고침", "새로 고침").on_press(|s: &mut App| {
-        if let Some(folder) = &mut s.folder {
+        if s.list_changes {
+            if let Some(c) = s.changes_mut() {
+                c.refresh();
+            }
+        } else if let Some(folder) = &mut s.folder {
             folder.refresh();
         }
     });
-    let rows = col()
-        .key("files")
-        .w_full()
-        .growth(GrowthSpec::default())
-        .virtual_rows(
-            folder.rows().len(),
-            ROW,
-            |s: &App, i| {
-                let row = s.folder.as_ref().and_then(|f| f.rows().get(i));
-                row.map_or("".into(), |r| format!("file:{}", r.path).into())
-            },
-            move |s: &App, i| file(s, i, &Kit::neutral(dark)),
-        )
-        .virtual_rows_version(folder.revision());
+    let mut head = row().h(BAR).px(6.0).items_center();
+    if folder.is_git() {
+        let choice = |button: El, on| if on { button.fill(k.c.bg_base) } else { button };
+        let files = button(k, "파일 목록", "파일").on_press(|s: &mut App| s.list_changes = false);
+        let changed = button(k, "변경된 파일 목록", "변경")
+            .on_press(|s: &mut App, tx: &mut Tx| s.show_changes(tx));
+        head = head
+            .child(choice(files, changes.is_none()))
+            .child(choice(changed, changes.is_some()));
+    }
+    let rows = col().w_full().growth(GrowthSpec::default());
+    let rows = match changes {
+        Some(c) => rows
+            .key("changed")
+            .virtual_rows(
+                c.len(),
+                ROW,
+                |s: &App, i| match s.changes().and_then(|c| c.item(i)) {
+                    Some(Item::File(f)) => format!("change:{}", f.path()).into(),
+                    Some(Item::Other(_, path)) => format!("change:{path}").into(),
+                    None => "".into(),
+                },
+                move |s: &App, i| changed_file(s, i, &Kit::neutral(dark)),
+            )
+            .virtual_rows_version(("changed", c.revision())),
+        None => rows
+            .key("files")
+            .virtual_rows(
+                folder.rows().len(),
+                ROW,
+                |s: &App, i| {
+                    let row = s.folder.as_ref().and_then(|f| f.rows().get(i));
+                    row.map_or("".into(), |r| format!("file:{}", r.path).into())
+                },
+                move |s: &App, i| file(s, i, &Kit::neutral(dark)),
+            )
+            .virtual_rows_version(("files", folder.revision())),
+    };
     let viewport = col()
-        .key("side")
+        .key(if changes.is_some() {
+            "side-changes"
+        } else {
+            "side"
+        })
         .w_full()
         .grow(1.0)
         .min_h(0.0)
@@ -337,8 +461,8 @@ fn side(folder: &Folder, k: &Kit, dark: bool) -> El {
         .w(SIDE)
         .h_full()
         .fill(k.c.page)
-        .child(row().h(BAR).px(6.0).items_center().child(refresh));
-    if let Some(message) = folder.message() {
+        .child(head.child(refresh));
+    if let Some(message) = folder.message().filter(|_| changes.is_none()) {
         side = side.child(
             col()
                 .padding(12.0)
@@ -378,13 +502,8 @@ fn file(s: &App, i: usize, k: &Kit) -> El {
                 folder.toggle(&path);
             } else {
                 let path = folder.full_path(&path);
-                let first = s.tabs.is_empty();
                 let i = s.add(path);
-                if first {
-                    s.show(tx);
-                } else {
-                    s.activate(i, tx);
-                }
+                s.open_tab(i, tx);
             }
         })
         .child(col().w(16.0).child(text(mark).color(k.c.text_muted)))
@@ -395,8 +514,51 @@ fn file(s: &App, i: usize, k: &Kit) -> El {
     line
 }
 
+/// A row of the changed files. A file without a diff opens in a tab of its own.
+fn changed_file(s: &App, i: usize, k: &Kit) -> El {
+    let Some(item) = s.changes().and_then(|c| c.item(i)) else {
+        return el();
+    };
+    let (mark, path, compared) = match item {
+        Item::File(f) => (status_name(f.status), f.path(), true),
+        Item::Other(Other::Untracked, path) => ("추적 안 함", path, false),
+        Item::Other(Other::Conflict, path) => ("충돌", path, false),
+    };
+    let (folder, name) = path.rsplit_once('/').unwrap_or(("", path));
+    let target = path.to_owned();
+    row()
+        .w_full()
+        .h(ROW)
+        .px(8.0)
+        .gap(8.0)
+        .items_center()
+        .role("button")
+        .label(format!("{mark} {path}"))
+        .focusable(true)
+        .on_press(move |s: &mut App, tx: &mut Tx| {
+            if compared {
+                s.show_changes(tx);
+                if let Some(c) = s.changes_mut() {
+                    c.go_to_file(i, tx);
+                }
+            } else if let Some(c) = s.changes() {
+                let path = c.full_path(&target);
+                let i = s.add(path);
+                s.open_tab(i, tx);
+            }
+        })
+        .child(
+            col()
+                .w(64.0)
+                .child(text(mark).nowrap().color(k.c.text_muted)),
+        )
+        .child(text(name.to_owned()).nowrap().color(k.c.text_base))
+        .child(text(folder.to_owned()).nowrap().color(k.c.text_muted))
+}
+
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
     use std::sync::mpsc::{Receiver, channel};
     use std::time::Duration;
 
@@ -604,5 +766,191 @@ mod tests {
         }
         let after = shown(&mut rt).expect("the link after the edit");
         assert!((after[1] - before).abs() < 150.0, "{before:?} {after:?}");
+    }
+
+    /// Opens the changes of the work tree at `path` and waits for Git.
+    fn open_changes(path: &Path) -> (Runtime<App>, Receiver<()>) {
+        let (tx, rx) = channel();
+        let mut app = App::new(None);
+        let wake: Wake = Arc::new(move || tx.send(()).unwrap_or_default());
+        app.wake = Some(wake.clone());
+        app.folder = Some(Folder::open(path.to_owned(), wake));
+        let env = Env {
+            system_dark: true,
+            scale: 1.0,
+        };
+        let mut rt = Runtime::new(app, view, (1200.0, 900.0), env);
+        rt.update(|s, tx| s.show_changes(tx));
+        compare(&mut rt, &rx);
+        (rt, rx)
+    }
+
+    /// Handles wake-ups until Git has answered.
+    fn compare(rt: &mut Runtime<App>, rx: &Receiver<()>) {
+        let mut done = false;
+        while !done {
+            rx.recv_timeout(Duration::from_secs(20)).expect("a wake-up");
+            rt.update(|s, tx| {
+                s.folder.as_mut().unwrap().poll();
+                s.changes_mut().unwrap().poll(tx);
+                done = !s.changes().unwrap().waiting();
+            });
+        }
+        for _ in 0..3 {
+            rt.frame(0.1);
+        }
+    }
+
+    fn git(root: &Path, args: &[&str]) {
+        let ok = std::process::Command::new("git")
+            .arg("-C")
+            .arg(root)
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+            .args(["-c", "commit.gpgsign=false", "-c", "core.autocrlf=false"])
+            .args(args)
+            .status();
+        assert!(ok.unwrap().success());
+    }
+
+    #[test]
+    fn shows_changes_and_keeps_the_place_when_they_are_read_again() {
+        let dir = TempDir::new("diff");
+        git(&dir.0, &["init", "-q"]);
+        let body = |mark: &str| -> String {
+            let line = |i: usize| match i % 50 {
+                25 => format!("{mark} {i}\n"),
+                _ => format!("줄 {i}\n"),
+            };
+            (0..1000).map(line).collect()
+        };
+        for name in ["a.txt", "b.txt", "c.txt"] {
+            std::fs::write(dir.0.join(name), body("옛")).unwrap();
+        }
+        git(&dir.0, &["add", "-A"]);
+        git(&dir.0, &["commit", "-qm", "a"]);
+        for name in ["a.txt", "b.txt"] {
+            std::fs::write(dir.0.join(name), body("새")).unwrap();
+        }
+        std::fs::write(dir.0.join("추가.txt"), "가\n").unwrap();
+        let (mut rt, rx) = open_changes(&dir.0);
+        let mut count = 0;
+        rt.update(|s, _| count = s.changes().unwrap().len());
+        assert_eq!(count, 3);
+
+        rt.click_by_role("button", "수정 b.txt");
+        for _ in 0..3 {
+            rt.frame(0.1);
+        }
+        for _ in 0..5 {
+            rt.click_by_role("button", "다음 변경");
+            rt.frame(0.1);
+            rt.frame(0.1);
+        }
+        let place = |rt: &mut Runtime<App>| {
+            let mut place = None;
+            rt.update(|s, _| place = s.changes().unwrap().top_line());
+            place.expect("a line")
+        };
+        let before = place(&mut rt);
+        assert_eq!(before.0, "b.txt");
+        assert!(before.1 > 100, "{before:?}");
+        // Another file changes: the place stays.
+        std::fs::write(dir.0.join("a.txt"), body("다른")).unwrap();
+        std::fs::write(dir.0.join("c.txt"), body("새")).unwrap();
+        rt.window_focus(false);
+        rt.window_focus(true);
+        rt.frame(0.1);
+        compare(&mut rt, &rx);
+        rt.update(|s, _| count = s.changes().unwrap().len());
+        assert_eq!(count, 4);
+        let after = place(&mut rt);
+        assert_eq!(after.0, "b.txt");
+        assert_eq!(after.1, before.1);
+
+        // A file without a diff opens in a tab, and the list stays.
+        rt.click_by_role("button", "추적 안 함 추가.txt");
+        rt.frame(0.1);
+        rt.update(|s, _| {
+            assert_eq!(s.tabs[s.active].path, dir.0.join("추가.txt"));
+            assert!(s.list_changes);
+        });
+        rt.click_by_role("tab", "변경 내용");
+        rt.frame(0.1);
+        compare(&mut rt, &rx);
+        let back = place(&mut rt);
+        assert_eq!(back.0, "b.txt");
+        assert_eq!(back.1, before.1);
+    }
+
+    #[test]
+    fn steps_to_each_change_among_long_lines() {
+        let dir = TempDir::new("steps");
+        git(&dir.0, &["init", "-q"]);
+        // Each line fills about a third of the window.
+        let long = "긴 문장 ".repeat(250);
+        let body = |mark: &str| -> String {
+            let line = |i: usize| match i % 20 {
+                10 => format!("{mark} {i} {long}\n"),
+                _ => format!("줄 {i} {long}\n"),
+            };
+            (0..60).map(line).collect()
+        };
+        std::fs::write(dir.0.join("a.txt"), body("옛")).unwrap();
+        git(&dir.0, &["add", "-A"]);
+        git(&dir.0, &["commit", "-qm", "a"]);
+        std::fs::write(dir.0.join("a.txt"), body("새")).unwrap();
+        let (mut rt, _rx) = open_changes(&dir.0);
+        let mut press = |shift: bool| {
+            let mut key = KeyEvent::from(Key::Function(7));
+            key.mods.shift = shift;
+            let mut line = (0, String::new());
+            rt.update(|s, tx| {
+                on_key(s, &key, tx);
+            });
+            rt.frame(0.1);
+            rt.frame(0.1);
+            rt.update(|s, _| line = s.changes_mut().unwrap().stepped().unwrap());
+            let (rect, _) = rt.presented(&line.1).expect("the line on screen");
+            (line.0, rect[1] - 2.0 * BAR)
+        };
+        for (shift, line) in [
+            (false, 11),
+            (false, 31),
+            (false, 51),
+            // There is no change after the last one.
+            (false, 51),
+            (true, 31),
+            (true, 11),
+            (true, 11),
+        ] {
+            let (at, y) = press(shift);
+            assert_eq!(at, line);
+            assert!((60.0..68.0).contains(&y), "line {line} at {y}");
+        }
+    }
+
+    #[test]
+    #[ignore = "prints timings"]
+    fn times_many_changes() {
+        let path = std::env::var("NATJANG_REPO").expect("a work tree");
+        let start = std::time::Instant::now();
+        let (mut rt, _rx) = open_changes(Path::new(&path));
+        println!("changes on screen: {:?}", start.elapsed());
+        rt.pointer_move(700.0, 500.0);
+        let mut ms: Vec<f64> = (0..600)
+            .map(|_| {
+                let t = std::time::Instant::now();
+                rt.wheel(700.0, 500.0, -100.0);
+                rt.frame(1.0 / 60.0);
+                t.elapsed().as_secs_f64() * 1e3
+            })
+            .collect();
+        let mut top = None;
+        rt.update(|s, _| top = s.changes().unwrap().top_line());
+        ms.sort_by(f64::total_cmp);
+        println!(
+            "frames: median {:.1} ms, p95 {:.1} ms, max {:.1} ms; {top:?}",
+            ms[300], ms[570], ms[599]
+        );
     }
 }
