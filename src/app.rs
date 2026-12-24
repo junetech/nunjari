@@ -4,9 +4,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use rune::{Cx, El, GrowthSpec, Key, KeyEvent, ScrollSpec, Tx, Waker, col, el, row, text};
-use rune_kit::Kit;
+use rune_kit::{Kit, math};
 
 use crate::folder::Folder;
+use crate::markdown::{Rendered, Target};
 use crate::pdf::Pdf;
 use crate::text::TextView;
 
@@ -36,6 +37,8 @@ pub struct App {
     /// The tab on screen.
     active: usize,
     next_id: u64,
+    /// Tells when formulas have been drawn.
+    math: math::Client,
 }
 
 impl App {
@@ -47,6 +50,7 @@ impl App {
             tabs: Vec::new(),
             active: 0,
             next_id: 0,
+            math: math::Client::default(),
         }
     }
 
@@ -62,6 +66,14 @@ impl App {
             Viewer::Text(t) => Some(t),
             Viewer::Pdf(_) => None,
         }
+    }
+
+    /// Finds a Markdown document in any tab.
+    pub fn find_rendered(&mut self, key: &str) -> Option<&mut Rendered> {
+        self.tabs.iter_mut().find_map(|t| match &mut t.viewer {
+            Viewer::Text(t) => t.find_rendered(key),
+            Viewer::Pdf(_) => None,
+        })
     }
 
     pub fn shown_text(&self) -> Option<&TextView> {
@@ -94,12 +106,32 @@ impl App {
         self.tabs.len() - 1
     }
 
+    /// Opens a link of the document on screen.
+    pub fn follow(&mut self, link: &str, tx: &mut Tx) {
+        let Some(document) = self.text().and_then(|t| t.rendered()) else {
+            return;
+        };
+        match document.target(link) {
+            Target::Web => {
+                // A malformed address opens nothing.
+                let _ = tx.open_url(link);
+            }
+            Target::File(path) if !path.is_dir() => {
+                let i = self.add(path);
+                self.activate(i, tx);
+            }
+            Target::File(_) | Target::Refused => {}
+        }
+    }
+
     fn activate(&mut self, index: usize, tx: &mut Tx) {
         if index == self.active {
             return;
         }
-        if let Some(pdf) = self.pdf() {
-            pdf.hide();
+        match self.tabs.get_mut(self.active).map(|t| &mut t.viewer) {
+            Some(Viewer::Pdf(p)) => p.hide(),
+            Some(Viewer::Text(t)) => t.hide(tx),
+            None => {}
         }
         self.active = index;
         self.show(tx);
@@ -137,6 +169,7 @@ impl App {
 }
 
 pub fn setup(s: &mut App, wake: Waker) {
+    s.math.set_waker(wake.clone());
     let wake: Wake = Arc::new(move || wake());
     s.wake = Some(wake.clone());
     match s.start.take() {
@@ -159,7 +192,8 @@ pub fn poll(s: &mut App, _: f64, tx: &mut Tx) -> bool {
         Some(Viewer::Text(t)) => t.poll(tx),
         None => false,
     };
-    listed || shown
+    let drawn = s.math.changed();
+    listed || shown || drawn
 }
 
 pub fn on_key(s: &mut App, key: &KeyEvent, tx: &mut Tx) -> bool {
@@ -478,5 +512,97 @@ mod tests {
         std::fs::write(&path, format!("new\nnew\n{body}")).unwrap();
         run(&mut rt, &rx, 2);
         assert_eq!(top(&mut rt), "line 1500");
+    }
+
+    const MARKDOWN: &str = "[다음 문서](%EC%A0%88/%EB%8B%A4%EC%9D%8C%201.md)\n\n";
+
+    #[test]
+    fn copies_every_paragraph_of_a_markdown_document() {
+        let dir = TempDir::new("copy-md");
+        let path = dir.0.join("긴 글.md");
+        let body: String = (0..400).map(|i| format!("문단 {i} 끝\n\n")).collect();
+        std::fs::write(&path, &body).unwrap();
+        let (mut rt, rx) = open(&path);
+        run(&mut rt, &rx, 1);
+        rt.pointer_move(25.0, BAR + 36.0);
+        rt.pointer_down(25.0, BAR + 36.0);
+        rt.pointer_move(700.0, BAR + 200.0);
+        rt.frame(0.1);
+        for _ in 0..60 {
+            rt.wheel(700.0, BAR + 200.0, -300.0);
+            rt.frame(0.1);
+        }
+        rt.pointer_move(700.0, BAR + 201.0);
+        rt.frame(0.1);
+        rt.pointer_up(700.0, BAR + 201.0);
+        let selected = rt.selection().expect("a selection").text().to_owned();
+        let count = (0..400)
+            .take_while(|i| selected.contains(&format!("문단 {i} 끝")))
+            .count();
+        assert!(count > 100, "{count}: {selected:.200}");
+        // No paragraph is missing between the first and the last.
+        assert_eq!(selected.matches("문단").count(), count);
+    }
+
+    #[test]
+    fn a_link_opens_the_document_and_coming_back_keeps_the_place() {
+        let dir = TempDir::new("link");
+        let path = dir.0.join("a.md");
+        let next = dir.0.join("절").join("다음 1.md");
+        std::fs::create_dir(dir.0.join("절")).unwrap();
+        std::fs::write(&next, "다음").unwrap();
+        let rest: String = (0..200)
+            .map(|i| {
+                format!(
+                    "{}\n\n| 가 | 나 |\n| --- | --- |\n| {i} | $x^2$ |\n\n",
+                    "긴 문단 ".repeat(i % 97)
+                )
+            })
+            .collect();
+        std::fs::write(&path, format!("{rest}{MARKDOWN}{rest}")).unwrap();
+        let (mut rt, rx) = open(&path);
+        run(&mut rt, &rx, 1);
+        let shown = |rt: &mut Runtime<App>| rt.find_by_role("link", "다음 문서").map(|e| e.rect);
+        for _ in 0..2000 {
+            if shown(&mut rt).is_ok_and(|r| r[1] < 400.0) {
+                break;
+            }
+            rt.wheel(400.0, 300.0, -100.0);
+            rt.frame(0.1);
+        }
+        let before = shown(&mut rt).expect("the link on screen");
+        assert!(before[1] < 400.0, "{before:?}");
+        rt.click_by_role("link", "다음 문서");
+        rt.frame(0.1);
+        rt.update(|s, _| assert_eq!(s.tabs[s.active].path, next));
+        rt.update(|s, tx| s.activate(0, tx));
+        rt.frame(0.1);
+        rt.frame(0.1);
+        // The tabs have appeared above the document.
+        let before = before[1] + BAR;
+        let after = shown(&mut rt).expect("the link on screen again");
+        assert!((after[1] - before).abs() < 2.0, "{before:?} {after:?}");
+        // The source and back.
+        rt.click_by_role("button", "원문 보기");
+        rt.frame(0.1);
+        rt.click_by_role("button", "렌더링한 문서 보기");
+        rt.frame(0.1);
+        rt.frame(0.1);
+        let after = shown(&mut rt).expect("the link after the source");
+        assert!((after[1] - before).abs() < 2.0, "{before:?} {after:?}");
+        // An edit above moves the text by the new paragraph and by heights not known yet.
+        std::fs::write(&path, format!("새 문단\n\n{rest}{MARKDOWN}{rest}")).unwrap();
+        let mut tries = 0;
+        let edited = |rt: &mut Runtime<App>| {
+            let mut edited = false;
+            rt.update(|s, _| edited = s.text().unwrap().top_line() == "새 문단");
+            edited
+        };
+        while !edited(&mut rt) && tries < 5 {
+            run(&mut rt, &rx, 1);
+            tries += 1;
+        }
+        let after = shown(&mut rt).expect("the link after the edit");
+        assert!((after[1] - before).abs() < 150.0, "{before:?} {after:?}");
     }
 }

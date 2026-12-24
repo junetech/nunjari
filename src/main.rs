@@ -6,6 +6,7 @@ mod app;
 mod document;
 mod folder;
 mod layout;
+mod markdown;
 mod pdf;
 mod render;
 mod source;

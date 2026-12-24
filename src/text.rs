@@ -16,6 +16,7 @@ use rune_kit::{CodeView, Kit};
 
 use crate::app::{App, BAR, Wake, button};
 use crate::document::{Event, Loader, Text};
+use crate::markdown::Rendered;
 use crate::watch::Watch;
 
 const SEARCH: &str = "search";
@@ -54,6 +55,10 @@ pub struct TextView {
     query: TextEdit,
     search: RefCell<Search>,
     line: TextEdit,
+    /// Exists for a Markdown file.
+    markdown: Option<Rendered>,
+    /// Shows the source of a Markdown file.
+    source: bool,
 }
 
 type Field = (
@@ -73,6 +78,10 @@ impl TextView {
             let wake = wake.clone();
             move || wake()
         });
+        let markdown = path
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("md") || e.eq_ignore_ascii_case("markdown"))
+            .then(|| Rendered::new(&path, &key, wake.clone()));
         let (loader, message) = match Loader::start(path, move || wake()) {
             Ok(l) => (Some(l), "여는 중입니다.".to_owned()),
             Err(e) => (None, format!("시작할 수 없습니다: {e}")),
@@ -92,6 +101,8 @@ impl TextView {
             query: TextEdit::default(),
             search: RefCell::default(),
             line: TextEdit::default(),
+            markdown,
+            source: false,
         }
     }
 
@@ -104,7 +115,7 @@ impl TextView {
             loader.reload();
         }
         let events: Vec<Event> = std::iter::from_fn(|| loader.next_event()).collect();
-        let changed = !events.is_empty();
+        let mut changed = !events.is_empty();
         for event in events {
             match event {
                 Event::Loaded(text) => self.set_text(text),
@@ -116,6 +127,9 @@ impl TextView {
                 ),
                 Event::Failed(message) => self.message = Some(message),
             }
+        }
+        if let Some(r) = self.rendered() {
+            changed |= r.poll();
         }
         changed
     }
@@ -156,7 +170,31 @@ impl TextView {
 
     /// Goes back to the first line that was on screen.
     pub fn show(&mut self, tx: &mut Tx) {
-        self.scroll_to(self.top, tx);
+        match self.rendered() {
+            Some(r) => r.show(tx),
+            None => self.scroll_to(self.top, tx),
+        }
+    }
+
+    pub fn hide(&mut self, tx: &mut Tx) {
+        if let Some(r) = self.rendered() {
+            r.hide(tx);
+        }
+    }
+
+    pub fn find_rendered(&mut self, key: &str) -> Option<&mut Rendered> {
+        self.markdown.as_mut().filter(|r| r.has_key(key))
+    }
+
+    /// The Markdown document, unless its source is on screen.
+    pub fn rendered(&mut self) -> Option<&mut Rendered> {
+        self.markdown.as_mut().filter(|_| !self.source)
+    }
+
+    fn show_source(&mut self, source: bool, tx: &mut Tx) {
+        self.hide(tx);
+        self.source = source;
+        self.show(tx);
     }
 
     fn find(&self) -> std::cell::RefMut<'_, Search> {
@@ -226,6 +264,13 @@ impl TextView {
     }
 
     pub fn on_key(&mut self, key: &KeyEvent, tx: &mut Tx) -> bool {
+        if self.rendered().is_some() {
+            // Searching and line numbers belong to the source.
+            if !matches!(key.key, Key::Command('f' | 'g') | Key::Function(3)) {
+                return false;
+            }
+            self.show_source(true, tx);
+        }
         match key.key {
             Key::Command('f') => tx.focus(SEARCH, true),
             Key::Command('g') => tx.focus(GO_TO, true),
@@ -255,6 +300,9 @@ impl TextView {
             }
             return center;
         };
+        if let Some(r) = self.markdown.as_ref().filter(|_| !self.source) {
+            return root.child(self.rendered_bar(k)).child(r.view(document, k));
+        }
         let digits = document.count().to_string().len();
         let copy = document.clone();
         let lines = col()
@@ -340,6 +388,36 @@ impl TextView {
             .child(col().grow(1.0).min_w(0.0).child(code.build(k)))
     }
 
+    fn source_button(&self, k: &Kit) -> El {
+        let (label, help) = if self.source {
+            ("문서", "렌더링한 문서 보기")
+        } else {
+            ("원문", "원문 보기")
+        };
+        let source = !self.source;
+        button(k, help, label).on_press(move |s: &mut App, tx: &mut Tx| {
+            if let Some(t) = s.text() {
+                t.show_source(source, tx);
+            }
+        })
+    }
+
+    fn rendered_bar(&self, k: &Kit) -> El {
+        let mut bar = row()
+            .w_full()
+            .h(BAR)
+            .px(12.0)
+            .gap(12.0)
+            .items_center()
+            .fill(k.c.page)
+            .child(self.source_button(k));
+        if let Some(message) = &self.message {
+            let message = format!("{message} 이전 내용을 표시합니다.");
+            bar = bar.child(text(message).color(k.c.text_muted));
+        }
+        bar
+    }
+
     fn bar(&self, k: &Kit) -> El {
         let field = |key, help: &'static str, width, get: Field, submit: Submit| {
             row()
@@ -401,6 +479,7 @@ impl TextView {
             .gap(12.0)
             .items_center()
             .fill(k.c.page)
+            .children(self.markdown.as_ref().map(|_| self.source_button(k)))
             .child(search)
             .child(step("이전", "이전 결과", false))
             .child(step("다음", "다음 결과", true))
