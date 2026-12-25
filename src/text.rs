@@ -6,7 +6,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use rune::{
-    El, GrowthSpec, Key, KeyEvent, ScrollSpec, TextEdit, TextHighlight, Tx, col, row, text,
+    El, GrowthSpec, Key, KeyEvent, Mods, ScrollSpec, TextEdit, TextHighlight, Tx, col, row, text,
 };
 use rune_kit::search::Fold;
 use rune_kit::syntax::{Highlight, SyntaxTheme};
@@ -18,9 +18,12 @@ use crate::look::{Settings, scroll_bar, sized};
 use crate::markdown::Rendered;
 use crate::session::Place;
 use crate::source::Location;
+use crate::synctex::{Origin, find_word};
 use crate::watch::Watch;
 
 const GO_TO: &str = "goto";
+/// How far below the top of the window to put a line that a jump goes to, in points.
+const CONTEXT: f32 = 160.0;
 
 /// Matches of the search field, found again only after the text or the query has changed.
 #[derive(Default)]
@@ -55,6 +58,10 @@ pub struct TextView {
     query: TextEdit,
     search: RefCell<Search>,
     line: TextEdit,
+    /// What a point of a PDF comes from, until the text is there to go to it.
+    origin: Option<Origin>,
+    /// The number of the line gone to, and the word in it.
+    marked: Option<(u32, Option<Range<usize>>)>,
     /// Exists for a Markdown file.
     markdown: Option<Rendered>,
     /// Shows the source of a Markdown file.
@@ -98,6 +105,8 @@ impl TextView {
             query: TextEdit::default(),
             search: RefCell::default(),
             line: TextEdit::default(),
+            origin: None,
+            marked: None,
             // A line belongs to the source.
             source: markdown.is_some() && line.is_some(),
             markdown,
@@ -123,6 +132,7 @@ impl TextView {
                         // The place may come from the last session.
                         self.show(tx);
                     }
+                    self.reach(tx);
                 }
                 Event::Colours(colours) => self.colours = colours,
                 Event::Notice(message) => self.set_message(message.to_owned(), None),
@@ -270,6 +280,30 @@ impl TextView {
         tx.scroll_center_in_instant(self.key.as_str(), line_key(id));
     }
 
+    /// Goes to what a point of a PDF comes from, and marks it.
+    pub fn go_to(&mut self, origin: Origin, tx: &mut Tx) {
+        self.origin = Some(origin);
+        self.reach(tx);
+    }
+
+    fn reach(&mut self, tx: &mut Tx) {
+        let Some(text) = self.text.clone() else {
+            return;
+        };
+        let Some(origin) = self.origin.take() else {
+            return;
+        };
+        if self.rendered().is_some() {
+            self.show_source(true, tx);
+        }
+        let (line, word) = find_word(&origin, text.count(), |l| text.line(l));
+        if let Some(&id) = self.ids.get(line) {
+            self.marked = Some((id, word));
+            // A request to centre the line would do nothing before the first drawing.
+            tx.scroll_key_to(line_key(id), CONTEXT);
+        }
+    }
+
     fn go_to_line(&mut self, tx: &mut Tx) {
         if let Ok(line) = self.line.text.trim().parse::<usize>() {
             self.scroll_to(line.saturating_sub(1), tx);
@@ -282,6 +316,15 @@ impl TextView {
             // The height of a line can be a fraction. A point further, the line before is surely gone.
             tx.scroll_key_to(line_key(id), -1.0);
         }
+    }
+
+    /// The line gone to, counted from 0, and the word in it.
+    #[cfg(test)]
+    pub fn marked(&self) -> Option<(usize, &str)> {
+        let (id, word) = self.marked.as_ref()?;
+        let line = self.ids.iter().position(|i| i == id)?;
+        let text = self.text.as_ref()?.line(line);
+        Some((line, word.clone().map_or("", |w| &text[w])))
     }
 
     #[cfg(test)]
@@ -310,6 +353,7 @@ impl TextView {
             }
             Key::Command('g') => tx.focus(GO_TO, true),
             Key::Function(3) => self.find(!key.mods.shift, tx),
+            Key::Escape if self.marked.is_some() => self.marked = None,
             Key::Escape if !self.query.text.is_empty() => {
                 self.query = TextEdit::default();
             }
@@ -413,6 +457,11 @@ impl TextView {
             let at = m.start.max(range.start) - range.start..m.end.min(range.end) - range.start;
             code = code.text_highlight(TextHighlight::new(at, bg));
         }
+        let marked = self.marked.as_ref().filter(|m| self.ids[i] == m.0);
+        if let Some((_, word)) = marked {
+            let at = word.clone().unwrap_or(0..range.len());
+            code = code.text_highlight(TextHighlight::new(at, colours.current_bg));
+        }
         // Padded with spaces: every line number is as wide as the largest one.
         let number = text(format!("{:>digits$}", i + 1))
             .font(mono)
@@ -422,6 +471,9 @@ impl TextView {
             .w_full()
             .px(12.0)
             .gap(16.0)
+            .on_press_with(Mods::CTRL, move |s: &mut App, tx: &mut Tx| {
+                s.go_to_page(i, tx);
+            })
             .child(number)
             .child(col().grow(1.0).min_w(0.0).child(code.build(k)))
     }

@@ -49,6 +49,8 @@ pub enum Event {
         document: u64,
         pages: Vec<(usize, Words)>,
     },
+    /// The file is the one loaded before.
+    Same,
     /// The file can't be read. An earlier document stays usable.
     Failed(String),
 }
@@ -297,6 +299,7 @@ impl Worker {
         match read(&self.at, self.loaded, has_document && !last) {
             Ok(None) => {
                 self.retry = None;
+                self.out.send(Event::Same)?;
                 ControlFlow::Continue(None)
             }
             Ok(Some((stamp, pdf))) => {

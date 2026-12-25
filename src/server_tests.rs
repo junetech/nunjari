@@ -10,6 +10,7 @@ use crate::folder::Folder;
 use crate::servers::{Found, find};
 use crate::source::{Loaded, Location, load};
 use crate::ssh;
+use crate::synctex::{Around, Links};
 use crate::watch::Watch;
 
 struct Server {
@@ -32,6 +33,15 @@ impl Server {
         let done = ssh::run(&self.host, &script, &[&self.folder]).unwrap();
         assert_eq!(done.code, 0, "{}", done.error);
         String::from_utf8(done.output).unwrap()
+    }
+
+    /// Copies a file of the samples to the folder.
+    fn send(&self, name: &str, to: &str) {
+        let script = "cat > \"$1\"";
+        let path = format!("{}/{to}", self.folder);
+        let mut command = ssh::command(&self.host, script, &[&path]);
+        let file = std::fs::File::open(crate::synctex::tests::sample(name)).unwrap();
+        assert!(command.stdin(file).status().unwrap().success());
     }
 
     fn at(&self, path: &str) -> Location {
@@ -248,4 +258,37 @@ fn server_files_are_found_by_name() {
     let home = String::from_utf8(home).unwrap();
     let home = Location::remote(&server.host, home.trim()).unwrap();
     assert!(!find(home).files().unwrap().is_empty());
+}
+
+#[test]
+#[ignore = "needs a server"]
+fn server_pages_lead_to_their_source() {
+    let server = Server::new();
+    server.run("mkdir -p '글 1/build'; : > '글 1/paper.tex'");
+    server.send("paper.synctex.gz", "글 1/build/paper.synctex.gz");
+    let read = |source: &str| {
+        let (tx, rx) = channel();
+        let wake: crate::app::Wake = Arc::new(move || tx.send(()).unwrap_or_default());
+        let pdf = server.at("글 1/build/paper.pdf");
+        let mut links = Links::default();
+        let start = Instant::now();
+        assert!(links.get(&pdf, &wake).is_none());
+        wait(&rx, "the file of SyncTeX");
+        println!("SyncTeX: {:?}", start.elapsed());
+        let sync = links.get(&pdf, &wake).expect("an answer");
+        let sync = sync.as_ref().unwrap();
+        let (page, area) = sync.areas(&server.at(source), 31)[0];
+        let origin = sync.origin(page, (area[0] + 1.0, area[1] + 1.0), Around::default());
+        origin.unwrap()
+    };
+    // TeX read it in a folder that this server does not have, so it is looked for beside the PDF.
+    let beside = "글 1/build/paper.tex";
+    let origin = read(beside);
+    assert_eq!((origin.file, origin.lines), (server.at(beside), (31, 31)));
+    server.run(
+        "cd '글 1/build'; zcat paper.synctex.gz > a
+        sed \"s#/samples/#$1/글 1/#\" a | gzip > paper.synctex.gz",
+    );
+    let above = "글 1/paper.tex";
+    assert_eq!(read(above).file, server.at(above));
 }

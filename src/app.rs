@@ -19,6 +19,7 @@ use crate::pdf::Pdf;
 use crate::servers::Servers;
 use crate::session::{Place, Saved, Session};
 use crate::source::Location;
+use crate::synctex::{Around, Links};
 use crate::text::TextView;
 use crate::watch;
 
@@ -66,6 +67,23 @@ struct Tab {
     viewer: Option<Viewer>,
 }
 
+/// A jump between a PDF and its source, which waits for files to be read.
+enum Jump {
+    /// To what made a point of a page, in points of the page, and the words there.
+    Source {
+        pdf: Location,
+        page: usize,
+        at: (f32, f32),
+        words: Around,
+    },
+    /// To what a line of a source became, counted from 0, in `pdf` once it has been found.
+    Page {
+        source: Location,
+        line: usize,
+        pdf: Option<Location>,
+    },
+}
+
 pub struct App {
     /// The paths from the command line, until the window exists.
     start: Vec<Location>,
@@ -92,6 +110,10 @@ pub struct App {
     next_id: u64,
     /// The server and its folder that were on screen last.
     server: Option<(String, String)>,
+    links: Links,
+    jump: Option<Jump>,
+    /// What there is to say about the last jump.
+    notice: Option<String>,
     /// Tells when formulas have been drawn.
     math: math::Client,
 }
@@ -115,6 +137,9 @@ impl App {
             title: String::new(),
             next_id: 0,
             server: None,
+            links: Links::default(),
+            jump: None,
+            notice: None,
             math: math::Client::default(),
         }
     }
@@ -388,7 +413,7 @@ impl App {
 
     /// Adds a tab for the file at `path`, or finds the one that has it. Returns its index.
     fn add(&mut self, path: Location) -> usize {
-        let is = |t: &Tab| t.kind == Kind::File && t.path == path;
+        let is = |t: &Tab| t.kind == Kind::File && t.path.same(&path);
         match self.tabs.iter().position(is) {
             Some(i) => i,
             None => self.push(Kind::File, path, Place::Start),
@@ -510,10 +535,167 @@ impl App {
         }
     }
 
+    /// Goes to what made the text at a point of the PDF on screen.
+    pub fn go_to_source(&mut self, x: f32, y: f32, tx: &mut Tx) {
+        let Some(tab) = self.tabs.get(self.active) else {
+            return;
+        };
+        let pdf = tab.path.clone();
+        if let Some((page, at, words)) = self.pdf().and_then(|p| p.point(x, y)) {
+            let jump = Jump::Source {
+                pdf,
+                page,
+                at,
+                words,
+            };
+            self.start_jump(jump, tx);
+        }
+    }
+
+    /// Goes to what a line of the text on screen, counted from 0, became in a PDF.
+    pub fn go_to_page(&mut self, line: usize, tx: &mut Tx) {
+        let Some(tab) = self.tabs.get(self.active) else {
+            return;
+        };
+        let source = tab.path.clone();
+        // A PDF that changed while it was not on screen has not been read again.
+        for tab in &self.tabs {
+            if matches!(&tab.viewer, Some(Viewer::Pdf(p)) if p.may_have_changed()) {
+                self.links.forget(&tab.path);
+            }
+        }
+        let pdf = None;
+        self.start_jump(Jump::Page { source, line, pdf }, tx);
+    }
+
+    fn start_jump(&mut self, jump: Jump, tx: &mut Tx) {
+        self.links.forget_errors();
+        let (Jump::Source { pdf: from, .. } | Jump::Page { source: from, .. }) = &jump;
+        // A file on this computer is read before anyone could read the message.
+        let slow = from.server().is_some();
+        self.notice = slow.then(|| "SyncTeX 파일을 읽는 중입니다.".to_owned());
+        self.jump = Some(jump);
+        self.go_on(tx);
+    }
+
+    /// Goes as far as the files read so far allow. Returns whether the jump has ended.
+    fn go_on(&mut self, tx: &mut Tx) -> bool {
+        let Some(jump) = self.jump.take() else {
+            return false;
+        };
+        let ended = match &jump {
+            Jump::Source {
+                pdf,
+                page,
+                at,
+                words,
+            } => self.reach_source(pdf, *page, *at, words, tx),
+            Jump::Page {
+                source,
+                line,
+                pdf: Some(pdf),
+            } => self.reach_page(source, *line, pdf, tx),
+            Jump::Page { source, line, .. } => match self.pdf_of(source) {
+                Some(Ok(pdf)) => {
+                    self.open_file(pdf.clone(), tx);
+                    self.jump = Some(Jump::Page {
+                        source: source.clone(),
+                        line: *line,
+                        pdf: Some(pdf),
+                    });
+                    return self.go_on(tx);
+                }
+                Some(Err(e)) => Some(Err(e)),
+                None => None,
+            },
+        };
+        match ended {
+            Some(result) => self.notice = result.err(),
+            None => self.jump = Some(jump),
+        }
+        self.jump.is_none()
+    }
+
+    /// `None` while the file beside the PDF is being read.
+    fn reach_source(
+        &mut self,
+        pdf: &Location,
+        page: usize,
+        at: (f32, f32),
+        words: &Around,
+        tx: &mut Tx,
+    ) -> Option<Result<(), String>> {
+        let origin = match self.links.get(pdf, self.wake.as_ref()?)? {
+            Ok(sync) => sync.origin(page, at, words.clone()),
+            Err(e) => return Some(Err(e.clone())),
+        };
+        let Some(origin) = origin else {
+            return Some(Err("이 위치의 소스를 찾지 못했습니다.".to_owned()));
+        };
+        self.open_file(origin.file.clone(), tx);
+        if let Some(text) = self.text() {
+            text.go_to(origin, tx);
+        }
+        Some(Ok(()))
+    }
+
+    /// `None` while the PDF on screen or the file beside it is being read.
+    fn reach_page(
+        &mut self,
+        source: &Location,
+        line: usize,
+        pdf: &Location,
+        tx: &mut Tx,
+    ) -> Option<Result<(), String>> {
+        let shown = self.tabs.get(self.active);
+        if shown.is_none_or(|t| t.path != *pdf) {
+            // The user has gone elsewhere in the meantime.
+            return Some(Ok(()));
+        }
+        if self.pdf()?.is_reading() {
+            return None;
+        }
+        let areas = match self.links.get(pdf, self.wake.as_ref()?)? {
+            Ok(sync) => sync.areas(source, line),
+            Err(e) => return Some(Err(e.clone())),
+        };
+        if areas.is_empty() {
+            return Some(Err("이 줄에서 나온 내용이 PDF에 없습니다.".to_owned()));
+        }
+        self.pdf()?.mark(areas, tx);
+        Some(Ok(()))
+    }
+
+    /// The PDF that has text from `source`: one in a tab, or the one beside it with its name. `None`
+    /// while the files beside them are being read.
+    fn pdf_of(&mut self, source: &Location) -> Option<Result<Location, String>> {
+        let is_pdf = |t: &&Tab| t.kind == Kind::File && t.path.has_extension(&["pdf"]);
+        let open = self.tabs.iter().filter(is_pdf).map(|t| t.path.clone());
+        let mut pdfs: Vec<Location> = open.filter(|p| p.server() == source.server()).collect();
+        let name = source.name();
+        let stem = name.rsplit_once('.').map_or(name.as_str(), |n| n.0);
+        let beside = source.parent().join(&format!("{stem}.pdf"));
+        match pdfs.iter().position(|p| p.same(&beside)) {
+            Some(i) => pdfs[..=i].rotate_right(1),
+            None => pdfs.push(beside),
+        }
+        let mut error = None;
+        for pdf in pdfs {
+            match self.links.get(&pdf, self.wake.as_ref()?)? {
+                Ok(sync) if sync.has(source) => return Some(Ok(pdf)),
+                Ok(_) => {}
+                Err(e) => error = error.or(Some(e.clone())),
+            }
+        }
+        let none = || "이 파일로 만든 PDF를 찾지 못했습니다.".to_owned();
+        Some(Err(error.unwrap_or_else(none)))
+    }
+
     fn activate(&mut self, index: usize, tx: &mut Tx) {
         if index == self.active {
             return;
         }
+        self.notice = None;
         match self.viewer_mut() {
             Some(Viewer::Pdf(p)) => p.hide(),
             Some(Viewer::Text(t)) => t.hide(tx),
@@ -555,7 +737,8 @@ impl App {
         if let Some(Viewer::Servers(s)) = &self.tabs[index].viewer {
             self.server = s.place().or(self.server.take());
         }
-        self.tabs.remove(index);
+        let closed = self.tabs.remove(index);
+        self.links.forget(&closed.path);
         self.list_changes &= self.tab_of(Kind::Changes).is_some();
         if index < self.active {
             self.active -= 1;
@@ -716,6 +899,13 @@ pub fn poll(s: &mut App, _: f64, tx: &mut Tx) -> bool {
         Some(Viewer::Servers(v)) => v.poll(),
         Some(Viewer::Changes(_)) | None => false,
     };
+    if let Some(tab) = s.tabs.get_mut(s.active)
+        && let Some(Viewer::Pdf(p)) = &mut tab.viewer
+        && p.take_replaced()
+    {
+        s.links.forget(&tab.path);
+    }
+    let jumped = s.go_on(tx);
     // The list on the left can show them while another tab is active.
     let compared = s.changes_mut().is_some_and(|c| c.poll(tx));
     let drawn = s.math.changed();
@@ -727,7 +917,7 @@ pub fn poll(s: &mut App, _: f64, tx: &mut Tx) -> bool {
         tx.set_title(title.as_str());
         s.title = title;
     }
-    listed || shown || compared || drawn
+    listed || shown || jumped || compared || drawn
 }
 
 pub fn on_key(s: &mut App, key: &KeyEvent, tx: &mut Tx) -> bool {
@@ -735,6 +925,7 @@ pub fn on_key(s: &mut App, key: &KeyEvent, tx: &mut Tx) -> bool {
         // The documents behind it do not hear the keys.
         return false;
     }
+    let escaped = key.key == Key::Escape && (s.jump.take().is_some() | s.notice.take().is_some());
     match key.key {
         Key::Command('p') => s.find_file(),
         Key::Command('w') => s.close(s.active, tx),
@@ -753,7 +944,7 @@ pub fn on_key(s: &mut App, key: &KeyEvent, tx: &mut Tx) -> bool {
                 Some(Viewer::Changes(c)) => c.on_key(key, tx),
                 Some(Viewer::Pdf(p)) => p.on_key(key, tx),
                 Some(Viewer::Servers(_)) | None => false,
-            };
+            } || escaped;
         }
     }
     true
@@ -912,7 +1103,8 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
                 .grow(1.0)
                 .min_h(0.0)
                 .on_wheel(|s: &mut App, turn, tx| s.wheel(turn, tx))
-                .child(document),
+                .child(document)
+                .children(s.notice.as_deref().map(|n| notice(&k, n))),
         );
     let mut root = row().w_full().h_full().fill(k.c.bg_deep);
     if let Some(folder) = &s.folder {
@@ -1009,6 +1201,26 @@ fn tabs(s: &App, k: &Kit) -> El {
         .child(add)
         .child(el().grow(1.0))
         .child(theme)
+}
+
+/// A message over the end of the document, which does not move for it. A press removes it.
+fn notice(k: &Kit, message: &str) -> El {
+    let panel = col()
+        .key("notice")
+        .role("status")
+        .label(message)
+        .shrink()
+        .min_w(0.0)
+        .px(12.0)
+        .py(8.0)
+        .radius(8.0)
+        .fill(k.c.bg_base)
+        .on_press(|s: &mut App, _: &mut Tx| s.notice = None)
+        .child(text(message).wrap_anywhere().color(k.c.text_base));
+    row()
+        .pin(Some(0.0), None, Some(0.0), Some(16.0))
+        .px(16.0)
+        .child(k.elevate(panel, &k.elevation.floating))
 }
 
 fn side(s: &App, folder: &Folder, k: &Kit, dark: bool) -> El {
@@ -1850,6 +2062,197 @@ mod tests {
         press(&mut rt, Key::Command('f'));
         type_text(&mut rt, "a");
         assert!(shows(&rt, "글자 정보 없음"));
+    }
+
+    /// Presses and releases the button with Ctrl held.
+    fn ctrl_click(rt: &mut Runtime<App>, (x, y): (f32, f32)) {
+        let hold = |rt: &mut Runtime<App>, mods| {
+            rt.physical_input(rune::PhysicalInput::Modifiers(mods));
+        };
+        rt.pointer_move(x, y);
+        rt.frame(0.1);
+        hold(rt, rune::Mods::CTRL);
+        rt.pointer_down(x, y);
+        // A hand is not steady, and what is under it changes.
+        rt.pointer_move(x + 2.0, y + 1.0);
+        rt.pointer_up(x + 2.0, y + 1.0);
+        hold(rt, rune::Mods::NONE);
+        rt.frame(0.1);
+    }
+
+    fn copy_samples(dir: &TempDir, names: &[&str]) {
+        for name in names {
+            let from = crate::synctex::tests::sample(name);
+            std::fs::copy(from, dir.0.join(name)).unwrap();
+        }
+    }
+
+    /// Where the line that `text` starts is in the window.
+    fn line_at(rt: &Runtime<App>, text: &str) -> Option<[f32; 4]> {
+        let found = rt.elements().into_iter().find(|e| {
+            let line = e.text.as_deref();
+            line.is_some_and(|t| t.starts_with(text))
+        });
+        found.map(|e| e.rect)
+    }
+
+    #[test]
+    fn ctrl_and_a_click_go_from_a_page_to_the_source_and_back() {
+        let dir = TempDir::new("jump");
+        copy_samples(&dir, &["paper.pdf", "paper.tex", "paper.synctex.gz"]);
+        let pdf = Location::Local(dir.0.join("paper.pdf"));
+        let (mut rt, rx) = begin(&dir.0.join("session.json"), vec![pdf.clone()]);
+        until(&mut rt, &rx, loaded);
+        let (x, y) = on_page(&rt, 1, 0.5, 0.4);
+        rt.pointer_move(x, y);
+        rt.frame(0.1);
+        until(&mut rt, &rx, |s| read_pages(s) > 0);
+
+        // To the word "Nulla" of line 32.
+        let nulla = |rt: &mut Runtime<App>| {
+            let Some(pdf) = rt.state.pdf() else {
+                panic!("not the PDF")
+            };
+            let area = pdf.first("Nulla nisi inflexit").expect("the word");
+            on_page(rt, 1, area[0] + 0.01, (area[1] + area[3]) / 2.0)
+        };
+        rt.wheel(400.0, 300.0, -400.0);
+        rt.frame(1.0);
+        rt.frame(1.0);
+        let at = nulla(&mut rt);
+        assert!((TOP..600.0).contains(&at.1), "on screen: {at:?}");
+        ctrl_click(&mut rt, at);
+        until(&mut rt, &rx, |s| s.jump.is_none() && loaded(s));
+        assert_eq!(names(&rt.state), ["paper.pdf", "paper.tex"]);
+        assert_eq!(rt.state.notice, None);
+        assert_eq!(rt.state.shown_text().unwrap().marked(), Some((31, "Nulla")));
+        let line = "laudantium tempor consequat sufficit. Nulla";
+        let rect = line_at(&rt, line).expect("the line on screen");
+        assert!((TOP..600.0).contains(&rect[1]), "{rect:?}");
+
+        // And back to the page, from another place of the PDF.
+        rt.update(|s, tx| s.activate(0, tx));
+        rt.frame(0.1);
+        rt.wheel(400.0, 300.0, -4000.0);
+        rt.frame(1.0);
+        rt.frame(1.0);
+        rt.update(|s, tx| s.activate(1, tx));
+        rt.frame(0.1);
+        rt.frame(0.1);
+        let rect = line_at(&rt, line).expect("the line is still on screen");
+        ctrl_click(&mut rt, (rect[0] + 5.0, rect[1] + 5.0));
+        until(&mut rt, &rx, |s| s.jump.is_none() && loaded(s));
+        assert_eq!((rt.state.active, rt.state.notice.clone()), (0, None));
+        let (_, y) = nulla(&mut rt);
+        assert!((TOP..600.0).contains(&y), "the word is on screen: {y}");
+        assert!(rt.state.pdf().unwrap().is_marked(0));
+
+        // A line that nothing on the pages comes from.
+        rt.update(|s, tx| s.activate(1, tx));
+        rt.frame(0.1);
+        rt.update(|s, tx| s.go_to_page(0, tx));
+        until(&mut rt, &rx, |s| s.jump.is_none());
+        assert!(
+            rt.state
+                .notice
+                .as_deref()
+                .unwrap()
+                .contains("PDF에 없습니다")
+        );
+        press(&mut rt, Key::Escape);
+        assert_eq!(rt.state.notice, None);
+        assert!(!rt.state.pdf().unwrap().is_marked(0));
+    }
+
+    #[test]
+    fn the_pdf_of_a_source_is_found_beside_it() {
+        let dir = TempDir::new("jump-new");
+        copy_samples(&dir, &["korean.pdf", "korean.tex", "korean.synctex.gz"]);
+        let source = Location::Local(dir.0.join("korean.tex"));
+        let (mut rt, rx) = begin(&dir.0.join("session.json"), vec![source]);
+        until(&mut rt, &rx, loaded);
+        // Line 128 is on the second page.
+        rt.update(|s, tx| s.go_to_page(127, tx));
+        until(&mut rt, &rx, |s| s.jump.is_none() && loaded(s));
+        assert_eq!(names(&rt.state), ["korean.tex", "korean.pdf"]);
+        assert_eq!(rt.state.notice, None);
+        for _ in 0..3 {
+            rt.frame(0.1);
+        }
+        assert!(rt.state.pdf().unwrap().is_marked(1));
+        let (_, y) = on_page(&rt, 2, 0.6, 0.156);
+        assert!((TOP..600.0).contains(&y), "on screen: {y}");
+        // Without the file of SyncTeX, a message says how to get one.
+        std::fs::remove_file(dir.0.join("korean.synctex.gz")).unwrap();
+        rt.update(|s, tx| s.close(1, tx));
+        rt.update(|s, tx| s.go_to_page(127, tx));
+        until(&mut rt, &rx, |s| s.jump.is_none());
+        assert_eq!(names(&rt.state), ["korean.tex"]);
+        assert!(rt.state.notice.as_deref().unwrap().contains("-synctex=1"));
+    }
+
+    #[test]
+    fn a_message_is_all_in_sight_in_a_narrow_window() {
+        let message = "a-long-name.synctex.gz 파일이 없습니다. TeX에 -synctex=1을 주면 생깁니다.";
+        let names = ["a.tex", "b.tex", "c.tex", "d.tex", "e.tex"];
+        let tabs = names.map(|n| Location::Local(std::env::temp_dir().join(n)));
+        let mut app = App::new(None, tabs.to_vec());
+        app.begin(Arc::new(|| ()));
+        app.notice = Some(message.to_owned());
+        let env = Env {
+            system_dark: true,
+            scale: 1.0,
+        };
+        let mut rt = Runtime::new(app, view, (320.0, 400.0), env);
+        rt.frame(0.0);
+        rt.frame(0.1);
+        assert_eq!(rt.state.tabs.len(), names.len());
+        let r = rt.find_by_role("status", message).expect("it").rect;
+        assert!(r[0] >= 0.0 && r[0] + r[2] <= 320.0, "{r:?}");
+        assert!(r[1] > 300.0 && r[1] + r[3] <= 400.0, "{r:?}");
+        assert!(r[3] > 45.0, "more than one line: {r:?}");
+        rt.click_by_role("status", message);
+        assert_eq!(rt.state.notice, None);
+    }
+
+    #[test]
+    fn a_new_version_of_the_pdf_is_read_with_its_own_lines() {
+        let dir = TempDir::new("jump-again");
+        copy_samples(&dir, &["paper.pdf", "paper.tex", "paper.synctex.gz"]);
+        let files = ["paper.pdf", "paper.tex"].map(|n| dir.0.join(n));
+        let start = files.iter().cloned().map(Location::Local).collect();
+        let (mut rt, rx) = begin(&dir.0.join("session.json"), start);
+        until(&mut rt, &rx, loaded);
+        rt.update(|s, tx| s.go_to_page(32, tx));
+        until(&mut rt, &rx, |s| s.jump.is_none() && loaded(s));
+        assert!(rt.state.pdf().unwrap().is_marked(0));
+        // Another document takes its place while the source is on screen.
+        rt.update(|s, tx| s.activate(1, tx));
+        rt.frame(0.1);
+        for extension in ["tex", "synctex.gz", "pdf"] {
+            let from = crate::synctex::tests::sample(&format!("korean.{extension}"));
+            std::fs::copy(from, dir.0.join(format!("paper.{extension}"))).unwrap();
+        }
+        let packed = std::fs::read(dir.0.join("paper.synctex.gz")).unwrap();
+        let mut text = String::new();
+        let mut unpacked = flate2::read::GzDecoder::new(packed.as_slice());
+        std::io::Read::read_to_string(&mut unpacked, &mut text).unwrap();
+        let text = text.replace("korean.tex", "paper.tex");
+        let file = std::fs::File::create(dir.0.join("paper.synctex.gz")).unwrap();
+        let mut pack = flate2::write::GzEncoder::new(file, flate2::Compression::fast());
+        std::io::Write::write_all(&mut pack, text.as_bytes()).unwrap();
+        pack.finish().unwrap();
+        let changed = |s: &App| match &s.tabs[0].viewer {
+            Some(Viewer::Pdf(p)) => p.may_have_changed(),
+            _ => false,
+        };
+        until(&mut rt, &rx, changed);
+        rt.update(|s, tx| s.go_to_page(127, tx));
+        until(&mut rt, &rx, |s| s.jump.is_none() && loaded(s));
+        assert_eq!(rt.state.notice, None);
+        let pdf = rt.state.pdf().unwrap();
+        assert_eq!(pdf.pages(), 2);
+        assert!(pdf.is_marked(1));
     }
 
     #[test]

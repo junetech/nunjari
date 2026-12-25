@@ -18,6 +18,7 @@ mod servers;
 mod session;
 mod source;
 mod ssh;
+mod synctex;
 mod text;
 mod watch;
 mod words;

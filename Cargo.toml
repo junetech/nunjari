@@ -8,6 +8,7 @@ description = "A read-only document viewer with low idle power use"
 publish = false
 
 [dependencies]
+flate2 = "1.1"
 hayro = { git = "https://github.com/LaurenzV/hayro", rev = "b2a41ae0ee82d0c7bc4e30e836bd71b717748058" }
 # A fork of https://github.com/anomalyco/rune at fe9b5cfd with one change: it keeps the images of
 # formulas in memory. Without it, a document with many formulas keeps the CPU busy.

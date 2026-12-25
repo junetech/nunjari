@@ -71,6 +71,14 @@ impl Location {
         }
     }
 
+    /// The server it is on.
+    pub fn server(&self) -> Option<&str> {
+        match self {
+            Location::Local(_) => None,
+            Location::Remote { host, .. } => Some(host),
+        }
+    }
+
     /// The path as text.
     pub fn path(&self) -> String {
         match self {
@@ -127,6 +135,16 @@ impl Location {
         }
     }
 
+    /// Whether both name the same file. Windows does not tell capital letters from small ones.
+    pub fn same(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Location::Local(a), Location::Local(b)) => {
+                a.as_os_str().eq_ignore_ascii_case(b.as_os_str())
+            }
+            _ => self == other,
+        }
+    }
+
     /// Follows the `.` and `..` in a path, so that a file has one path however it is reached.
     pub fn normal(self) -> Self {
         match self {
@@ -159,7 +177,7 @@ pub enum Loaded {
     Data(Stamp, Vec<u8>),
 }
 
-const MISSING: &str = "파일을 찾을 수 없습니다.";
+pub const MISSING: &str = "파일을 찾을 수 없습니다.";
 
 fn message(e: std::io::Error) -> String {
     match e.kind() {

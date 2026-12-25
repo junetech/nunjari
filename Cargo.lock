@@ -429,6 +429,7 @@ dependencies = [
 name = "natjang"
 version = "0.1.0"
 dependencies = [
+ "flate2",
  "hayro",
  "rune",
  "rune-fs-watch",

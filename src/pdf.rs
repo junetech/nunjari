@@ -16,6 +16,7 @@ use crate::look::{Step, scroll_style};
 use crate::render::{Event, Job, Renderer};
 use crate::session::Place;
 use crate::source::Location;
+use crate::synctex::{self, Around};
 use crate::watch::Watch;
 use crate::words::{Area, Position, Words};
 
@@ -64,6 +65,10 @@ pub struct Pdf {
     renderer: Option<Renderer>,
     watch: Option<Watch>,
     message: Option<String>,
+    /// The file is being read, for the first time or because it may have changed.
+    reading: bool,
+    /// Another version of the file has been read.
+    replaced: bool,
     document: u64,
     sizes: Vec<(f32, f32)>,
     zoom: Zoom,
@@ -85,6 +90,8 @@ pub struct Pdf {
     pointed: bool,
     on_text: bool,
     selection: Option<Selection>,
+    /// The button is down and selects.
+    selecting: bool,
     /// Copy the selection once all of its text has been read.
     copying: bool,
     /// The pointer in the window while it is past the edge during a drag.
@@ -94,7 +101,13 @@ pub struct Pdf {
     found: Vec<Vec<Range<usize>>>,
     /// The match gone to last.
     current: Option<Match>,
-    /// Where to start, until the pages have been drawn once.
+    /// What a line of the source became: pages, and places on them.
+    marked: Vec<(usize, Area)>,
+    /// Go to the first of them once the size of the window is known.
+    aiming: bool,
+    /// The pages have been drawn, so the size of the window is known.
+    drawn: bool,
+    /// Where to start, until then.
     start: Option<Anchor>,
 }
 
@@ -119,9 +132,11 @@ impl Pdf {
         };
         Pdf {
             key,
-            renderer,
             watch: watch.ok(),
+            reading: renderer.is_some(),
+            renderer,
             message: Some(message),
+            replaced: false,
             document: 0,
             sizes: Vec::new(),
             zoom: zoom.map_or(Zoom::FitWidth, Zoom::Factor),
@@ -139,11 +154,15 @@ impl Pdf {
             pointed: false,
             on_text: false,
             selection: None,
+            selecting: false,
             copying: false,
             pull: None,
             query: TextEdit::default(),
             found: Vec::new(),
             current: None,
+            marked: Vec::new(),
+            aiming: false,
+            drawn: false,
             start,
         }
     }
@@ -156,6 +175,18 @@ impl Pdf {
     #[cfg(test)]
     pub fn read_pages(&self) -> usize {
         self.words.iter().flatten().count()
+    }
+
+    #[cfg(test)]
+    pub fn is_marked(&self, page: usize) -> bool {
+        self.marked.iter().any(|m| m.0 == page)
+    }
+
+    /// Where a text is on the first page, in parts of the page.
+    #[cfg(test)]
+    pub fn first(&self, text: &str) -> Option<Area> {
+        let words = self.words[0].as_ref()?;
+        Some(words.areas(words.find(text).first()?.clone())[0])
     }
 
     pub fn place(&self) -> Place {
@@ -282,6 +313,11 @@ impl Pdf {
     fn area(&self, (page, n): Match) -> Option<[f32; 4]> {
         let words = self.words.get(page)?.as_ref()?;
         let area = *words.areas(self.found[page].get(n)?.clone()).first()?;
+        self.on_content(page, area)
+    }
+
+    /// A place on a page, in points of the content.
+    fn on_content(&self, page: usize, area: Area) -> Option<[f32; 4]> {
         let r = self.layout.pages.get(page)?;
         let at = |from: u32, size: u32, part: f32| (from as f32 + part * size as f32) / self.scale;
         Some([
@@ -316,12 +352,66 @@ impl Pdf {
             (next + all.len() - 1) % all.len()
         };
         self.current = Some(all[next]);
-        self.reveal(all[next], tx);
+        if let Some(area) = self.area(all[next]) {
+            self.reveal(area, tx);
+        }
     }
 
-    /// Puts a match in the middle of the window, unless it is on screen.
-    fn reveal(&mut self, found: Match, tx: &mut Tx) {
-        let Some(area) = self.area(found) else { return };
+    /// Whether the version of the file on screen may be another one than the last.
+    pub fn is_reading(&self) -> bool {
+        self.reading
+    }
+
+    /// Whether the file may have changed while the viewer was not on screen.
+    pub fn may_have_changed(&self) -> bool {
+        self.watch.as_ref().is_some_and(Watch::changed)
+    }
+
+    /// Whether another version of the file has been read since the last call.
+    pub fn take_replaced(&mut self) -> bool {
+        std::mem::take(&mut self.replaced)
+    }
+
+    /// The page at a point of the content, the place on it in points, and the words there.
+    pub fn point(&self, x: f32, y: f32) -> Option<(usize, (f32, f32), Around)> {
+        let (page, across, down) = self.layout.at(x, y)?;
+        let size = self.sizes.get(page)?;
+        let words = self.position(x, y).filter(|p| p.1).and_then(|(p, _)| {
+            let words = self.words.get(p.page)?.as_ref()?;
+            Some(Around::new(&words.text, p.at))
+        });
+        let at = (across * size.0, down * size.1);
+        Some((page, at, words.unwrap_or_default()))
+    }
+
+    /// Marks places, given in points of their pages, and goes to the first.
+    pub fn mark(&mut self, areas: Vec<(usize, synctex::Area)>, tx: &mut Tx) {
+        // SyncTeX does not know that a table has been turned, and puts it beside its page.
+        let part = |(page, a): (usize, synctex::Area)| {
+            let &(w, h) = self.sizes.get(page)?;
+            let part = [a[0] / w, a[1] / h, a[2] / w, a[3] / h];
+            Some((page, part.map(|p| p.clamp(0.0, 1.0))))
+        };
+        self.marked = areas.into_iter().filter_map(part).collect();
+        self.selection = None;
+        self.aiming = true;
+        self.aim(tx);
+    }
+
+    /// Goes to the first mark, unless the first drawing is still to report the size of the window.
+    fn aim(&mut self, tx: &mut Tx) {
+        if !self.aiming || !self.drawn {
+            return;
+        }
+        self.aiming = false;
+        let first = self.marked.first();
+        if let Some(area) = first.and_then(|&(page, area)| self.on_content(page, area)) {
+            self.reveal(area, tx);
+        }
+    }
+
+    /// Puts a place in the middle of the window, unless it is on screen.
+    fn reveal(&mut self, area: [f32; 4], tx: &mut Tx) {
         let place = |from: f32, to: f32, scroll: f32, size: f32| {
             if from >= scroll && to <= scroll + size {
                 scroll
@@ -359,6 +449,8 @@ impl Pdf {
     fn dragged(&mut self, drag: &Drag, tx: &mut Tx) {
         match drag.phase {
             Phase::Down => {
+                self.selecting = true;
+                self.marked.clear();
                 self.copying = false;
                 if tx.mods().shift && self.selection.is_some() {
                     self.select(drag.x, drag.y, 1);
@@ -367,6 +459,8 @@ impl Pdf {
                     self.select(drag.x, drag.y, drag.clicks);
                 }
             }
+            // The press went to the source.
+            Phase::Move if !self.selecting => return,
             Phase::Move => {
                 self.select(drag.x, drag.y, drag.clicks);
                 let (x, y) = (drag.x - self.across, drag.y - self.scroll);
@@ -378,7 +472,10 @@ impl Pdf {
                     tx.wake_after_key(PULL_KEY, PULL);
                 }
             }
-            Phase::Up => self.pull = None,
+            Phase::Up => {
+                self.selecting = false;
+                self.pull = None;
+            }
         }
         self.request_words();
     }
@@ -475,6 +572,7 @@ impl Pdf {
             Key::Function(3) => self.find(!key.mods.shift, tx),
             Key::Command('c') if self.has_selection() => self.copy(tx),
             Key::Command('a') => self.select_all(),
+            Key::Escape if !self.marked.is_empty() => self.marked.clear(),
             Key::Escape if self.has_selection() => self.selection = None,
             Key::Escape if !self.query.text.is_empty() => {
                 self.query = TextEdit::default();
@@ -520,6 +618,7 @@ impl Pdf {
     fn scrolled(&mut self, at: ScrollPos, tx: &mut Tx) {
         let viewport = (at.viewport[0], at.viewport[1]);
         [self.across, self.scroll] = at.offset;
+        self.drawn = true;
         if let Some(anchor) = self.start.take() {
             // The first drawing: only now is the size of the window known.
             self.viewport = viewport;
@@ -527,17 +626,20 @@ impl Pdf {
             let middle = self.layout.right_of_middle(0.0) - self.viewport.0 / 2.0;
             self.go(middle, self.layout.offset(anchor), tx);
             self.request();
+            self.aim(tx);
             return;
         }
         if viewport != self.viewport {
             self.viewport = viewport;
             self.relayout(tx);
             self.request();
+            self.aim(tx);
             return;
         }
         let before = (self.page, self.shown.clone());
         self.moved();
         self.request();
+        self.aim(tx);
         if before == (self.page, self.shown.clone()) {
             // Nothing drawn by the view changed.
             tx.live_only();
@@ -557,13 +659,21 @@ impl Pdf {
         if let Some(r) = &self.renderer {
             if self.watch.as_ref().is_some_and(Watch::take) {
                 r.reload();
+                self.reading = true;
             }
             events.extend(std::iter::from_fn(|| r.next_event()));
         }
-        changed |= !events.is_empty();
         for event in events {
+            if matches!(event, Event::Same) {
+                self.reading = false;
+                continue;
+            }
+            changed = true;
             match event {
                 Event::Loaded { document, sizes } => {
+                    self.reading = false;
+                    self.replaced = !self.sizes.is_empty();
+                    self.marked.clear();
                     self.document = document;
                     self.message = None;
                     // Old images stay on screen until the new ones are ready.
@@ -597,8 +707,11 @@ impl Pdf {
                         self.copy(tx);
                     }
                 }
-                Event::Rendered(_) | Event::Read { .. } => {}
-                Event::Failed(message) => self.message = Some(message),
+                Event::Rendered(_) | Event::Read { .. } | Event::Same => {}
+                Event::Failed(message) => {
+                    self.reading = false;
+                    self.message = Some(message);
+                }
             }
         }
         self.request();
@@ -610,6 +723,7 @@ impl Pdf {
         self.images.clear();
         self.asked.clear();
         self.pointed = false;
+        self.selecting = false;
         self.pull = None;
         if let Some(r) = &self.renderer {
             r.set_jobs(Vec::new());
@@ -643,7 +757,9 @@ impl Pdf {
                 }
             })
             .on_drag(|s: &mut App, drag, tx| {
-                if let Some(pdf) = s.pdf() {
+                if drag.phase == Phase::Down && tx.mods().ctrl {
+                    s.go_to_source(drag.x, drag.y, tx);
+                } else if let Some(pdf) = s.pdf() {
                     pdf.dragged(drag, tx);
                 }
             });
@@ -692,9 +808,8 @@ impl Pdf {
             .children(corner)
     }
 
-    /// The selection and the matches on a page of `size`, over its image.
+    /// The selection, the matches and the marks on a page of `size`, over its image.
     fn marks(&self, page: usize, size: (f32, f32)) -> Option<El> {
-        let words = self.words.get(page)?.as_ref()?;
         // Pages are white under a dark theme as well.
         let k = Kit::neutral(false);
         let colours = k.find_highlight_colors();
@@ -703,8 +818,11 @@ impl Pdf {
                 .size((a[2] - a[0]) * size.0, (a[3] - a[1]) * size.1)
                 .fill(fill)
         };
-        let mut marks = Vec::new();
-        for (n, found) in self.found[page].iter().enumerate() {
+        let marked = self.marked.iter().filter(|m| m.0 == page);
+        let mut marks: Vec<El> = marked.map(|m| mark(m.1, colours.current_bg)).collect();
+        let words = self.words.get(page).and_then(Option::as_ref);
+        let found = words.map(|w| (w, self.found[page].iter().enumerate()));
+        for (words, (n, found)) in found.into_iter().flat_map(|(w, f)| f.map(move |f| (w, f))) {
             let fill = if self.current == Some((page, n)) {
                 colours.current_bg
             } else {
@@ -717,7 +835,8 @@ impl Pdf {
                     .map(|a| mark(a, fill)),
             );
         }
-        if let Some(range) = self.selection.as_ref().and_then(|s| s.on(page)) {
+        let selected = self.selection.as_ref().and_then(|s| s.on(page));
+        if let Some((words, range)) = words.zip(selected) {
             let areas = words.areas(range).into_iter();
             marks.extend(areas.map(|a| mark(a, k.selection())));
         }

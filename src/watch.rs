@@ -49,6 +49,11 @@ impl Watch {
         })
     }
 
+    /// Whether [`Self::take`] will say that the file may have changed.
+    pub fn changed(&self) -> bool {
+        self.changed.load(Ordering::Acquire)
+    }
+
     /// Whether the file may have changed since the last call.
     pub fn take(&self) -> bool {
         self.changed.swap(false, Ordering::AcqRel)

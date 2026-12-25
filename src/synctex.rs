@@ -1,0 +1,1036 @@
+//! Goes from a point of a PDF to the line of TeX it was made from, and back.
+//!
+//! TeX writes the places of its boxes, and of the spaces and kerns in them, to a `.synctex.gz` file
+//! beside the PDF, each with a line number. The numbers are not all those of the words beside them. The
+//! space after a word has the line where the word ends. What TeX adds when it ends a paragraph, such as
+//! the space at the end of each printed line, has the last line of the paragraph, and so have the spaces
+//! between Korean syllables. As lines are read in order, the line of a word is the smallest number to
+//! the right of it.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::io::Read;
+use std::ops::Range;
+use std::path::Path;
+use std::sync::mpsc::{Receiver, TryRecvError, channel};
+
+use flate2::read::GzDecoder;
+
+use crate::app::Wake;
+use crate::source::{Loaded, Location, MISSING, load};
+use crate::ssh;
+
+/// Files up to this size are read. Unpacked, one may be [`UNPACKED`] bytes large.
+const PACKED: u64 = 64 << 20;
+const UNPACKED: u64 = 512 << 20;
+/// The units of TeX in a point of a PDF.
+const UNITS: f64 = 65_781.76;
+
+/// A box in points of the page: left, top, right, bottom.
+pub type Area = [f32; 4];
+
+/// The reach of a line above and below its base line, in points, when other boxes are in it. Its box
+/// can be as tall as the page, as the one around two columns is.
+const ABOVE: f64 = 9.0;
+const BELOW: f64 = 3.0;
+
+/// A part of a printed line that comes from the same line of the source.
+#[derive(Clone, Debug, PartialEq)]
+struct Piece {
+    /// The printed line it is in.
+    line: usize,
+    left: f32,
+    right: f32,
+    file: u32,
+    /// The lines of the source it can come from. They differ only at the end of a printed line, where
+    /// no space tells the line of the last word.
+    from: u32,
+    to: u32,
+    /// In the header or the footer, or in a box around columns. They have the line that TeX read while
+    /// it finished the page.
+    frame: bool,
+}
+
+#[derive(Default)]
+struct Page {
+    lines: Vec<Area>,
+    pieces: Vec<Piece>,
+}
+
+/// A horizontal box in a vertical one: a printed line, or a box around some.
+struct Line {
+    area: Area,
+    base: f64,
+    /// The file and the line that TeX read when it made the box. For the lines of a paragraph, this is
+    /// the last line of the paragraph.
+    made: (u32, u32),
+    /// The number of the first box after those inside this one.
+    end: usize,
+    marks: Vec<Mark>,
+}
+
+/// A space, a kern or the end of a box: where it is, its file and its line.
+#[derive(Clone, Copy)]
+struct Mark {
+    x: f32,
+    at: (u32, u32),
+    /// Ends a letter or a word, and has the line of the one before.
+    passed: bool,
+}
+
+/// What a `.synctex.gz` file says.
+#[derive(Default)]
+pub struct Sync {
+    files: HashMap<u32, String>,
+    /// The file that TeX was started with.
+    main: String,
+    pages: BTreeMap<usize, Page>,
+    /// Where the files are that text comes from.
+    places: HashMap<u32, Location>,
+}
+
+/// A place in the source.
+#[derive(Clone, Debug)]
+pub struct Origin {
+    pub file: Location,
+    /// The first and the last line it can be, counted from 0.
+    pub lines: (usize, usize),
+    pub words: Around,
+}
+
+/// The word at a point of a page, and the words beside it.
+#[derive(Clone, Debug, Default)]
+pub struct Around {
+    word: String,
+    /// The closest ones first.
+    before: Vec<String>,
+    after: Vec<String>,
+}
+
+/// How many words on each side are compared.
+const BESIDE: usize = 3;
+/// How far from the line that SyncTeX says a word is looked for.
+const REACH: usize = 100;
+
+/// The letters and digits of a text that no other character divides.
+fn words(text: &str) -> impl DoubleEndedIterator<Item = Range<usize>> + Clone {
+    let pieces = text.split(|c: char| !c.is_alphanumeric());
+    let pieces = pieces.filter(|w| !w.is_empty());
+    pieces.map(move |w| {
+        let start = w.as_ptr() as usize - text.as_ptr() as usize;
+        start..start + w.len()
+    })
+}
+
+impl Around {
+    /// Of the word that byte `at` of a text is in, or at the end of.
+    pub fn new(text: &str, at: usize) -> Self {
+        let is = |w: &Range<usize>| w.start <= at && at <= w.end;
+        let Some(word) = words(text).find(is) else {
+            return Self::default();
+        };
+        let take = |w: Range<usize>| text[w].to_owned();
+        Self {
+            before: words(&text[..word.start])
+                .rev()
+                .take(BESIDE)
+                .map(take)
+                .collect(),
+            after: words(&text[word.end..])
+                .take(BESIDE)
+                .map(|w| text[word.end..][w].to_owned())
+                .collect(),
+            word: text[word].to_owned(),
+        }
+    }
+}
+
+impl Sync {
+    pub fn parse(text: &str) -> Self {
+        let mut sync = Sync::default();
+        let (mut unit, mut magnification) = (1.0, 1000.0);
+        let mut offset = (0.0, 0.0);
+        // The printed line that each open box is in, and whether the box is that line. A vertical box
+        // starts new ones.
+        let mut open: Vec<(Option<usize>, bool)> = Vec::new();
+        let mut lines: Vec<Line> = Vec::new();
+        // The number of the page, and the line that TeX read when it finished the page.
+        let mut page: Option<(usize, Option<(u32, u32)>)> = None;
+        let mut last_y = 0.0;
+        for record in text.lines() {
+            if let Some(input) = record.strip_prefix("Input:") {
+                if let Some((number, path)) = input.split_once(':')
+                    && let Ok(number) = number.parse()
+                {
+                    if sync.files.is_empty() {
+                        sync.main = path.to_owned();
+                    }
+                    sync.files.insert(number, path.to_owned());
+                }
+                continue;
+            }
+            let setting = |name: &str| record.strip_prefix(name)?.trim().parse::<f64>().ok();
+            if page.is_none() {
+                unit = setting("Unit:").unwrap_or(unit);
+                magnification = setting("Magnification:").unwrap_or(magnification);
+                offset.0 = setting("X Offset:").unwrap_or(offset.0);
+                offset.1 = setting("Y Offset:").unwrap_or(offset.1);
+            }
+            let mut rest = record.chars();
+            let Some(kind) = rest.next() else { continue };
+            match kind {
+                '{' => {
+                    let number = rest.as_str().parse::<usize>().unwrap_or(0);
+                    page = Some((number.saturating_sub(1), None));
+                    open.clear();
+                }
+                '}' => {
+                    if let Some((number, made)) = page.take() {
+                        let lines = std::mem::take(&mut lines);
+                        sync.pages.insert(number, Page::new(&lines, made));
+                    }
+                }
+                ')' | ']' => {
+                    if let Some((Some(line), true)) = open.pop() {
+                        lines[line].end = lines.len();
+                    }
+                }
+                '(' | '[' | 'h' | 'x' | 'k' | 'g' | '$' | 'r' => {
+                    let Some((_, made)) = &mut page else { continue };
+                    let Some(node) = Node::parse(rest.as_str(), &mut last_y) else {
+                        if matches!(kind, '(' | '[') {
+                            open.push((None, false));
+                        }
+                        continue;
+                    };
+                    let scale = unit * magnification / 1000.0 / UNITS;
+                    let x = ((node.x + offset.0) * scale) as f32;
+                    let line = open.last().and_then(|o| o.0);
+                    match (kind, line) {
+                        ('[', _) => {
+                            made.get_or_insert(node.at);
+                            open.push((None, false));
+                        }
+                        ('(', Some(line)) => open.push((Some(line), false)),
+                        ('(', None) => {
+                            let y = (node.y + offset.1) * scale;
+                            let [w, h, d] = node.size.map(|v| v * scale);
+                            open.push((Some(lines.len()), true));
+                            lines.push(Line {
+                                area: [x, (y - h) as f32, x + w as f32, (y + d) as f32],
+                                base: y,
+                                made: node.at,
+                                end: usize::MAX,
+                                marks: Vec::new(),
+                            });
+                        }
+                        (_, Some(line)) => lines[line].marks.push(Mark {
+                            x,
+                            at: node.at,
+                            passed: kind == 'x',
+                        }),
+                        _ => {}
+                    }
+                }
+                _ => {}
+            }
+        }
+        sync
+    }
+
+    /// The file and the lines that the text at a point of a page comes from, counted from 1.
+    fn at(&self, page: usize, x: f32, y: f32) -> Option<(u32, u32, u32)> {
+        let page = self.pages.get(&page)?;
+        let away = |from: f32, to: f32, at: f32| (from - at).max(at - to).max(0.0);
+        // Boxes can be in others, as in a table: the smallest one wins. One beside the point beats one
+        // above or below it.
+        let rank = |line: usize| {
+            let a = page.lines[line];
+            let distance = away(a[0], a[2], x) + 4.0 * away(a[1], a[3], y);
+            (distance, (a[2] - a[0]) * (a[3] - a[1]))
+        };
+        let line = page.pieces.iter().map(|p| p.line).min_by(|&a, &b| {
+            let (a, b) = (rank(a), rank(b));
+            a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1))
+        })?;
+        let mut pieces = page.pieces.iter().filter(|p| p.line == line);
+        let last = pieces.clone().next_back();
+        let piece = pieces.find(|p| x < p.right).or(last)?;
+        Some((piece.file, piece.from, piece.to))
+    }
+
+    /// The files that text on the pages comes from.
+    fn used(&self) -> BTreeSet<u32> {
+        let pieces = self.pages.values().flat_map(|p| &p.pieces);
+        pieces.map(|p| p.file).collect()
+    }
+
+    /// Finds out where the files are. A file that is not where TeX read it is looked for beside the
+    /// PDF, as both may have been copied from elsewhere. `exist` tells which files are there.
+    fn locate(
+        &mut self,
+        pdf: &Location,
+        exist: impl FnOnce(&[Location]) -> Result<Vec<bool>, String>,
+    ) -> Result<(), String> {
+        let folder = |p: &str| p.rfind(['/', '\\']).map_or(0, |i| i + 1);
+        let root = &self.main[..folder(&self.main)];
+        let mut places = Vec::new();
+        for file in self.used() {
+            let Some(path) = self.files.get(&file) else {
+                continue;
+            };
+            let (given, below) = if is_absolute(path) {
+                (path.clone(), relative(root, path))
+            } else {
+                (format!("{root}{path}"), path.clone())
+            };
+            let given = match pdf {
+                Location::Local(_) => {
+                    let path = Path::new(&given);
+                    // A path of a server is not absolute on Windows.
+                    path.is_absolute().then(|| Location::Local(path.into()))
+                }
+                Location::Remote { host, .. } => Location::remote(host, &given),
+            };
+            let beside = pdf.parent().join(&below).normal();
+            places.push((file, given.map_or(beside.clone(), Location::normal), beside));
+        }
+        let given: Vec<_> = places.iter().map(|p| p.1.clone()).collect();
+        // When they are equal, there is nothing to find out.
+        let there = if places.iter().all(|p| p.1 == p.2) {
+            vec![true; places.len()]
+        } else {
+            exist(&given)?
+        };
+        let places = places.into_iter().zip(there);
+        self.places = places
+            .map(|((file, given, beside), there)| (file, if there { given } else { beside }))
+            .collect();
+        Ok(())
+    }
+
+    /// The place in the source of a point of a page, in points from its upper left corner.
+    pub fn origin(&self, page: usize, at: (f32, f32), words: Around) -> Option<Origin> {
+        let (file, from, to) = self.at(page, at.0, at.1)?;
+        let line = |n: u32| (n as usize).saturating_sub(1);
+        Some(Origin {
+            file: self.places.get(&file)?.clone(),
+            lines: (line(from), line(to)),
+            words,
+        })
+    }
+
+    /// Whether text on the pages comes from this file.
+    pub fn has(&self, file: &Location) -> bool {
+        self.places.values().any(|p| p.same(file))
+    }
+
+    /// The parts of the pages that come from a line of a file, counted from 0. When nothing comes
+    /// from it, as from a comment, they are those of the next line. A line before the first or after
+    /// the last one that anything comes from has none.
+    pub fn areas(&self, file: &Location, line: usize) -> Vec<(usize, Area)> {
+        let line = line as u32 + 1;
+        // A file that is read twice has two numbers.
+        let places = self.places.iter().filter(|p| p.1.same(file));
+        let numbers: Vec<u32> = places.map(|p| *p.0).collect();
+        let ours = |p: &&Piece| !p.frame && numbers.contains(&p.file);
+        let all = || self.pages.values().flat_map(|p| &p.pieces).filter(ours);
+        // The next line, when nothing comes from this one: the lines of an argument have the number of
+        // the last of them.
+        let next = all().flat_map(|p| [p.from, p.to]);
+        let Some(next) = next.filter(|&n| n >= line).min() else {
+            return Vec::new();
+        };
+        if all().all(|p| p.from > line) {
+            return Vec::new();
+        }
+        let mut areas = Vec::new();
+        for (&number, page) in &self.pages {
+            let mut last: Option<(usize, Area)> = None;
+            let pieces = page.pieces.iter().filter(ours);
+            for piece in pieces.filter(|p| [p.from, p.to].contains(&next)) {
+                let [_, top, _, bottom] = page.lines[piece.line];
+                match &mut last {
+                    Some((l, area)) if *l == piece.line && area[2] >= piece.left => {
+                        area[2] = piece.right;
+                    }
+                    _ => {
+                        areas.extend(last.map(|(_, a)| (number, a)));
+                        last = Some((piece.line, [piece.left, top, piece.right, bottom]));
+                    }
+                }
+            }
+            areas.extend(last.map(|(_, a)| (number, a)));
+        }
+        areas
+    }
+}
+
+fn is_absolute(path: &str) -> bool {
+    path.starts_with(['/', '\\']) || path.get(1..2) == Some(":")
+}
+
+/// The way from a folder to a file, both absolute.
+fn relative(folder: &str, file: &str) -> String {
+    let parts = |path: &'_ str| {
+        let mut parts: Vec<String> = Vec::new();
+        for part in path.split(['/', '\\']) {
+            match part {
+                "" | "." => {}
+                ".." => {
+                    parts.pop();
+                }
+                _ => parts.push(part.to_owned()),
+            }
+        }
+        parts
+    };
+    let (folder, file) = (parts(folder), parts(file));
+    let common = folder.iter().zip(&file).take_while(|(a, b)| a == b).count();
+    let mut way = vec!["..".to_owned(); folder.len() - common];
+    way.extend_from_slice(&file[common..]);
+    way.join("/")
+}
+
+/// What follows the letter of a record: `file,line:x,y:width,height,depth`.
+struct Node {
+    /// The file and the line.
+    at: (u32, u32),
+    x: f64,
+    y: f64,
+    size: [f64; 3],
+}
+
+impl Node {
+    /// `last_y` is the height of the record before, which `=` repeats.
+    fn parse(text: &str, last_y: &mut f64) -> Option<Self> {
+        let mut parts = text.split(':');
+        let mut from = parts.next()?.split(',');
+        let (x, y) = parts.next()?.split_once(',')?;
+        if y != "=" {
+            *last_y = y.parse().ok()?;
+        }
+        let mut size = parts.next().unwrap_or_default().split(',');
+        let mut next = || size.next().and_then(|v| v.parse().ok()).unwrap_or(0.0);
+        Some(Node {
+            at: (from.next()?.parse().ok()?, from.next()?.parse().ok()?),
+            x: x.parse().ok()?,
+            y: *last_y,
+            size: [next(), next(), next()],
+        })
+    }
+}
+
+impl Page {
+    fn new(lines: &[Line], made: Option<(u32, u32)>) -> Self {
+        let mut page = Page::default();
+        let marks: Vec<_> = lines.iter().map(Line::useful).collect();
+        // The line that the last word of a paragraph so far comes from.
+        let mut last_words = HashMap::new();
+        for (n, line) in lines.iter().enumerate() {
+            let end = line.end.min(lines.len());
+            let [left, mut top, right, mut bottom] = line.area;
+            if end > n + 1 {
+                top = top.max((line.base - ABOVE) as f32);
+                bottom = bottom.min((line.base + BELOW) as f32);
+            }
+            page.lines.push([left, top, right, bottom]);
+            // The next line of the same paragraph.
+            let next = (end..lines.len()).find(|&n| !marks[n].is_empty());
+            let next = next.filter(|&n| lines[n].made == line.made);
+            if right > left {
+                let next = next.map_or(&[][..], |n| &marks[n]);
+                let before = last_words.get(&line.made).copied();
+                // The text ends before its box in the last line of a paragraph.
+                let ends = line.marks.iter().filter(|m| m.passed).map(|m| m.x);
+                let end = ends.max_by(f32::total_cmp).unwrap_or(right);
+                let last_word = page.divide(n, &marks[n], next, line.made, before, end);
+                last_words.extend(last_word.map(|from| (line.made, from)));
+                if let Some(piece) = page.pieces.last_mut()
+                    && piece.line == n
+                    && end > piece.left
+                {
+                    piece.right = piece.right.min(end);
+                }
+            }
+        }
+        if let Some(made) = made {
+            page.find_frame(lines, made);
+        }
+        page
+    }
+
+    /// Divides a printed line at its marks. `next` are those of the next line, and `made` is the last
+    /// line of the paragraph. `before` is what this returned for the printed line before, and `end` is
+    /// where the text ends.
+    fn divide(
+        &mut self,
+        line: usize,
+        marks: &[Mark],
+        next: &[Mark],
+        made: (u32, u32),
+        before: Option<u32>,
+        end: f32,
+    ) -> Option<u32> {
+        let last = marks.last()?;
+        let [left, _, right, _] = self.lines[line];
+        // Spaces with the last line of the paragraph say nothing about the word before them: the one at
+        // the edge of the printed line, and those between Korean syllables.
+        let telling = marks.iter().rfind(|m| m.at != made);
+        // After a mark of another file, words between here and the edge are from the last line itself.
+        let telling = telling.filter(|t| {
+            let edge = |m: &Mark| m.x <= t.x || m.x > right - 0.1;
+            t.at.0 == made.0 || marks.iter().all(edge)
+        });
+        let file = telling.unwrap_or(last).at.0;
+        let least = next.iter().filter(|m| m.at.0 == file).map(|m| m.at.1);
+        let bound = least.min();
+        let start = self.pieces.len();
+        let mut piece = Piece {
+            line,
+            left: last.x,
+            right,
+            file,
+            from: bound.unwrap_or(u32::MAX),
+            to: 0,
+            frame: false,
+        };
+        for (i, mark) in marks.iter().enumerate().rev() {
+            piece.right = mark.x;
+            piece.left = if i == 0 { left } else { marks[i - 1].x };
+            if mark.at.0 != piece.file {
+                (piece.file, piece.from) = mark.at;
+            }
+            piece.from = piece.from.min(mark.at.1);
+            piece.to = piece.from;
+            if piece.right > piece.left {
+                self.pieces.push(piece.clone());
+            }
+        }
+        self.pieces[start..].reverse();
+        if right > last.x {
+            piece.left = last.x;
+            piece.right = right;
+            self.pieces.push(piece);
+        }
+        // So the line of the last word is between those of the words before and after it, unless a mark
+        // after it tells its line.
+        let most = if made.0 == file { made.1 } else { u32::MAX };
+        let most = bound.unwrap_or(most).min(most);
+        let said = marks.iter().filter(|m| m.at != made && m.at.0 == file);
+        let (from, to) = match said.map(|m| m.at.1).filter(|&l| l <= most).max() {
+            Some(_) if telling.is_some_and(|m| m.x > end - 0.1) => {
+                let line = telling.map_or(most, |m| m.at.1);
+                (line, line)
+            }
+            // The next words are on another page, or there are none.
+            Some(from) if bound.is_none() => (from, most.min(from + 1)),
+            Some(from) => (from, most),
+            // It is the only word of its printed line.
+            None => (before.unwrap_or(most).min(most), most),
+        };
+        let other = || marks.iter().rfind(|m| m.at.0 != file);
+        let start_of_last = telling.or_else(other).map_or(left, |m| m.x);
+        for piece in &mut self.pieces[start..] {
+            if piece.left >= start_of_last {
+                (piece.file, piece.from, piece.to) = (file, from, to);
+            }
+        }
+        Some(from)
+    }
+
+    /// Finds the header, the footer and the boxes around columns: TeX makes them after it has read
+    /// the line `made`, which the text in them has nothing to do with.
+    fn find_frame(&mut self, lines: &[Line], made: (u32, u32)) {
+        let plain = |l: &Line| l.made == made && l.marks.iter().all(|m| m.at == made);
+        // The boxes that are in no other: the first and the last one can be the header and the footer.
+        let mut outer = Vec::new();
+        let mut n = 0;
+        while n < lines.len() {
+            let end = lines[n].end.min(lines.len());
+            outer.push(n..end);
+            n = end;
+        }
+        let height = |l: &Line| f64::from(l.area[3] - l.area[1]);
+        let mut frame: Vec<bool> = lines.iter().map(|l| height(l) <= 0.0 && plain(l)).collect();
+        outer.retain(|range| !frame[range.clone()].iter().all(|f| *f));
+        for range in outer.first().into_iter().chain(outer.last()) {
+            if lines[range.clone()].iter().all(plain) {
+                frame[range.clone()].fill(true);
+            }
+        }
+        for (n, line) in lines.iter().enumerate() {
+            let tall = height(line) > 3.0 * (ABOVE + BELOW);
+            frame[n] |= line.end > n + 1 && tall && plain(line);
+        }
+        for piece in &mut self.pieces {
+            piece.frame = frame[piece.line];
+        }
+    }
+}
+
+impl Line {
+    /// The marks that tell the line of the text before them, from left to right.
+    fn useful(&self) -> Vec<Mark> {
+        let all = self.marks.iter().all(|m| m.passed);
+        let useful = self.marks.iter().filter(|m| all || !m.passed);
+        let mut useful: Vec<Mark> = useful.copied().collect();
+        useful.sort_by(|a, b| a.x.total_cmp(&b.x));
+        useful
+    }
+}
+
+/// The line, of `count` lines, that a place in the source is, and the word in it.
+///
+/// The numbers of SyncTeX are not enough. When a command takes several lines as its argument, TeX has
+/// read all of them before it sets the first word, and every word gets the number of the last line.
+pub fn find_word<'a>(
+    origin: &Origin,
+    count: usize,
+    text: impl Fn(usize) -> &'a str,
+) -> (usize, Option<Range<usize>>) {
+    let last = count.saturating_sub(1);
+    let (from, to) = (origin.lines.0.min(last), origin.lines.1.min(last));
+    let Around {
+        word,
+        before,
+        after,
+    } = &origin.words;
+    if word.is_empty() {
+        return (from, None);
+    }
+    // The line before and after as well, as a word can be read a little earlier than its space.
+    let near = from.saturating_sub(1)..=(to + 1).min(last);
+    let far = |line: usize| from.saturating_sub(line).max(line.saturating_sub(to));
+    let lines = from.saturating_sub(REACH)..=(to + REACH).min(last);
+    let all: Vec<(usize, Range<usize>)> = lines
+        .flat_map(|l| words(text(l)).map(move |w| (l, w)))
+        .collect();
+    let same = |at: Option<usize>, word: &String| {
+        let found = at.and_then(|i| all.get(i));
+        found.is_some_and(|(l, w)| text(*l)[w.clone()] == **word)
+    };
+    let mut best = None;
+    for (i, (line, range)) in all.iter().enumerate() {
+        if text(*line)[range.clone()] != **word {
+            continue;
+        }
+        let before = before.iter().enumerate();
+        let before = before.filter(|(n, w)| same(i.checked_sub(n + 1), w));
+        let after = after.iter().enumerate();
+        let after = after.filter(|(n, w)| same(Some(i + n + 1), w));
+        // Further away, two words beside it have to be the same.
+        let score = before.count() + after.count() + if near.contains(line) { 2 } else { 0 };
+        let rank = (score, std::cmp::Reverse((far(*line), line.abs_diff(from))));
+        if score >= 2 && best.as_ref().is_none_or(|(b, _)| rank > *b) {
+            best = Some((rank, (*line, Some(range.clone()))));
+        }
+    }
+    // Part of a word, when a hyphen divides it, or a Korean word at the end of a printed line.
+    let part = |line: usize| text(line).find(word).map(|at| at..at + word.len());
+    let part = || near.clone().find_map(|l| part(l).map(|r| (l, Some(r))));
+    best.map(|b| b.1).or_else(part).unwrap_or((from, None))
+}
+
+type Answer = Result<Sync, String>;
+
+enum State {
+    Reading(Receiver<Answer>),
+    Read(Answer),
+}
+
+/// What has been read for each PDF. Nothing is read before the first jump.
+#[derive(Default)]
+pub struct Links(Vec<(Location, State)>);
+
+impl Links {
+    /// What the file beside `pdf` says. `None` while it is being read; `wake` is called after that.
+    pub fn get(&mut self, pdf: &Location, wake: &Wake) -> Option<&Answer> {
+        let at = self.0.iter().position(|l| l.0 == *pdf);
+        let at = at.unwrap_or_else(|| {
+            let state = State::Reading(start(pdf.clone(), wake.clone()));
+            self.0.push((pdf.clone(), state));
+            self.0.len() - 1
+        });
+        let state = &mut self.0[at].1;
+        if let State::Reading(answer) = state {
+            match answer.try_recv() {
+                Ok(answer) => *state = State::Read(answer),
+                Err(TryRecvError::Empty) => {}
+                Err(TryRecvError::Disconnected) => {
+                    let message = "SyncTeX 파일을 읽지 못했습니다.";
+                    *state = State::Read(Err(message.to_owned()));
+                }
+            }
+        }
+        match state {
+            State::Reading(_) => None,
+            State::Read(answer) => Some(answer),
+        }
+    }
+
+    /// Reads the file beside `pdf` again when it is needed next.
+    pub fn forget(&mut self, pdf: &Location) {
+        self.0.retain(|l| l.0 != *pdf);
+    }
+
+    /// Tries again to read the files that could not be read.
+    pub fn forget_errors(&mut self) {
+        self.0.retain(|l| !matches!(l.1, State::Read(Err(_))));
+    }
+}
+
+/// Reads the file beside a PDF in a thread of its own.
+fn start(pdf: Location, wake: Wake) -> Receiver<Answer> {
+    let (tx, rx) = channel();
+    // Without a thread the channel closes, which reads as a failure.
+    let _ = std::thread::Builder::new()
+        .name("synctex".into())
+        .spawn(move || {
+            if tx.send(read(&pdf)).is_ok() {
+                wake();
+            }
+        });
+    rx
+}
+
+fn read(pdf: &Location) -> Answer {
+    let name = pdf.name();
+    let stem = name.rsplit_once('.').map_or(name.as_str(), |n| n.0);
+    let name = format!("{stem}.synctex.gz");
+    let packed = match load(&pdf.parent().join(&name), None, Some(PACKED)) {
+        Ok(Loaded::Data(_, packed)) => packed,
+        Ok(_) => return Err(format!("{name}: 파일이 너무 큽니다.")),
+        Err(e) if e == MISSING => {
+            return Err(format!(
+                "{name} 파일이 없습니다. TeX를 -synctex=1 옵션으로 실행하면 생깁니다."
+            ));
+        }
+        Err(e) => return Err(format!("{name}: {e}")),
+    };
+    let mut text = Vec::new();
+    let mut unpacked = GzDecoder::new(packed.as_slice()).take(UNPACKED);
+    let done = unpacked.read_to_end(&mut text);
+    done.map_err(|_| format!("{name}: 압축을 풀 수 없습니다."))?;
+    // Paths may be in another encoding.
+    let mut sync = Sync::parse(&String::from_utf8_lossy(&text));
+    drop(text);
+    sync.locate(pdf, exist)?;
+    Ok(sync)
+}
+
+/// Which of these files are there. All of them are on this computer, or all on one server.
+fn exist(files: &[Location]) -> Result<Vec<bool>, String> {
+    let mut paths = Vec::new();
+    let mut server = None;
+    for file in files {
+        if let Location::Remote { host, path } = file {
+            server = Some(host);
+            paths.push(path.as_str());
+        }
+    }
+    let Some(host) = server else {
+        let is_file = |f: &Location| matches!(f, Location::Local(p) if p.is_file());
+        return Ok(files.iter().map(is_file).collect());
+    };
+    let script = "for f; do if [ -f \"$f\" ]; then echo 1; else echo 0; fi; done";
+    let done = ssh::run(host, script, &paths)?;
+    let there: Vec<bool> = done
+        .output
+        .split(|&b| b == b'\n')
+        .map(|l| l == b"1")
+        .collect();
+    Ok((0..files.len())
+        .map(|i| there.get(i) == Some(&true))
+        .collect())
+}
+
+#[cfg(test)]
+pub mod tests {
+    use std::collections::HashMap;
+
+    use hayro::hayro_interpret::InterpreterCache;
+    use hayro::hayro_syntax::Pdf;
+
+    use super::*;
+    use crate::words::Words;
+
+    /// A document of the samples, with its source and the file that TeX wrote beside it.
+    pub fn sample(name: &str) -> std::path::PathBuf {
+        let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("samples");
+        folder.join(name)
+    }
+
+    /// A word of the PDF whose place in the source is known.
+    struct Known {
+        around: Around,
+        page: usize,
+        /// The middle of the word, in points.
+        at: (f32, f32),
+        /// The number of the file, and of the line counted from 0.
+        from: (usize, usize),
+    }
+
+    /// The middle one of each three words that follow each other only once.
+    fn once<T: Clone>(words: &[(String, T)]) -> HashMap<[&str; 3], T> {
+        let mut found: HashMap<_, Option<T>> = HashMap::new();
+        for three in words.windows(3) {
+            let key = [0, 1, 2].map(|i| three[i].0.as_str());
+            let new = !found.contains_key(&key);
+            found.insert(key, new.then(|| three[1].1.clone()));
+        }
+        let found = found.into_iter();
+        found.filter_map(|(w, at)| Some((w, at?))).collect()
+    }
+
+    /// The words of the PDF that are known from the words beside them.
+    fn known(pdf: &Path, sources: &[Vec<String>]) -> Vec<Known> {
+        let mut in_source = Vec::new();
+        for (file, lines) in sources.iter().enumerate() {
+            for (n, line) in lines.iter().enumerate() {
+                in_source.extend(words(line).map(|w| (line[w].to_owned(), (file, n))));
+            }
+        }
+        let pdf = Pdf::new(std::fs::read(pdf).unwrap()).unwrap();
+        let cache = InterpreterCache::new();
+        let mut in_pdf = Vec::new();
+        for (page, p) in pdf.pages().iter().enumerate() {
+            let (w, h) = p.render_dimensions();
+            let on_page = Words::of(&pdf, page, &cache).unwrap();
+            let text = on_page.text.as_str();
+            in_pdf.extend(words(text).map(|range| {
+                let a = on_page.areas(range.clone())[0];
+                let at = ((a[0] + a[2]) / 2.0 * w, (a[1] + a[3]) / 2.0 * h);
+                let around = Around::new(text, range.start);
+                (text[range].to_owned(), (page, at, around))
+            }));
+        }
+        let places = once(&in_source);
+        let in_pdf = once(&in_pdf).into_iter();
+        let both = in_pdf.filter_map(|(three, (page, at, around))| {
+            Some(Known {
+                around,
+                page,
+                at,
+                from: *places.get(&three)?,
+            })
+        });
+        both.collect()
+    }
+
+    /// Goes from each known word to the source and back.
+    #[derive(Debug, Default)]
+    struct Checked {
+        known: usize,
+        /// The files and lines of words that led to another line.
+        astray: Vec<(usize, usize)>,
+        /// How many would without the words beside them.
+        astray_alone: usize,
+        /// Those whose parts of the pages leave out a word of theirs.
+        left_out: Vec<(usize, usize)>,
+        /// Words in the parts of the pages of the line after their own.
+        shared: usize,
+    }
+
+    fn check(pdf: &Path, sources: &[std::path::PathBuf]) -> Checked {
+        let read_lines = |p: &std::path::PathBuf| -> Vec<String> {
+            let text = std::fs::read_to_string(p).unwrap();
+            text.lines().map(str::to_owned).collect()
+        };
+        let lines: Vec<_> = sources.iter().map(read_lines).collect();
+        let sources = sources.iter().cloned();
+        let sources: Vec<_> = sources.map(|s| Location::Local(s).normal()).collect();
+        let sync = read(&Location::Local(pdf.to_owned())).unwrap();
+        let mut checked = Checked::default();
+        for k in known(pdf, &lines) {
+            checked.known += 1;
+            let (source, lines) = (&sources[k.from.0], &lines[k.from.0]);
+            let mut origin = sync.origin(k.page, k.at, k.around.clone()).unwrap();
+            let (line, word) = find_word(&origin, lines.len(), |l| &lines[l]);
+            if line == k.from.1 && origin.file.same(source) {
+                assert_eq!(lines[line][word.unwrap()], k.around.word);
+            } else {
+                checked.astray.push(k.from);
+            }
+            // Without the words beside it.
+            origin.words.before.clear();
+            origin.words.after.clear();
+            let (line, _) = find_word(&origin, lines.len(), |l| &lines[l]);
+            checked.astray_alone += usize::from(line != k.from.1);
+            let shows = |line| {
+                let mut areas = sync.areas(source, line).into_iter();
+                areas.any(|(page, [left, top, right, bottom])| {
+                    let (x, y) = k.at;
+                    page == k.page && (left..right).contains(&x) && (top..bottom).contains(&y)
+                })
+            };
+            if !shows(k.from.1) {
+                checked.left_out.push(k.from);
+            }
+            checked.shared += usize::from(shows(k.from.1 + 1));
+        }
+        checked.astray.sort_unstable();
+        checked.left_out.sort_unstable();
+        checked
+    }
+
+    #[test]
+    fn words_of_the_samples_lead_to_their_lines_and_back() {
+        // TeX makes the title when it reads \maketitle, so its words lead there.
+        for (name, title, known) in [("paper", 5..7_usize, 3000), ("korean", 6..8, 700)] {
+            let file = |extension| sample(&format!("{name}.{extension}"));
+            let checked = check(&file("pdf"), &[file("tex")]);
+            println!("{name}: {checked:?}");
+            assert!(checked.known > known);
+            for lines in [checked.astray, checked.left_out] {
+                let others = lines.iter().filter(|l| !title.contains(&l.1));
+                assert!(others.count() <= 1, "{name}: {lines:?}");
+            }
+        }
+    }
+
+    /// A page of one line of text, with a word from line 3 of each file.
+    fn made_of(files: &[&str]) -> Sync {
+        let mut text = String::from("SyncTeX Version:1\n");
+        for (n, file) in files.iter().enumerate() {
+            text += &format!("Input:{}:{file}\n", n + 1);
+        }
+        text += "Magnification:1000\nUnit:1\nContent:\n{1\n[1,9:0,0:9999999,9999999,0\n";
+        text += "(1,4:0,655360:6553600,655360,0\n";
+        for n in 1..=files.len() {
+            text += &format!("g{n},3:{},655360\n", 655_360 * n);
+        }
+        text += ")\n]\n}1\n";
+        Sync::parse(&text)
+    }
+
+    #[test]
+    fn the_source_is_where_tex_read_it_or_beside_the_pdf() {
+        let remote = |path: &str| Location::remote("server", path).unwrap();
+        let places = |files: &[&str], pdf: &Location, there: bool| {
+            let mut sync = made_of(files);
+            let mut asked = 0;
+            sync.locate(pdf, |given| {
+                asked = given.len();
+                Ok(vec![there; given.len()])
+            })
+            .unwrap();
+            let mut places: Vec<_> = sync.places.into_iter().collect();
+            places.sort_by_key(|p| p.0);
+            (places.into_iter().map(|p| p.1).collect::<Vec<_>>(), asked)
+        };
+        // Beside the PDF: nobody has to be asked.
+        let files = ["/a/논문/./main.tex", "/a/논문/./절/1.tex", "/a/공통/b.tex"];
+        let expected = ["/a/논문/main.tex", "/a/논문/절/1.tex", "/a/공통/b.tex"].map(remote);
+        let pdf = remote("/a/논문/main.pdf");
+        assert_eq!(places(&files, &pdf, false), (expected.to_vec(), 0));
+        // The PDF is in a folder of its own.
+        let pdf = remote("/a/논문/build/main.pdf");
+        assert_eq!(places(&files, &pdf, true), (expected.to_vec(), 3));
+        // All of it was copied to this computer, or to another folder.
+        let pdf = Location::Local(r"C:\사본\글\main.pdf".into());
+        let local = [
+            r"C:\사본\글\main.tex",
+            r"C:\사본\글\절\1.tex",
+            r"C:\사본\공통\b.tex",
+        ];
+        let local = local.map(|p| Location::Local(p.into()));
+        assert_eq!(places(&files, &pdf, true).0, local);
+        let pdf = remote("/b/c/main.pdf");
+        let copied = ["/b/c/main.tex", "/b/c/절/1.tex", "/b/공통/b.tex"].map(remote);
+        assert_eq!(places(&files, &pdf, false).0, copied);
+        // Paths of Windows, and paths from the folder of the first file.
+        let files = [r"C:/글/main.tex", r"절\1.tex"];
+        let pdf = Location::Local(r"C:\글\main.pdf".into());
+        let local = [r"C:\글\main.tex", r"C:\글\절\1.tex"].map(|p| Location::Local(p.into()));
+        assert_eq!(places(&files, &pdf, true).0, local);
+    }
+
+    #[test]
+    fn the_words_beside_a_word_tell_its_line() {
+        let source = [
+            "the first job is late",
+            r"\note{the second job starts",
+            "after the first job and",
+            "the third job ends.}",
+            "",
+        ];
+        // TeX has read the argument to its end, so SyncTeX gives line 4 for all of it.
+        let find = |page: &str, word: &str| {
+            let origin = Origin {
+                file: Location::Local("a.tex".into()),
+                lines: (3, 3),
+                words: Around::new(page, page.find(word).unwrap()),
+            };
+            find_word(&origin, source.len(), |l| source[l])
+        };
+        let page = "the second job starts af-\nter the first job and the third job ends.";
+        assert_eq!(find(page, "second"), (1, Some(10..16)));
+        assert_eq!(find(page, "job and"), (2, Some(16..19)));
+        assert_eq!(find(page, "third"), (3, Some(4..9)));
+        // Not in the source at all, and part of a word in a line nearby.
+        assert_eq!(find("Figure 1", "Figure"), (3, None));
+        assert_eq!(find("fir-", "fir"), (2, Some(10..13)));
+        assert_eq!(find(", ,", " "), (3, None));
+    }
+
+    #[test]
+    fn a_broken_file_is_not_read() {
+        let dir = crate::render::tests::TempDir::new("synctex");
+        let pdf = Location::Local(dir.0.join("a.pdf"));
+        let error = |pdf| read(pdf).err().unwrap();
+        assert!(error(&pdf).contains("-synctex=1"), "{}", error(&pdf));
+        std::fs::write(dir.0.join("a.synctex.gz"), "SyncTeX").unwrap();
+        assert!(error(&pdf).contains("압축"), "{}", error(&pdf));
+        for text in [
+            "",
+            "{",
+            "}1\n)\n]\n",
+            "{1\n(1,2:x\n)\n}1",
+            "{1\n(1,2:0,=:0\ng1,2:0,0\n}1",
+        ] {
+            assert!(Sync::parse(text).at(0, 1.0, 1.0).is_none(), "{text}");
+        }
+    }
+
+    #[test]
+    #[ignore = "reads the PDF that NATJANG_PDF names, and the .tex files in its folder and below"]
+    fn words_of_another_document_lead_to_their_lines_and_back() {
+        let pdf = std::path::PathBuf::from(std::env::var("NATJANG_PDF").unwrap());
+        let mut folders = vec![pdf.parent().unwrap().to_owned()];
+        let mut sources = Vec::new();
+        while let Some(folder) = folders.pop() {
+            for entry in std::fs::read_dir(folder).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    folders.push(path);
+                } else if path.extension().is_some_and(|e| e == "tex") {
+                    sources.push(path);
+                }
+            }
+        }
+        let start = std::time::Instant::now();
+        let sync = read(&Location::Local(pdf.clone())).unwrap();
+        println!("read {} pages in {:?}", sync.pages.len(), start.elapsed());
+        let checked = check(&pdf, &sources);
+        let name = |lines: &[(usize, usize)]| {
+            let mut counts = BTreeMap::new();
+            for l in lines {
+                let file = sources[l.0].file_name().unwrap().to_string_lossy();
+                *counts.entry(format!("{file}:{}", l.1 + 1)).or_insert(0) += 1;
+            }
+            counts
+        };
+        println!("{} words, {} shared", checked.known, checked.shared);
+        println!("{} astray without words beside", checked.astray_alone);
+        println!(
+            "{} astray: {:?}",
+            checked.astray.len(),
+            name(&checked.astray)
+        );
+        println!(
+            "{} left out: {:?}",
+            checked.left_out.len(),
+            name(&checked.left_out)
+        );
+    }
+}
