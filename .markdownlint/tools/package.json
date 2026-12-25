@@ -1,7 +1,7 @@
 {
   "name": "natjang-markdown-tools",
   "private": true,
-  "description": "Markdown helper scripts for this repository: line reflow and rendering diff",
+  "description": "Scripts to wrap Markdown text and compare rendered output",
   "type": "module",
   "dependencies": {
     "markdownlint": "0.40.0",

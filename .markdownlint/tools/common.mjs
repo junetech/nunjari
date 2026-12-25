@@ -11,7 +11,7 @@ const load = async (name) => {
   } catch (error) {
     if (error.code !== "ERR_MODULE_NOT_FOUND") throw error;
     console.error(`Missing dependency "${name}". Run once from the repository root:\n` +
-      "  npm install --prefix .markdownlint/tools");
+      "  npm ci --prefix .markdownlint/tools");
     process.exit(2);
   }
 };
@@ -62,7 +62,8 @@ export const renderHtml = (markdown) =>
     htmlExtensions: [gfmHtml(), mathHtml()],
   });
 
-// Rendering compared with whitespace collapsed, so moving a line break does not count.
+// Compare rendered HTML after normalizing whitespace so that line wrapping alone does not count as
+// a change.
 export const sameRendering = (a, b) =>
   renderHtml(a).replace(/\s+/g, " ") === renderHtml(b).replace(/\s+/g, " ");
 

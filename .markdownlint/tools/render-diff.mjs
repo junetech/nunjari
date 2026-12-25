@@ -1,9 +1,10 @@
-// Check that edited Markdown files still render the same as in a git revision.
+// Check whether edited Markdown files render the same way as in the specified Git revision.
 // Rendering is GitHub-like (GFM + $ / $$ math) with whitespace collapsed,
 // so reflowed line breaks do not count as a change.
 //
 // Usage: node .markdownlint/tools/render-diff.mjs [--ref REV] [file ...]
-//   REV defaults to HEAD. With no files, takes the tracked .md files changed against REV.
+// REV defaults to HEAD. If you omit file paths, the script compares tracked Markdown files that
+// differ from REV.
 // Exit code 1 if any file renders differently.
 import { readFileSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
@@ -38,5 +39,5 @@ for (const f of files) {
     console.log(`rendering differs: ${f}`);
   }
 }
-console.log(`checked ${checked} file(s) against ${ref}; rendering differs in ${differs}`);
+console.log(`Compared ${checked} Markdown files with ${ref}. Files with rendering differences: ${differs}.`);
 process.exitCode = differs ? 1 : 0;

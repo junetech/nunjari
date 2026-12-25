@@ -6,13 +6,13 @@
 // MD013과 다른 점
 // - 한 줄 안의 인라인 코드, 인라인 수식($...$), 링크는 공백이 있어도 나눌 수 없는 한 덩어리로 봄.
 //   한국어는 링크 뒤에 조사를 붙여 써서 MD013의 '링크만 있는 줄' 예외가 잘 안 맞음
-// - 줄을 나눌 수 없는 줄을 가릴 때 목록 기호(-, *, +, 1., 1), [ ])도 들여쓰기·인용처럼 접두어로 봄
+// - 줄바꿈이 가능한지 판단할 때 목록 기호(-, *, +, 1., 1), [ ])도 들여쓰기·인용처럼 접두어로 봄
 // - 수식 블록($$ 펜스)은 코드 블록으로 봄. code_blocks와 code_block_line_length를 따름
 "use strict";
 
 const { displayWidth } = require("./display-width.cjs");
 
-// 줄을 나눌 수 없는 줄(접두어 뒤 공백 없는 덩어리 하나). MD013의 정규식에 목록 기호를 더함
+// 접두어를 제외하면 공백 없이 이어지는 한 덩어리만 남는 줄. MD013의 정규식에 목록 기호를 추가함
 const notWrappableRe =
   /^(?:[#>\s]*(?:(?:[-*+]|\d{1,9}[.)])(?:\s+\[[ xX]\])?)?\s)?\S*$/;
 
@@ -90,7 +90,7 @@ module.exports = {
           addChunk(token);
           break;
         case "paragraph":
-          // MD013처럼 문단 바로 아래의 글자만 셈. 링크 안의 글자는 빼야 링크만 있는 줄을 알아봄
+          // 링크만 있는 줄인지 판단하려고 링크 안의 글자를 제외하고 문단의 직접 자식인 텍스트만 셈
           for (const child of token.children) {
             if (child.type === "data") {
               addRange(paragraphDataLines, child);
@@ -124,7 +124,7 @@ module.exports = {
           joined.slice(from, to).replace(/\s/g, "_") +
           joined.slice(to);
       }
-      // strict·stern이 아니면 한계 안에서 시작한 마지막 덩어리는 넘어가도 됨
+      // strict와 stern을 모두 끄면 마지막 낱말이 제한 안에서 시작하는 한 끝부분이 제한을 넘어도 허용함
       const text = strict || stern ? line : joined.replace(/\S*$/u, "#");
       if (
         maxLength > 0 &&

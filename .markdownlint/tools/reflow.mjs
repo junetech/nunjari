@@ -1,10 +1,10 @@
 // Reflow paragraphs that the line-length-display-width rule flags.
-// The overflowing tail of a line moves into the next line of the same paragraph,
-// so only line breaks change. A file is written only if its rendering
-// (GFM + math, whitespace collapsed) stays the same.
+// Move overflow text to the next line of the same paragraph. Write the file only if the rendered
+// HTML matches after whitespace normalization.
 //
 // Usage: node .markdownlint/tools/reflow.mjs [--dry] [file ...]
-//   With no files, takes the .md files changed against HEAD plus untracked ones.
+// If you omit file paths, the script processes changed and untracked Markdown files. Use --dry to
+// preview changes without writing files.
 import { createRequire } from "node:module";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
@@ -167,7 +167,7 @@ for (const file of files) {
   const name = relative(REPO, file).replace(/\\/g, "/");
   if (r.renderingChanged) {
     problems++;
-    console.log(`${name}: NOT written, rendering would change (paragraphs ${r.fixed})`);
+    console.log(`${name}: Skipped the write because reflow would change the rendered output. Paragraphs processed: ${r.fixed}.`);
   } else if (r.fixed || r.left) {
     console.log(`${name}: paragraphs ${r.fixed}${dry ? " (dry run)" : ""}, still too long ${r.left}`);
   }
