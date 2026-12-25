@@ -5,10 +5,7 @@ shift
 poll=
 command -v python3 >/dev/null || poll=1
 for f; do
-    # Use polling on these file systems because local notifications can miss remote changes.
-    case $(stat -f -c %T -- "$(dirname -- "$f")" 2>/dev/null) in
-        nfs*|fuse*|smb*|cifs*|afs*|v9fs|9p*|lustre*|ceph*) poll=1 ;;
-    esac
+    network "$(dirname -- "$f")" && poll=1
 done
 [ "$poll" ] || exec python3 -c "$program" "$@"
 exec 3<&0

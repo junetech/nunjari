@@ -30,6 +30,7 @@ mod synctex;
 mod text;
 mod watch;
 mod words;
+mod worktree;
 
 use std::cell::OnceCell;
 use std::rc::Rc;

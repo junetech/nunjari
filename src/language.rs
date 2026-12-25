@@ -288,6 +288,7 @@ texts! {
     changes_not_started(problem: &str) "변경 내용을 불러오는 작업을 시작하지 못했습니다: {problem}", "Could not start to read the changes: {problem}";
     no_changes() "선택한 범위에 변경 내용이 없습니다.", "There are no changes in the selected scope.";
     nothing_to_compare() "선택한 범위에서 비교할 내용이 없습니다. 왼쪽 목록에서 파일을 선택하세요.", "There is nothing to compare in the selected scope. Choose a file from the list on the left.";
+    no_automatic_refresh() "자동 새로 고침 안 됨", "No automatic refresh";
     scope() "비교 범위", "Scope";
     all_changes() "전체", "All";
     staged() "스테이징함", "Staged";

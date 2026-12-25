@@ -2,6 +2,7 @@
 //! Run `cargo test --release --locked server_tests:: -- --ignored`.
 //! The tests create temporary directories under `/tmp` on the server and remove them on exit.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
@@ -13,6 +14,7 @@ use crate::source::{Loaded, Location, load};
 use crate::ssh;
 use crate::synctex::{Around, Links};
 use crate::watch::Watch;
+use crate::worktree::{self, Worktree};
 
 struct Server {
     host: String,
@@ -187,6 +189,59 @@ fn server_reports_changes_and_nothing_stays_running() {
         assert!(start.elapsed() < Duration::from_secs(15), "still running");
         std::thread::sleep(Duration::from_millis(500));
     }
+}
+
+#[test]
+#[ignore = "needs a server"]
+fn server_reports_changes_of_a_worktree() {
+    let server = Server::new();
+    server.run(
+        "git init -q -b main .; git config user.name t; git config user.email t@example.com
+        git config commit.gpgsign false; mkdir -p '절 1/깊은 곳' build
+        echo 1 > '절 1/깊은 곳/a.tex'; echo build/ > .gitignore; git add -A; git commit -qm a",
+    );
+    let (tx, rx) = channel();
+    let wake: crate::app::Wake = Arc::new(move || tx.send(()).unwrap_or_default());
+    let git_dir = format!("{}/.git", server.folder);
+    let top = Location::remote(&server.host, &server.folder).unwrap();
+    let tree = Worktree::start(&top, &git_dir, HashSet::new(), wake);
+    // The server has already waited until the changes paused.
+    let changed = |what: &str| {
+        wait(&rx, what);
+        assert_eq!(tree.due(), Some(Duration::ZERO), "{what}");
+        tree.take();
+    };
+    changed("the start");
+    for (what, script) in [
+        ("an edit", "echo 2 > '절 1/깊은 곳/a.tex'"),
+        ("a new folder", "mkdir -p 새/x; echo 1 > 새/x/a"),
+        ("staging", "git add -A"),
+        ("a commit", "git commit -qm b"),
+    ] {
+        server.run(script);
+        changed(what);
+    }
+    server.run("echo 1 > build/a.o; git --no-optional-locks status; git diff HEAD");
+    assert!(rx.recv_timeout(Duration::from_millis(2500)).is_err());
+    assert!(!tree.is_off());
+
+    let find = format!("pgrep -f -- 'python3 -c .*{}'", server.folder);
+    let count = || {
+        let script = format!("{find} | grep -vx $$ | wc -l");
+        server.run(&script).trim().parse::<usize>().unwrap()
+    };
+    assert!(count() > 0);
+    drop(tree);
+    let start = Instant::now();
+    while count() > 0 {
+        assert!(start.elapsed() < Duration::from_secs(15), "still running");
+        std::thread::sleep(Duration::from_millis(500));
+    }
+
+    // Without Python.
+    let script = format!("PATH=/nowhere\n{}", worktree::SCRIPT);
+    let done = ssh::run(&server.host, &script, &["", &server.folder, &git_dir]).unwrap();
+    assert_eq!(done.output, b"off\n");
 }
 
 #[test]

@@ -1,14 +1,16 @@
 //! Show uncommitted changes in a Git worktree. Run Git on short-lived threads when the tab opens,
-//! the window regains focus, or the user requests an update.
+//! the window regains focus, the worktree changes, or the user requests an update.
 
+use std::collections::{BTreeSet, HashSet};
 use std::os::windows::process::CommandExt;
+use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{Receiver, Sender, channel};
 
-use rune::{El, Key, KeyEvent, Tx, col, row, text};
+use rune::{El, Key, KeyEvent, ScrollAnchor, SelectedText, Tx, col, row, text};
 use rune_kit::diff::{
-    DiffLine, DiffMode, DiffRowKind, DiffState, DiffView, FileDiff, LineKind, LineRef, Side, parse,
-    parse_folded,
+    DiffLine, DiffMode, DiffRowKind, DiffState, DiffView, EXPAND_STEP, Expand, FileDiff, LineKind,
+    LineRange, LineRef, Side, parse, parse_folded,
 };
 use rune_kit::headless::diff::word_diff_ranges;
 use rune_kit::{Kit, SegmentedControl};
@@ -18,6 +20,7 @@ use crate::language;
 use crate::look::{scroll_style, sized};
 use crate::source::Location;
 use crate::ssh::{self, CREATE_NO_WINDOW};
+use crate::worktree::Worktree;
 
 /// Use a single column when the diff view is narrower than this width.
 const SPLIT_WIDTH: f32 = 700.0;
@@ -30,6 +33,9 @@ const CONTEXT: u32 = 3;
 const GAP: f32 = 24.0;
 /// Vertical offset for the target line. Leave room for the file header.
 const LANDING: f32 = 64.0;
+/// The list of rows in `DiffView`, and the most rows to look at in it.
+const ROWS: &str = "diff/scroll-scroll-area/scroll/rows";
+const MOST_ROWS: usize = 200;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Scope {
@@ -52,15 +58,21 @@ pub enum Other {
 struct Report {
     /// Root of the Git worktree. File paths are relative to this directory.
     top: Location,
+    /// The Git directory of the worktree, on the same computer.
+    git_dir: String,
     files: Vec<FileDiff>,
     others: Vec<(Other, String)>,
+    /// What Git ignores in a local worktree. On a server, the script asks Git.
+    ignored: HashSet<PathBuf>,
+    /// File indexes and contents of the files that showed unchanged lines between two changes.
+    texts: Vec<(usize, String)>,
 }
 
 enum Message {
     /// Request ID and the result of the Git query.
     Report(u64, Result<Report, String>),
-    /// The file list revision, file index, and optional contents of the file after the change.
-    Text(u64, usize, Option<String>),
+    /// The file index, and optional contents of the file after the change.
+    Text(usize, Option<String>),
 }
 
 /// A row of the file list.
@@ -69,7 +81,22 @@ pub enum Item<'a> {
     Other(Other, &'a str),
 }
 
+/// A row of the diff, to find it again in the next diff. The text of a removed line and that of the
+/// line beside it are different.
+struct Line {
+    path: String,
+    sides: Vec<(LineRef, String)>,
+}
+
+impl Line {
+    /// Long enough to tell it from most other lines.
+    fn is_telling(&self) -> bool {
+        self.sides.iter().any(|(_, text)| text.trim().len() > 3)
+    }
+}
+
 /// What is at the top of the window.
+#[derive(Clone)]
 struct Place {
     path: String,
     /// A line, and how far below the top it is.
@@ -84,6 +111,12 @@ pub struct Changes {
     /// Whether the view is wide enough for two columns.
     wide: bool,
     top: Location,
+    git_dir: String,
+    ignored: HashSet<PathBuf>,
+    /// Notices changes while the diff or the list of files is on screen.
+    tree: Option<Worktree>,
+    /// The worktree cannot be watched.
+    off: bool,
     state: DiffState,
     others: Vec<(Other, String)>,
     /// Why there is nothing to show, or why it may be out of date.
@@ -94,8 +127,15 @@ pub struct Changes {
     /// ID of the most recent request.
     request: u64,
     /// ID of the most recent response.
-    #[cfg(test)]
     answered: u64,
+    /// The next diff, until the positions of the rows on screen are known.
+    arrived: Option<Report>,
+    /// How many files are being read to show their unchanged lines.
+    fetching: usize,
+    /// Read the changes again when the files have been read.
+    again: bool,
+    /// The place in the current diff if it has not been on screen yet.
+    unseen: Option<Place>,
     /// Counts the changes of the file list.
     revision: u64,
     wake: Wake,
@@ -110,6 +150,10 @@ impl Changes {
         state.set_wrap(wrap);
         Changes {
             top: root.clone(),
+            git_dir: String::new(),
+            ignored: HashSet::new(),
+            tree: None,
+            off: false,
             root,
             scope: Scope::All,
             split: false,
@@ -120,8 +164,11 @@ impl Changes {
             loaded: false,
             stepped: None,
             request: 0,
-            #[cfg(test)]
             answered: 0,
+            arrived: None,
+            fetching: 0,
+            again: false,
+            unseen: None,
             revision: 0,
             wake,
             tx,
@@ -160,8 +207,8 @@ impl Changes {
         &mut self.state
     }
 
-    /// Runs `job` on its own thread and sends what it returns.
-    fn spawn(&mut self, job: impl FnOnce() -> Message + Send + 'static) {
+    /// Runs `job` on its own thread and sends what it returns. Returns whether it has started.
+    fn spawn(&mut self, job: impl FnOnce() -> Message + Send + 'static) -> bool {
         let (tx, wake) = (self.tx.clone(), self.wake.clone());
         let spawned = std::thread::Builder::new()
             .name("diff".into())
@@ -170,25 +217,80 @@ impl Changes {
                     wake();
                 }
             });
-        if let Err(e) = spawned {
+        if let Err(e) = &spawned {
             self.message = Some(language::changes_not_started(&e.to_string()));
         }
+        spawned.is_ok()
     }
 
     /// Refresh the diff. Keep the current content visible until Git responds.
     pub fn refresh(&mut self) {
+        if let Some(tree) = &self.tree {
+            tree.take();
+        }
         self.request += 1;
         let (n, root, scope) = (self.request, self.root.clone(), self.scope);
-        self.spawn(move || Message::Report(n, read(&root, scope)));
+        let files = self.state.files().iter().enumerate();
+        let open = files.filter(|(i, _)| self.state.attached_text(*i).is_some());
+        let open: Vec<String> = open.map(|(_, f)| f.path().to_owned()).collect();
+        if !self.spawn(move || Message::Report(n, read(&root, scope, &open))) {
+            self.answered = n;
+        }
+    }
+
+    /// Refresh the diff when it comes back on screen.
+    pub fn look_again(&mut self) {
+        if self.tree.is_none() {
+            self.watch();
+        } else if self.waiting() && !self.off {
+            // Later changes will be noticed.
+            return;
+        }
+        self.refresh();
+    }
+
+    fn watch(&mut self) {
+        // The root of the worktree is unknown before the first response.
+        if self.loaded {
+            let (ignored, wake) = (self.ignored.clone(), self.wake.clone());
+            self.tree = Some(Worktree::start(&self.top, &self.git_dir, ignored, wake));
+        }
+    }
+
+    /// Keep the diff up to date while it is on screen. Return whether the view must change.
+    pub fn follow(&mut self, on_screen: bool, tx: &mut Tx) -> bool {
+        if !on_screen {
+            self.tree = None;
+            return false;
+        }
+        if self.tree.is_none() && self.loaded {
+            self.watch();
+            self.refresh();
+        }
+        let Some(tree) = &self.tree else {
+            return false;
+        };
+        let was_off = std::mem::replace(&mut self.off, tree.is_off());
+        match tree.due() {
+            Some(rest) if !rest.is_zero() => tx.wake_after(rest),
+            // Git runs once at a time.
+            Some(_) if !self.waiting() => self.refresh(),
+            _ => {}
+        }
+        self.off != was_off
     }
 
     /// Reads the whole file, to show the unchanged lines between two changes.
-    fn fetch(&mut self, file: usize) {
+    pub fn fetch(&mut self, file: usize) {
         let Some(shown) = self.state.files().get(file).cloned() else {
             return;
         };
-        let (n, root, scope) = (self.revision, self.root.clone(), self.scope);
-        self.spawn(move || Message::Text(n, file, whole_text(&root, scope, &shown)));
+        let (root, scope) = (self.root.clone(), self.scope);
+        let started = self.spawn(move || {
+            let text = whole_texts(&root, scope, &[&shown]).pop().flatten();
+            Message::Text(file, text)
+        });
+        self.fetching += usize::from(started);
     }
 
     pub fn poll(&mut self, tx: &mut Tx) -> bool {
@@ -196,14 +298,14 @@ impl Changes {
         while let Ok(message) = self.rx.try_recv() {
             match message {
                 Message::Report(n, report) if n == self.request => {
-                    #[cfg(test)]
-                    {
-                        self.answered = n;
-                    }
+                    self.answered = n;
                     changed |= self.take(report, tx);
                 }
-                Message::Text(n, file, text) if n == self.revision => {
+                // Ignore stale responses.
+                Message::Report(..) => {}
+                Message::Text(file, text) => {
                     changed = true;
+                    self.fetching -= 1;
                     match text {
                         Some(text) => {
                             self.state.attach_file_text(file, text);
@@ -211,19 +313,20 @@ impl Changes {
                         None => {
                             // Refresh the diff if Git cannot supply matching file contents.
                             self.state.fail_file_text(file);
-                            self.refresh();
+                            self.again = true;
                         }
                     }
+                    if self.fetching == 0 && std::mem::take(&mut self.again) {
+                        self.refresh();
+                    }
                 }
-                // Ignore stale responses.
-                Message::Report(..) | Message::Text(..) => {}
             }
         }
         changed
     }
 
     fn take(&mut self, report: Result<Report, String>, tx: &mut Tx) -> bool {
-        let report = match report {
+        let mut report = match report {
             Ok(r) => r,
             Err(e) => {
                 let e = Some(e);
@@ -232,38 +335,271 @@ impl Changes {
                 return changed;
             }
         };
-        let same = self.loaded
-            && self.message.is_none()
-            && self.top == report.top
-            && self.others == report.others
-            && self.state.files() == report.files;
-        if same {
-            return false;
+        if (&self.top, &self.git_dir) != (&report.top, &report.git_dir) {
+            self.tree = None;
+            self.top = report.top.clone();
+            self.git_dir = report.git_dir.clone();
         }
-        let place = self.place();
-        let collapsed: Vec<String> = (0..self.state.files().len())
-            .filter(|&i| self.state.collapsed(i))
-            .map(|i| self.state.files()[i].path().to_owned())
-            .collect();
-        self.top = report.top;
-        self.others = report.others;
-        self.message = None;
+        self.ignored = std::mem::take(&mut report.ignored);
+        if let Some(tree) = &self.tree {
+            tree.set_ignored(self.ignored.clone());
+        }
+        let same = self.loaded && self.message.is_none() && self.others == report.others;
         self.loaded = true;
-        self.revision += 1;
-        if self.state.files() != report.files {
-            self.state.set_files(report.files);
-            self.stepped = None;
-            for path in collapsed {
-                if let Some(i) = self.state.file_index(&path) {
-                    self.state.set_collapsed(i, true);
-                }
-            }
-            self.go(place, tx);
+        self.message = None;
+        if self.state.files() == report.files {
+            self.others = report.others;
+            self.revision += u64::from(!same);
+            return !same;
         }
+        if self.fetching > 0 {
+            // The answer is about the files on screen.
+            self.again = true;
+            return !same;
+        }
+        self.arrived = Some(report);
+        // The selection is not available when the positions are.
+        let texts = tx.text_selection().map(|t| t.texts().to_vec());
+        let texts = texts.unwrap_or_default();
+        tx.read_anchors(ROWS, MOST_ROWS, move |s: &mut App, anchors, tx| {
+            if let Some(c) = s.changes_mut() {
+                c.replace(&anchors, &texts, tx);
+            }
+        });
         true
     }
 
+    /// Show the diff that has arrived, and keep what the user sees in place.
+    fn replace(&mut self, anchors: &[ScrollAnchor], texts: &[SelectedText], tx: &mut Tx) {
+        let Some(report) = self.arrived.take() else {
+            return;
+        };
+        let place = self.place();
+        let seen = self.seen(anchors);
+        // Rune keeps selected text while its row has the same key and the same text.
+        let part = match texts {
+            [one] => seen.iter().find_map(|(key, line, _)| {
+                let (above, below) = one.path().split_once(&format!("/{key}/"))?;
+                Some((above.to_owned(), key, line, below.to_owned(), one.range()))
+            }),
+            _ => None,
+        };
+        let state = &self.state;
+        let line = |at: DiffLine| {
+            self.line(
+                state.row_of_line(at.file, at.at.side, at.at.line)?,
+                at.at.side,
+            )
+        };
+        let stepped = self.stepped.and_then(line);
+        let cursor = state.cursor().and_then(line);
+        let mut rows = state.visible_rows();
+        let top = match &self.unseen {
+            Some(place) if rows.is_empty() => {
+                let file = state.file_index(&place.path);
+                file.and_then(|file| {
+                    line(DiffLine {
+                        file,
+                        at: place.line?.0,
+                    })
+                })
+            }
+            _ => rows.find_map(|row| self.line(row, Side::Old)),
+        };
+        let selected = state.selection().map(LineRange::lines);
+        let selected = selected.and_then(|l| Some((line(l.start)?, line(l.end)?)));
+        let old = |file: usize| state.file_index(report.files[file].path());
+        let texts = report.texts.iter();
+        let shown: Vec<_> = texts
+            .map(|(i, _)| old(*i).map(|f| self.shown_lines(f)))
+            .collect();
+        let collapsed: Vec<String> = (0..state.files().len())
+            .filter(|&i| state.collapsed(i))
+            .map(|i| state.files()[i].path().to_owned())
+            .collect();
+
+        self.others = report.others;
+        self.revision += 1;
+        self.state.set_files(report.files);
+        for path in collapsed {
+            if let Some(i) = self.state.file_index(&path) {
+                self.state.set_collapsed(i, true);
+            }
+        }
+        for ((file, text), lines) in report.texts.into_iter().zip(shown) {
+            if let Some(lines) = lines {
+                self.state.attach_file_text(file, text);
+                self.expand(file, &lines);
+            }
+        }
+        self.stepped = stepped.and_then(|l| self.find(&l));
+        self.state.set_cursor(cursor.and_then(|l| self.find(&l)));
+        let ends = selected.and_then(|(a, b)| Some((self.find(&a)?, self.find(&b)?)));
+        self.state.set_selection(ends.map(|(start, end)| LineRange {
+            file: start.file,
+            start: start.at,
+            end: end.at,
+        }));
+        if let Some((above, key, line, below, range)) = part
+            && let Some(line) = self.find(line)
+            && let Some(new) = self.row_key(line)
+            && new != *key
+        {
+            tx.select_text(format!("{above}/{new}/{below}"), range);
+        }
+        let top = top.and_then(|l| Some((self.find(&l)?, l.path)));
+        // The line may have another number now.
+        let place = match (place, top) {
+            (
+                Some(Place {
+                    line: Some(old), ..
+                }),
+                Some((line, path)),
+            ) => {
+                let line = Some((line.at, old.1));
+                Some(Place { path, line })
+            }
+            (place, _) => place,
+        };
+        let kept = seen.iter().find_map(|(_, l, y)| Some((self.find(l)?, *y)));
+        if !kept.is_some_and(|(line, y)| self.land(line, y, tx)) {
+            self.go(place.clone(), tx);
+        }
+        self.unseen = place;
+    }
+
+    /// The numbers and texts of a row, starting with `side`.
+    fn line(&self, row: usize, side: Side) -> Option<Line> {
+        let row = self
+            .state
+            .row_meta(row)
+            .filter(|r| r.kind == DiffRowKind::Line)?;
+        let old = row.old_line.map(|n| LineRef::new(Side::Old, n));
+        let new = row.new_line.map(|n| LineRef::new(Side::New, n));
+        let mut sides: Vec<(LineRef, String)> = [old, new]
+            .into_iter()
+            .flatten()
+            .filter_map(|at| Some((at, self.state.line_text(row.file, at)?.to_owned())))
+            .collect();
+        // The old line numbers of a row stay the same until the next commit.
+        if sides.len() == 2 && sides[0].1 != sides[1].1 {
+            sides.retain(|(at, _)| at.side == side);
+        }
+        Some(Line {
+            path: self.state.files()[row.file].path().to_owned(),
+            sides,
+        })
+    }
+
+    /// Where the line is in the current diff.
+    fn find(&self, line: &Line) -> Option<DiffLine> {
+        let file = self.state.file_index(&line.path)?;
+        let shows = |at: LineRef| self.state.row_of_line(file, at.side, at.line).is_some();
+        let same = |(at, text): &&(LineRef, String)| {
+            shows(*at) && self.state.line_text(file, *at) == Some(text.as_str())
+        };
+        if let Some(&(at, _)) = line.sides.iter().find(same) {
+            return Some(DiffLine { file, at });
+        }
+        if !line.is_telling() {
+            return None;
+        }
+        // Lines were added or removed above it. Take the nearest line with the same text.
+        let lines = || self.state.files()[file].hunks.iter().flat_map(|h| &h.lines);
+        line.sides.iter().find_map(|(at, text)| {
+            let number = |l: &rune_kit::diff::Line| match at.side {
+                Side::Old => l.old,
+                Side::New => l.new,
+            };
+            let same = lines().filter(|l| l.text == *text).filter_map(number);
+            let nearest = same.min_by_key(|n| n.abs_diff(at.line))?;
+            let at = LineRef::new(at.side, nearest);
+            shows(at).then_some(DiffLine { file, at })
+        })
+    }
+
+    /// The rows of lines on screen: the key, the line, and how far it is below the top. The lines
+    /// that are easy to find come first.
+    fn seen(&mut self, anchors: &[ScrollAnchor]) -> Vec<(String, Line, f32)> {
+        let mut seen = Vec::new();
+        for row in self.state.visible_rows() {
+            let Some(meta) = self.state.row_meta(row) else {
+                break;
+            };
+            let old = meta.old_line.map(|n| LineRef::new(Side::Old, n));
+            let new = meta.new_line.map(|n| LineRef::new(Side::New, n));
+            let Some(at) = old.or(new).filter(|_| meta.kind == DiffRowKind::Line) else {
+                continue;
+            };
+            let file = meta.file;
+            if let Some(key) = self.row_key(DiffLine { file, at })
+                && let Some(anchor) = anchors.iter().find(|a| a.key == key)
+                && let Some(line) = self.line(row, at.side)
+            {
+                seen.push((key, line, -anchor.local_offset as f32));
+            }
+        }
+        seen.sort_by_key(|(_, line, _)| !line.is_telling());
+        seen
+    }
+
+    /// Old line numbers of the unchanged lines that the file shows between its hunks.
+    fn shown_lines(&self, file: usize) -> BTreeSet<u32> {
+        let hunks = &self.state.files()[file].hunks;
+        let in_hunk = |n: &u32| {
+            let mut hunks = hunks.iter();
+            hunks.any(|h| (h.old_start..h.old_start + h.old_count).contains(n))
+        };
+        let rows = (0..self.state.row_count()).filter_map(|r| self.state.row_meta(r));
+        rows.filter(|r| r.file == file && r.new_line.is_some())
+            .filter_map(|r| r.old_line)
+            .filter(|n| !in_hunk(n))
+            .collect()
+    }
+
+    /// Show the unchanged lines that were on screen before. `lines` are old line numbers.
+    fn expand(&mut self, file: usize, lines: &BTreeSet<u32>) {
+        let mut gaps = Vec::new();
+        let mut next = 1;
+        for h in &self.state.files()[file].hunks {
+            // The start of an empty range is the line before it.
+            let start = h.old_start + u32::from(h.old_count == 0);
+            gaps.push(next..start);
+            next = start + h.old_count;
+        }
+        let last = gaps.len();
+        gaps.push(next..next + self.state.hidden(file, last).unwrap_or(0));
+        for (i, gap) in gaps.into_iter().enumerate() {
+            let Some(&end) = lines.range(gap.clone()).next_back() else {
+                continue;
+            };
+            // Only one part of a gap can be hidden. Hide the longest one. After the last hunk, it
+            // is always at the end.
+            let mut hidden = end + 1..gap.end;
+            let mut start = gap.start;
+            for &line in lines.range(gap.clone()).filter(|_| i < last) {
+                if (start..line).len() > hidden.len() {
+                    hidden = start..line;
+                }
+                start = line + 1;
+            }
+            if hidden.is_empty() {
+                self.state.expand(file, i, Expand::All);
+                continue;
+            }
+            for _ in 0..(hidden.start - gap.start).div_ceil(EXPAND_STEP) {
+                self.state.expand(file, i, Expand::Down);
+            }
+            for _ in 0..(gap.end - hidden.end).div_ceil(EXPAND_STEP) {
+                self.state.expand(file, i, Expand::Up);
+            }
+        }
+    }
+
     fn place(&self) -> Option<Place> {
+        if self.state.visible_rows().is_empty() {
+            return self.unseen.clone();
+        }
         let row = self.state.row_meta(self.state.visible_rows().start)?;
         // At the very top of a file its header is on screen.
         let line = match row.kind {
@@ -303,8 +639,42 @@ impl Changes {
         Some((line.at.line, key?))
     }
 
-    /// Git has not answered the last request yet.
+    /// How many times Git was asked for the changes.
     #[cfg(test)]
+    pub fn requests(&self) -> u64 {
+        self.request
+    }
+
+    #[cfg(test)]
+    pub fn is_watched(&self) -> bool {
+        self.tree.is_some() && !self.off
+    }
+
+    #[cfg(test)]
+    pub fn diff_files(&self) -> usize {
+        self.state.files().len()
+    }
+
+    #[cfg(test)]
+    pub fn old_lines(&self, file: usize) -> BTreeSet<u32> {
+        self.shown_lines(file)
+    }
+
+    /// The key of the row on screen that shows this line of a file.
+    #[cfg(test)]
+    pub fn key_of(&mut self, path: &str, text: &str) -> Option<String> {
+        let file = self.state.file_index(path)?;
+        let at = self.state.visible_rows().find_map(|r| {
+            let row = self.state.row_meta(r).filter(|r| r.file == file)?;
+            let old = row.old_line.map(|n| LineRef::new(Side::Old, n));
+            let new = row.new_line.map(|n| LineRef::new(Side::New, n));
+            let mut sides = [new, old].into_iter().flatten();
+            sides.find(|at| self.state.line_text(file, *at) == Some(text))
+        })?;
+        self.key(DiffLine { file, at })
+    }
+
+    /// Git has not answered the last request yet.
     pub fn waiting(&self) -> bool {
         self.answered != self.request
     }
@@ -325,12 +695,23 @@ impl Changes {
 
     /// Puts a line `y` points below the top. Returns whether the line is there.
     fn land(&mut self, line: DiffLine, y: f32, tx: &mut Tx) -> bool {
-        // The cursor is only used to learn the name of the row.
+        self.key(line).map(|key| tx.scroll_key_to(key, y)).is_some()
+    }
+
+    /// The key of the row that shows the line. In two columns, `key` also names the column.
+    fn row_key(&mut self, line: DiffLine) -> Option<String> {
+        let key = self.key(line)?;
+        Some(key.split('/').next().unwrap_or_default().to_owned())
+    }
+
+    /// The key of the element that shows the line.
+    fn key(&mut self, line: DiffLine) -> Option<String> {
+        // The cursor is only used to learn the key.
         let cursor = self.state.cursor();
         self.state.set_cursor(Some(line));
         let key = self.state.cursor_key();
         self.state.set_cursor(cursor);
-        key.map(|key| tx.scroll_key_to(key, y)).is_some()
+        key
     }
 
     /// Scrolls to the first changed line of the next or the previous hunk.
@@ -385,7 +766,7 @@ impl Changes {
 
     pub fn show(&mut self, tx: &mut Tx) {
         self.resized(tx);
-        self.refresh();
+        self.look_again();
     }
 
     /// Restore the scroll position after a refresh or font size change.
@@ -518,6 +899,12 @@ impl Changes {
             }
             _ => items,
         };
+        let items = if self.off {
+            let off = language::no_automatic_refresh();
+            items.child(text(off).nowrap().color(k.c.text_muted))
+        } else {
+            items
+        };
         bar(
             k,
             Vec::new(),
@@ -630,6 +1017,7 @@ struct Status {
     /// There is no commit yet.
     initial: bool,
     others: Vec<(Other, String)>,
+    ignored: HashSet<PathBuf>,
 }
 
 /// Reads `git status --porcelain=v2 --branch -z`.
@@ -641,6 +1029,8 @@ fn status(output: &str) -> Status {
             status.initial = true;
         } else if let Some(path) = entry.strip_prefix("? ") {
             status.others.push((Other::Untracked, path.to_owned()));
+        } else if let Some(path) = entry.strip_prefix("! ") {
+            status.ignored.insert(path.into());
         } else if entry.starts_with("u ") {
             // XY, sub, four modes and three hashes come before the path.
             if let Some(path) = entry.splitn(11, ' ').nth(10) {
@@ -654,30 +1044,37 @@ fn status(output: &str) -> Status {
     status
 }
 
-fn read(at: &Location, scope: Scope) -> Result<Report, String> {
-    let status_args = [
-        "status",
-        "--porcelain=v2",
-        "--branch",
-        "-z",
-        "--untracked-files=all",
-    ];
+/// `open` are the paths of files whose contents are also needed.
+fn read(at: &Location, scope: Scope, open: &[String]) -> Result<Report, String> {
+    let mut status_args = vec!["status", "--porcelain=v2", "--branch", "-z"];
+    status_args.push("--untracked-files=all");
+    if matches!(at, Location::Local(_)) {
+        // An ignored folder without the files in it.
+        status_args.push("--ignored=matching");
+    }
     let calls = [
-        vec!["rev-parse", "--show-toplevel"],
-        status_args.to_vec(),
+        vec!["rev-parse", "--show-toplevel", "--absolute-git-dir"],
+        status_args,
         diff_args(scope, &[]),
     ];
     let [top, listed, patch] = git(at, &calls).try_into().expect("an output for each call");
     let text = |o: Output| o.map(|o| String::from_utf8_lossy(&o).into_owned());
     let top = text(top)?;
-    let top = top.trim_end_matches(['\r', '\n']);
-    let top = match at {
+    let mut paths = top.lines();
+    let mut path = || paths.next().unwrap_or_default();
+    let (top, git_dir) = match at {
         // Windows separators, so that equal paths compare equal.
-        Location::Local(_) => Location::Local(top.replace('/', "\\").into()),
-        Location::Remote { host, .. } => Location::Remote {
-            host: host.clone(),
-            path: top.to_owned(),
-        },
+        Location::Local(_) => {
+            let mut path = || path().replace('/', "\\");
+            (Location::Local(path().into()), path())
+        }
+        Location::Remote { host, .. } => {
+            let top = Location::Remote {
+                host: host.clone(),
+                path: path().to_owned(),
+            };
+            (top, path().to_owned())
+        }
     };
     let status = status(&text(listed)?);
     let patch = if scope == Scope::All && status.initial {
@@ -693,29 +1090,57 @@ fn read(at: &Location, scope: Scope) -> Result<Report, String> {
         Other::Untracked => scope != Scope::Staged,
         Other::Conflict => !files.iter().any(|f| f.path() == path),
     });
-    Ok(Report { top, files, others })
+    let open: Vec<usize> = (0..files.len())
+        .filter(|&i| open.iter().any(|p| p == files[i].path()))
+        .collect();
+    let shown: Vec<&FileDiff> = open.iter().map(|&i| &files[i]).collect();
+    let texts = whole_texts(at, scope, &shown).into_iter();
+    let texts = open.iter().zip(texts);
+    let texts = texts.filter_map(|(&i, t)| Some((i, t?))).collect();
+    Ok(Report {
+        top,
+        git_dir,
+        files,
+        others,
+        ignored: status.ignored,
+        texts,
+    })
 }
 
-/// Reconstruct the new file from a full diff. Return `None` if the changed lines differ from
+/// Reconstruct the new files from full diffs. An entry is `None` if the changed lines differ from
 /// the displayed diff or reconstruction fails.
-fn whole_text(at: &Location, scope: Scope, shown: &FileDiff) -> Option<String> {
-    let paths: Vec<String> = [&shown.old_path, &shown.new_path]
-        .into_iter()
-        .flatten()
-        .map(|p| format!(":(top,literal){p}"))
-        .collect();
-    let mut args = vec!["-U1000000", "--"];
-    args.extend(paths.iter().map(String::as_str));
-    let patch = match diff(at, scope, &args) {
-        // Perhaps there is no commit yet.
-        Err(_) if scope == Scope::All => diff(at, Scope::Staged, &args).ok()?,
-        patch => patch.ok()?,
-    };
-    let file = parse_folded(&patch, CONTEXT).into_iter().next()?;
-    if !changed_lines(&file).eq(changed_lines(shown)) {
-        return None;
+fn whole_texts(at: &Location, scope: Scope, shown: &[&FileDiff]) -> Vec<Option<String>> {
+    if shown.is_empty() {
+        return Vec::new();
     }
-    file.text(Side::New).map(str::to_owned)
+    let paths = |file: &FileDiff| -> Vec<String> {
+        let paths = [&file.old_path, &file.new_path].into_iter().flatten();
+        paths.map(|p| format!(":(top,literal){p}")).collect()
+    };
+    let paths: Vec<Vec<String>> = shown.iter().map(|f| paths(f)).collect();
+    let ask = |scope| {
+        let args = paths.iter().map(|paths| {
+            let mut args = vec!["-U1000000", "--"];
+            args.extend(paths.iter().map(String::as_str));
+            diff_args(scope, &args)
+        });
+        git(at, &args.collect::<Vec<_>>())
+    };
+    let mut patches = ask(scope);
+    if scope == Scope::All && patches.iter().any(Result::is_err) {
+        // Perhaps there is no commit yet.
+        patches = ask(Scope::Staged);
+    }
+    let text = |(patch, shown): (Output, &&FileDiff)| {
+        let patch = patch.ok()?;
+        let patch = String::from_utf8_lossy(&patch);
+        let file = parse_folded(&patch, CONTEXT).into_iter().next()?;
+        if !changed_lines(&file).eq(changed_lines(shown)) {
+            return None;
+        }
+        file.text(Side::New).map(str::to_owned)
+    };
+    patches.into_iter().zip(shown).map(text).collect()
 }
 
 /// Mark changed words individually. The parser can merge separate changes into one range or skip
@@ -763,6 +1188,10 @@ pub mod tests {
             .unwrap();
         // A merge with a conflict fails.
         assert!(output.status.success() || args[0] == "merge", "{output:?}");
+    }
+
+    fn whole_text(at: &Location, scope: Scope, shown: &FileDiff) -> Option<String> {
+        whole_texts(at, scope, &[shown]).pop().flatten()
     }
 
     fn at(path: &Path) -> Location {
@@ -822,7 +1251,7 @@ pub mod tests {
         let index = || std::fs::read(dir.0.join(".git/index")).unwrap();
         let before = index();
         // From a folder below the top: paths still count from the top.
-        let all = read(&at(&dir.0.join("절")), Scope::All).unwrap();
+        let all = read(&at(&dir.0.join("절")), Scope::All, &[]).unwrap();
         assert_eq!(
             files(&all),
             [
@@ -847,7 +1276,7 @@ pub mod tests {
         let written = written.map(|l| l.trim_end_matches('\t'));
         assert!(shown.lines().eq(written), "{shown}");
 
-        let staged = read(&at(&dir.0), Scope::Staged).unwrap();
+        let staged = read(&at(&dir.0), Scope::Staged, &[]).unwrap();
         assert_eq!(
             files(&staged),
             [
@@ -857,7 +1286,7 @@ pub mod tests {
         );
         assert_eq!(staged.others, std::slice::from_ref(&conflict));
 
-        let unstaged = read(&at(&dir.0), Scope::Unstaged).unwrap();
+        let unstaged = read(&at(&dir.0), Scope::Unstaged, &[]).unwrap();
         assert_eq!(
             files(&unstaged),
             [
@@ -872,7 +1301,7 @@ pub mod tests {
 
     /// The files with a diff, the others, and the whole new text of the last file.
     pub fn summary(at: &Location) -> (Vec<String>, Vec<String>, Option<String>) {
-        let report = read(at, Scope::All).unwrap();
+        let report = read(at, Scope::All, &[]).unwrap();
         let file = |f: &FileDiff| format!("{} +{} -{}", f.path(), f.additions(), f.deletions());
         let files = report.files.iter().map(file).collect();
         let others = report.others.into_iter().map(|(_, p)| p).collect();
@@ -911,7 +1340,7 @@ pub mod tests {
     #[test]
     fn reads_the_unchanged_lines_of_one_file() {
         let dir = sample("변경 2");
-        let report = read(&at(&dir.0), Scope::All).unwrap();
+        let report = read(&at(&dir.0), Scope::All, &[]).unwrap();
         let tex = report.files.iter().find(|f| f.path() == "절/서론 1.tex");
         let tex = tex.unwrap();
         let text = whole_text(&at(&dir.0.join("절")), Scope::All, tex);
@@ -937,12 +1366,12 @@ pub mod tests {
         run(&dir.0, &["init", "-q"]);
         std::fs::write(dir.0.join("가.txt"), "가\n").unwrap();
         run(&dir.0, &["add", "가.txt"]);
-        let report = read(&at(&dir.0), Scope::All).unwrap();
+        let report = read(&at(&dir.0), Scope::All, &[]).unwrap();
         assert_eq!(files(&report), [("가.txt", FileStatus::Added, 1, 0)]);
         // A `.git` that names no repository keeps Git from looking in the folders above.
         std::fs::create_dir(dir.0.join("밖")).unwrap();
         std::fs::write(dir.0.join("밖/.git"), "gitdir: 없음").unwrap();
-        let error = read(&at(&dir.0.join("밖")), Scope::All).unwrap_err();
+        let error = read(&at(&dir.0.join("밖")), Scope::All, &[]).unwrap_err();
         assert!(error.starts_with("Git 명령이 실패했습니다"), "{error}");
     }
 }

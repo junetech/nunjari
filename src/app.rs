@@ -682,6 +682,12 @@ impl App {
         }
     }
 
+    /// Whether the diff or the list of changed files is on screen.
+    fn shows_changes(&self) -> bool {
+        let mut shown = self.halves.iter().filter_map(Half::shown);
+        self.list_changes || shown.any(|t| t.kind == Kind::Changes)
+    }
+
     /// Return the pane index and tab index for the specified tab kind.
     fn tab_of(&self, kind: Kind) -> Option<(usize, usize)> {
         self.find_tab(|t| t.kind == kind)
@@ -1200,6 +1206,9 @@ pub fn on_quit(s: &mut App, _: &mut Tx) {
 pub fn poll(s: &mut App, _: f64, tx: &mut Tx) -> bool {
     watch::set_visible(tx.window_visible());
     if !tx.window_visible() {
+        if let Some(c) = s.changes_mut() {
+            c.follow(false, tx);
+        }
         return false;
     }
     let listed = s.folder.as_mut().is_some_and(Folder::poll);
@@ -1225,7 +1234,10 @@ pub fn poll(s: &mut App, _: f64, tx: &mut Tx) -> bool {
     }
     let jumped = s.go_on(tx);
     // Update the list of changed files even when another tab is active.
-    let compared = s.changes_mut().is_some_and(|c| c.poll(tx));
+    let listed_changes = s.shows_changes();
+    let compared = s
+        .changes_mut()
+        .is_some_and(|c| c.poll(tx) | c.follow(listed_changes, tx));
     let drawn = s.math.changed();
     let refused = s.poll_editor();
     let title = match s.here().shown() {
@@ -1418,10 +1430,9 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         if focused {
             s.read_settings(tx);
         }
-        let mut shown = s.halves.iter().filter_map(Half::shown);
-        let shown = s.list_changes || shown.any(|t| t.kind == Kind::Changes);
+        let shown = s.shows_changes();
         if let Some(c) = s.changes_mut().filter(|_| focused && shown) {
-            c.refresh();
+            c.look_again();
         }
     })
     .on_drop_files(|s: &mut App, paths, tx| {
@@ -3632,6 +3643,297 @@ pub mod tests {
         let back = place(&mut rt);
         assert_eq!(back.0, "b.txt");
         assert_eq!(back.1, before.1);
+    }
+
+    /// Lets time pass until `done`, but not longer than `seconds`. Returns whether it was done.
+    fn wait_for(
+        rt: &mut Runtime<App>,
+        seconds: f32,
+        mut done: impl FnMut(&mut Changes) -> bool,
+    ) -> bool {
+        let start = std::time::Instant::now();
+        while start.elapsed().as_secs_f32() < seconds {
+            rt.frame(0.02);
+            let mut now = false;
+            rt.update(|s, _| now = done(s.changes_mut().unwrap()));
+            if now {
+                for _ in 0..3 {
+                    rt.frame(0.02);
+                }
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        false
+    }
+
+    /// How far below the top of the window a line of the diff is.
+    fn height(rt: &mut Runtime<App>, path: &str, text: &str) -> f32 {
+        let mut key = None;
+        rt.update(|s, _| key = s.changes_mut().unwrap().key_of(path, text));
+        let key = key.unwrap_or_else(|| panic!("{text} is not on screen"));
+        rt.presented(&key).expect("the line on screen").0[1]
+    }
+
+    #[test]
+    fn the_diff_follows_the_worktree_and_stays_in_place() {
+        let dir = TempDir::new("live diff");
+        git(&dir.0, &["init", "-q"]);
+        let body = |mark: &str, above: usize| -> String {
+            let line = |i: usize| match i % 50 {
+                25 => format!("{mark} {i} {}\n", prose(60)),
+                _ => format!("줄 {i}\n"),
+            };
+            let above = (0..above).map(|i| format!("위 {i}\n"));
+            above.chain((0..1000).map(line)).collect()
+        };
+        let write = |name: &str, text: String| std::fs::write(dir.0.join(name), text).unwrap();
+        for name in ["a.txt", "b.txt"] {
+            write(name, body("옛", 0));
+        }
+        write(".gitignore", "target/\n".into());
+        std::fs::create_dir(dir.0.join("target")).unwrap();
+        git(&dir.0, &["add", "-A"]);
+        git(&dir.0, &["commit", "-qm", "a"]);
+        write("b.txt", body("새", 0));
+        let (mut rt, _rx) = open_changes(&dir.0);
+        rt.poll = Some(poll);
+        assert!(wait_for(&mut rt, 5.0, |c| c.is_watched() && !c.waiting()));
+        for _ in 0..10 {
+            rt.click_by_role("button", "다음 변경");
+            rt.frame(0.1);
+            rt.frame(0.1);
+        }
+        let mut step = 0;
+        rt.update(|s, _| step = s.changes_mut().unwrap().stepped().unwrap().0);
+        assert_eq!(step, 476);
+        // Part of a line is above the top.
+        rt.wheel(700.0, 500.0, -7.0);
+        for _ in 0..20 {
+            rt.frame(0.1);
+        }
+        let before = height(&mut rt, "b.txt", "줄 478");
+
+        // Another file changes before this one, and lines are added above.
+        write("a.txt", body("새", 0));
+        write("b.txt", body("새", 30));
+        assert!(wait_for(&mut rt, 10.0, |c| c.len() == 2));
+        assert!(wait_for(&mut rt, 10.0, |c| !c.waiting()));
+        let after = height(&mut rt, "b.txt", "줄 478");
+        assert!((after - before).abs() < 1.0, "{before} {after}");
+        // The next change comes after the last one that was shown.
+        rt.click_by_role("button", "다음 변경");
+        rt.frame(0.1);
+        rt.update(|s, _| step = s.changes_mut().unwrap().stepped().unwrap().0);
+        // It is a removed line, whose number does not change.
+        assert_eq!(step, 526);
+
+        // Git does not run for an ignored folder.
+        let mut asked = 0;
+        assert!(!wait_for(&mut rt, 1.5, |_| false));
+        rt.update(|s, _| asked = s.changes().unwrap().requests());
+        write("target/a.o", "x".into());
+        assert!(!wait_for(&mut rt, 2.0, |c| c.requests() != asked));
+
+        // Many files change one after another.
+        let start = std::time::Instant::now();
+        let mut i = 0;
+        while start.elapsed().as_secs_f32() < 6.5 {
+            write(&format!("새 파일 {i}.txt"), "가\n".into());
+            i += 1;
+            wait_for(&mut rt, 0.05, |_| false);
+        }
+        let mut reads = 0;
+        rt.update(|s, _| reads = s.changes().unwrap().requests() - asked);
+        assert!((1..=2).contains(&reads), "{reads} reads for {i} files");
+        assert!(wait_for(&mut rt, 10.0, |c| c.len() == 2 + i));
+        // Staging changes the scopes, and a commit removes the changes.
+        git(&dir.0, &["add", "-A"]);
+        assert!(wait_for(&mut rt, 10.0, |c| c.diff_files() == 2 + i));
+        git(&dir.0, &["commit", "-qm", "b"]);
+        assert!(wait_for(&mut rt, 10.0, |c| c.len() == 0));
+
+        // Nothing is watched behind another tab.
+        rt.update(|s, tx| {
+            s.open(vec![Location::Local(dir.0.join("a.txt"))], tx);
+            s.list_changes = false;
+        });
+        assert!(wait_for(&mut rt, 1.0, |c| !c.is_watched()));
+        write("a.txt", body("또", 0));
+        rt.click_by_role("tab", "변경 내용");
+        assert!(wait_for(&mut rt, 5.0, |c| c.len() == 1 && c.is_watched()));
+    }
+
+    #[test]
+    fn a_new_diff_stays_in_place_in_two_columns_and_behind_another_tab() {
+        let dir = TempDir::new("live columns");
+        git(&dir.0, &["init", "-q"]);
+        let body = |mark: &str, above: usize| -> String {
+            let line = |i: usize| match i % 50 {
+                25 => format!("{mark} {i} {}\n", prose(60)),
+                _ => format!("줄 {i}\n"),
+            };
+            let above = (0..above).map(|i| format!("위 {i}\n"));
+            // Line numbers keep three digits, so the width of the text stays the same.
+            above.chain((0..900).map(line)).collect()
+        };
+        let write = |name: &str, text: String| std::fs::write(dir.0.join(name), text).unwrap();
+        for name in ["a.txt", "b.txt"] {
+            write(name, body("옛", 0));
+        }
+        git(&dir.0, &["add", "-A"]);
+        git(&dir.0, &["commit", "-qm", "a"]);
+        write("b.txt", body("새", 0));
+        let (mut rt, _rx) = open_changes(&dir.0);
+        rt.poll = Some(poll);
+        rt.click_by_role("radio", "나눠 보기");
+        assert!(wait_for(&mut rt, 5.0, |c| c.is_watched() && !c.waiting()));
+        for _ in 0..10 {
+            rt.click_by_role("button", "다음 변경");
+            rt.frame(0.1);
+            rt.frame(0.1);
+        }
+        let before = height(&mut rt, "b.txt", "줄 478");
+        write("a.txt", body("새", 0));
+        write("b.txt", body("새", 30));
+        assert!(wait_for(&mut rt, 10.0, |c| c.len() == 2));
+        let after = height(&mut rt, "b.txt", "줄 478");
+        assert!((after - before).abs() < 1.0, "{before} {after}");
+
+        // The list of changed files stays on screen, so the diff is read behind the other tab.
+        rt.update(|s, tx| s.open(vec![Location::Local(dir.0.join("a.txt"))], tx));
+        for i in 1..=2 {
+            write(&format!("0{i}.txt"), "가\n".into());
+            git(&dir.0, &["add", "-N", "."]);
+            write("b.txt", body("새", 30 + 10 * i));
+            assert!(wait_for(&mut rt, 10.0, |c| c.diff_files() == 2 + i));
+        }
+        rt.click_by_role("tab", "변경 내용");
+        for _ in 0..3 {
+            rt.frame(0.1);
+        }
+        height(&mut rt, "b.txt", "줄 478");
+    }
+
+    #[test]
+    fn selected_text_in_the_diff_never_becomes_other_text() {
+        let dir = TempDir::new("live selection");
+        git(&dir.0, &["init", "-q"]);
+        let write = |name: &str, text: &str| std::fs::write(dir.0.join(name), text).unwrap();
+        let body = "하나 둘\n셋 넷\n다섯 여섯\n일곱 여덟\n아홉 열\n";
+        let other = "일 이\n삼 사\n오 육\n칠 팔\n구 십\n";
+        let changed = body.replace("셋 넷", "셋 사");
+        for name in ["a.txt", "b.txt"] {
+            write(name, body);
+        }
+        git(&dir.0, &["add", "-A"]);
+        git(&dir.0, &["commit", "-qm", "a"]);
+        let below = changed.replace("아홉 열", "아홉 십");
+        let above = format!("영\n{changed}");
+        let itself = changed.replace("다섯 여섯", "여섯 다섯");
+        // The first selected line, the number of selected lines, the file that changes, and
+        // whether the selection stays.
+        for (line, count, name, text, stays) in [
+            ("다섯 여섯", 1, "b.txt", &below, true),
+            ("다섯 여섯", 2, "b.txt", &above, true),
+            ("셋 사", 1, "b.txt", &above, true),
+            // Another file appears before this one.
+            ("다섯 여섯", 1, "a.txt", &other.to_owned(), true),
+            ("다섯 여섯", 2, "a.txt", &other.to_owned(), false),
+            ("다섯 여섯", 1, "b.txt", &itself, false),
+        ] {
+            write("a.txt", body);
+            write("b.txt", &changed);
+            let (mut rt, _rx) = open_changes(&dir.0);
+            rt.poll = Some(poll);
+            assert!(wait_for(&mut rt, 5.0, |c| c.is_watched() && !c.waiting()));
+            let mut key = None;
+            rt.update(|s, _| key = s.changes_mut().unwrap().key_of("b.txt", line));
+            let ([x, y, _, h], _) = rt.presented(&key.unwrap()).unwrap();
+            let end = y + h * (count as f32 - 0.5);
+            rt.pointer_down(x + 100.0, y + h / 2.0);
+            rt.pointer_move(x + 300.0, end);
+            rt.frame(0.1);
+            rt.pointer_up(x + 300.0, end);
+            rt.frame(0.1);
+            let selected = |rt: &mut Runtime<App>| {
+                let mut text = None;
+                rt.update(|_, tx| text = tx.text_selection().map(|t| t.text.clone()));
+                text
+            };
+            let before = selected(&mut rt);
+            assert_eq!(before.as_ref().map(|t| t.lines().count()), Some(count));
+            let mut shown = 0;
+            rt.update(|s, _| shown = s.changes().unwrap().revision());
+            write(name, text);
+            assert!(wait_for(&mut rt, 10.0, |c| c.revision() != shown));
+            let after = selected(&mut rt);
+            assert_eq!(after, before.filter(|_| stays), "{line} {count} {name}");
+        }
+    }
+
+    #[test]
+    fn unchanged_lines_stay_expanded_when_the_diff_changes() {
+        let dir = TempDir::new("live gaps");
+        git(&dir.0, &["init", "-q"]);
+        let body = |mark: &str, above: usize| -> String {
+            let line = |i: usize| match i % 100 {
+                50 => format!("{mark} {i}\n"),
+                _ => format!("줄 {i}\n"),
+            };
+            let above = (0..above).map(|i| format!("위 {i}\n"));
+            above.chain((0..500).map(line)).collect()
+        };
+        std::fs::write(dir.0.join("a.txt"), body("옛", 0)).unwrap();
+        git(&dir.0, &["add", "-A"]);
+        git(&dir.0, &["commit", "-qm", "a"]);
+        std::fs::write(dir.0.join("a.txt"), body("새", 0)).unwrap();
+        let (mut rt, _rx) = open_changes(&dir.0);
+        rt.poll = Some(poll);
+        assert!(wait_for(&mut rt, 5.0, |c| c.is_watched() && !c.waiting()));
+        // Show 20 lines at each end of the range between the first two changes, and all lines
+        // after the last change.
+        rt.update(|s, _| {
+            let c = s.changes_mut().unwrap();
+            assert!(c.state_mut().request_expand_around(0, 1));
+            c.state_mut()
+                .request_expand(0, 5, rune_kit::diff::Expand::All);
+            c.fetch(0);
+        });
+        assert!(wait_for(&mut rt, 5.0, |c| c
+            .state()
+            .attached_text(0)
+            .is_some()));
+        let hidden = |c: &Changes| (0..6).map(|g| c.state().hidden(0, g)).collect::<Vec<_>>();
+        let mut before = Vec::new();
+        rt.update(|s, _| before = hidden(s.changes().unwrap()));
+        assert_eq!(before[1], Some(93 - 40), "{before:?}");
+        assert_eq!(before[5], Some(0));
+
+        std::fs::write(dir.0.join("a.txt"), body("다른", 0)).unwrap();
+        let shows = |c: &mut Changes, text: &str| {
+            let hunks = &c.state().files()[0].hunks;
+            hunks.iter().flat_map(|h| &h.lines).any(|l| l.text == text)
+        };
+        assert!(wait_for(&mut rt, 10.0, |c| shows(c, "다른 50")));
+        rt.update(|s, _| assert_eq!(hidden(s.changes().unwrap()), before));
+
+        // The second change is taken back, so two ranges become one. The lines that were shown
+        // in the middle stay.
+        std::fs::write(
+            dir.0.join("a.txt"),
+            body("다른", 0).replace("다른 150", "옛 150"),
+        )
+        .unwrap();
+        assert!(wait_for(&mut rt, 10.0, |c| !shows(c, "다른 150")));
+        let mut lines = std::collections::BTreeSet::new();
+        rt.update(|s, _| lines = s.changes().unwrap().old_lines(0));
+        for line in [55, 74, 128, 147, 500] {
+            assert!(lines.contains(&line), "{line} in {lines:?}");
+        }
+        for line in [170, 247] {
+            assert!(!lines.contains(&line), "{line} in {lines:?}");
+        }
     }
 
     #[test]

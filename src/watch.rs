@@ -86,7 +86,7 @@ fn local(path: &Path, changed: impl Fn() + Send + 'static) -> rune_fs_watch::Res
 }
 
 /// Use change notifications when available. Otherwise, check file status every five seconds.
-const SCRIPT: &str = include_str!("watch.sh");
+const SCRIPT: &str = concat!(include_str!("network.sh"), include_str!("watch.sh"));
 const PROGRAM: &str = include_str!("watch.py");
 /// Group file opens and closes within this interval to avoid repeated reconnects.
 const GATHER: Duration = Duration::from_millis(300);

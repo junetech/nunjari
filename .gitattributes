@@ -1,8 +1,8 @@
 # Detect text files automatically and normalize line endings to LF.
 * text=auto
 # These run on Linux servers.
-src/watch.sh text eol=lf
-src/watch.py text eol=lf
+src/*.sh text eol=lf
+src/*.py text eol=lf
 # Preserve line endings in these files.
 *.pdf binary
 *.gz binary
