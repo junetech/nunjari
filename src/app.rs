@@ -16,6 +16,7 @@ use rune::{
 use rune_kit::diff::DiffState;
 use rune_kit::{Kit, math};
 
+use crate::about;
 use crate::changes::{Changes, Item, Other};
 use crate::choice::Choice;
 use crate::editor;
@@ -51,6 +52,7 @@ const TEXT_FONT: &str = "text font";
 const CODE_FONT: &str = "code font";
 const WRAP: &str = "wrap";
 const EDIT: &str = "edit settings";
+const ABOUT: &str = "about";
 /// The menu item that saves the current font size as the default.
 const AS_DEFAULT: &str = "default";
 
@@ -124,10 +126,11 @@ enum Aim {
     Page { line: usize, pdf: Option<u64> },
 }
 
-/// A searchable picker for files or fonts.
+/// What is open over the document area: a searchable picker, or information about Natjang.
 enum Panel {
     Files(Files),
     Fonts(Fonts),
+    About,
 }
 
 pub struct App {
@@ -144,7 +147,7 @@ pub struct App {
     turned: f32,
     wake: Option<Wake>,
     folder: Option<Folder>,
-    /// The file or font picker currently open over the document area.
+    /// The dialog currently open over the document area.
     panel: Option<Panel>,
     /// The list on the left shows the changed files.
     list_changes: bool,
@@ -324,7 +327,9 @@ impl App {
             true => menu.submenu(language::korean_break(at.label()), breaks),
             false => menu,
         };
-        menu.separator().item(edit.enabled(self.kept.is_some()))
+        menu.separator()
+            .item(edit.enabled(self.kept.is_some()))
+            .item(PopupItem::new(ABOUT, language::about()))
     }
 
     fn change_look(&mut self, chosen: &str, tx: &mut Tx) {
@@ -337,6 +342,7 @@ impl App {
             }
             WRAP => self.change_and_write(|s| s.word_wrap = !s.word_wrap, tx),
             EDIT => self.edit_settings(),
+            ABOUT => self.panel = Some(Panel::About),
             chosen => {
                 if let Some(id) = chosen.strip_prefix(LANGUAGE) {
                     if let Some(language) = Language::from_id(id) {
@@ -348,6 +354,18 @@ impl App {
                     self.change_and_write(|s| s.korean_break = at, tx);
                 }
             }
+        }
+    }
+
+    /// Show the licenses of Natjang and of the works in it, in a tab.
+    pub fn show_licenses(&mut self, tx: &mut Tx) {
+        self.close_panel();
+        // Next to the session file, where Natjang keeps its own data.
+        let folder = self.store.as_ref().and_then(|s| s.parent());
+        let folder = folder.ok_or_else(|| std::io::Error::other("LOCALAPPDATA"));
+        match folder.and_then(about::write_licenses) {
+            Ok(file) => self.open_file(Location::Local(file), tx),
+            Err(e) => self.notice = Some(language::licenses_not_written(&e.to_string())),
         }
     }
 
@@ -519,7 +537,7 @@ impl App {
                 fonts.search();
                 return self.try_font(tx);
             }
-            None => {}
+            Some(Panel::About) | None => {}
         }
         for viewer in self.viewers() {
             if let Viewer::Pdf(p) = viewer {
@@ -554,17 +572,19 @@ impl App {
 
     /// Return the current file or font picker, if any.
     pub fn choice(&self) -> Option<&Choice> {
-        self.panel.as_ref().map(|p| match p {
-            Panel::Files(files) => &files.list,
-            Panel::Fonts(fonts) => &fonts.list,
-        })
+        match self.panel.as_ref()? {
+            Panel::Files(files) => Some(&files.list),
+            Panel::Fonts(fonts) => Some(&fonts.list),
+            Panel::About => None,
+        }
     }
 
     pub fn choice_mut(&mut self) -> Option<&mut Choice> {
-        self.panel.as_mut().map(|p| match p {
-            Panel::Files(files) => &mut files.list,
-            Panel::Fonts(fonts) => &mut fonts.list,
-        })
+        match self.panel.as_mut()? {
+            Panel::Files(files) => Some(&mut files.list),
+            Panel::Fonts(fonts) => Some(&mut fonts.list),
+            Panel::About => None,
+        }
     }
 
     /// Move the selection with the arrow keys and update the font preview if applicable.
@@ -600,11 +620,11 @@ impl App {
                 self.close_panel();
                 self.write_settings();
             }
-            Some(Panel::Fonts(_)) | None => {}
+            Some(Panel::Fonts(_) | Panel::About) | None => {}
         }
     }
 
-    /// Close the picker and restore the previous font if the user was previewing fonts.
+    /// Close the dialog and restore the previous font if the user was previewing fonts.
     pub fn choose_nothing(&mut self, tx: &mut Tx) {
         if let Some(Panel::Fonts(fonts)) = &mut self.panel {
             let (code, was) = (fonts.code, fonts.was.take());
@@ -1221,7 +1241,7 @@ pub fn poll(s: &mut App, _: f64, tx: &mut Tx) -> bool {
 
 pub fn on_key(s: &mut App, key: &KeyEvent, tx: &mut Tx) -> bool {
     if s.panel.is_some() {
-        // Ignore document shortcuts while the file or font picker is open.
+        // Ignore document shortcuts while a dialog is open.
         return false;
     }
     let escaped = key.key == Key::Escape && (s.jump.take().is_some() | s.notice.take().is_some());
@@ -1411,6 +1431,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     .children(s.panel.as_ref().map(|p| match p {
         Panel::Files(files) => files.view(s.folder.as_ref(), &k, dark),
         Panel::Fonts(fonts) => fonts.view(&k, dark),
+        Panel::About => about::view(s.kept.as_ref().map(settings::Store::path), &k),
     }))
 }
 
@@ -2369,6 +2390,45 @@ pub mod tests {
         for _ in 0..4 {
             rt.frame(0.1);
         }
+    }
+
+    #[test]
+    fn the_app_tells_what_it_is() {
+        let dir = TempDir::new("about");
+        let store = dir.0.join("session.json");
+        let (mut rt, rx) = begin(&store, Vec::new());
+        choose_look(&mut rt, ABOUT);
+        let texts = |rt: &mut Runtime<App>| -> Vec<String> {
+            let elements = rt.elements().into_iter();
+            elements.filter_map(|e| Some(e.text?.to_string())).collect()
+        };
+        let shown = texts(&mut rt).join("\n");
+        let settings = store.with_file_name("settings.json");
+        for part in [
+            env!("CARGO_PKG_VERSION"),
+            env!("NATJANG_COMMIT"),
+            settings.to_str().unwrap(),
+        ] {
+            assert!(shown.contains(part), "{part}: {shown}");
+        }
+        assert!(rt.take_url_requests().is_empty(), "nothing opens by itself");
+        rt.click_by_role("button", language::open_repository());
+        assert_eq!(rt.take_url_requests(), [about::REPOSITORY]);
+        press(&mut rt, Key::Escape);
+        assert!(rt.state.panel.is_none());
+
+        choose_look(&mut rt, ABOUT);
+        rt.click_by_role("button", language::show_licenses());
+        until(&mut rt, &rx, loaded);
+        assert!(rt.state.panel.is_none());
+        assert_eq!(names(&rt.state), ["licenses.txt"]);
+        let written = std::fs::read_to_string(dir.0.join("licenses.txt")).unwrap();
+        assert!(written.starts_with("Natjang\n\nMIT License"));
+        assert!(written.contains("- hayro ") && written.contains("SIL OPEN FONT LICENSE"));
+        // The tab comes back when the app starts again.
+        drop(rt);
+        let (rt, _rx) = begin(&store, Vec::new());
+        assert_eq!(names(&rt.state), ["licenses.txt"]);
     }
 
     #[test]

@@ -3,6 +3,7 @@
 #![deny(unsafe_code)]
 #![cfg_attr(not(test), windows_subsystem = "windows")]
 
+mod about;
 mod app;
 mod changes;
 mod choice;

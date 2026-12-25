@@ -167,6 +167,17 @@ texts! {
     break_letters() "글자", "Letters";
     edit_settings() "설정 파일 열기", "Open settings file";
 
+    // About this program.
+    about() "Natjang 정보", "About Natjang";
+    version(number: &str) "버전 {number}", "Version {number}";
+    built_from(commit: &str) "커밋 {commit}에서 빌드했습니다.", "Built from commit {commit}.";
+    built_after(commit: &str) "커밋 {commit}에 커밋하지 않은 변경을 더해 빌드했습니다.", "Built from commit {commit} with uncommitted changes.";
+    licensed() "Natjang은 MIT 라이선스로 배포합니다.", "Natjang is distributed under the MIT License.";
+    settings_at(path: &str) "설정 파일: {path}", "Settings file: {path}";
+    open_repository() "GitHub 저장소 열기", "Open GitHub repository";
+    show_licenses() "라이선스 보기", "Show licenses";
+    licenses_not_written(problem: &str) "라이선스 파일을 만들지 못했습니다. {problem}", "Could not write the license file. {problem}";
+
     // Sizes.
     font_size() "글꼴 크기", "Font size";
     zoom() "확대 비율", "Zoom";

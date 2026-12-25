@@ -1,7 +1,7 @@
 //! Read and write user preferences in `settings.json`.
 
 use std::io::{ErrorKind, Result};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use rune_json::{Value, json};
 
@@ -251,6 +251,10 @@ impl Store {
             store.held.clear();
         }
         store
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.file
     }
 
     /// Read the file and parse it only if its contents have changed.
