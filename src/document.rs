@@ -1,5 +1,4 @@
-//! Loads a text file and finds its syntax colours on one background thread, which sleeps while
-//! it has nothing to do.
+//! One background thread loads text and computes syntax highlighting. The thread sleeps when idle.
 
 use std::borrow::Cow;
 use std::ops::ControlFlow;
@@ -13,7 +12,8 @@ use crate::source::{self, Loaded, Location, RETRY, SETTLE, Stamp};
 /// A larger file opens only after the user agrees.
 pub const LARGE: u64 = 10_000_000;
 
-/// A text and the places where its lines start. Lines end with `\n` only.
+/// The text and the byte offset of each line start. Only a newline character (\n) starts a new
+/// line.
 #[derive(Debug, PartialEq)]
 pub struct Text {
     pub body: String,
@@ -37,7 +37,7 @@ impl Text {
         self.starts.len()
     }
 
-    /// The byte range of a line without its line end.
+    /// Byte range of the line, excluding the line break.
     pub fn range(&self, line: usize) -> std::ops::Range<usize> {
         let end = self.starts.get(line + 1).map_or(self.body.len(), |s| s - 1);
         self.starts[line]..end
@@ -47,8 +47,8 @@ impl Text {
         &self.body[self.range(line)]
     }
 
-    /// The lines that take the most columns, at most `most` of them. A character that is not in ASCII
-    /// counts as two, which Korean ones take at most.
+    /// Return up to `most` line indices with the largest estimated column counts. Count each
+    /// non-ASCII character as two columns.
     pub fn longest(&self, most: usize) -> Vec<usize> {
         let mut lines: Vec<(usize, usize)> = (0..self.count())
             .map(|i| (columns(self.line(i)), i))
@@ -101,7 +101,7 @@ fn columns(line: &str) -> usize {
     })
 }
 
-/// `line` with spaces in place of its tabs, to be measured.
+/// Expand tabs to spaces before measuring the line width.
 pub fn without_tabs(line: &str) -> Cow<'_, str> {
     if !line.contains('\t') {
         return Cow::Borrowed(line);
@@ -132,7 +132,7 @@ pub enum Event {
     Notice(&'static str),
     /// The file has this many bytes, more than [`LARGE`].
     Large(u64),
-    /// The file can't be read. An earlier text stays usable.
+    /// The read failed. Keep the previously loaded text available.
     Failed(String),
 }
 
@@ -264,7 +264,8 @@ fn read(
     Ok(Some((stamp, event)))
 }
 
-/// UTF-8 text without a byte order mark, or `None` for anything else.
+/// Strip an optional UTF-8 byte order mark. Return None for invalid UTF-8 or data that contains a
+/// null byte.
 fn decode(mut data: Vec<u8>) -> Option<String> {
     if data.starts_with(b"\xEF\xBB\xBF") {
         data.drain(..3);
@@ -275,12 +276,13 @@ fn decode(mut data: Vec<u8>) -> Option<String> {
     String::from_utf8(data).ok()
 }
 
-/// `None` when the language is unknown.
+/// Return `None` if the language is unknown or the line counts differ.
 fn colours(path: &str, text: &Text) -> Option<Vec<Vec<Highlight>>> {
     let lang = lang_for_path(path)?;
     let mut session = SyntaxSession::new(Some(lang), &text.body);
     session.flush();
-    // Colours on the wrong line would mislead.
+    // Skip highlighting if the line counts differ. Otherwise, colors can appear on the wrong
+    // lines.
     (session.line_count() == text.count()).then(|| {
         (0..text.count())
             .map(|i| {

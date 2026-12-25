@@ -1,5 +1,5 @@
 //! Natjang: a read-only document viewer.
-// Only `editor` asks Windows directly.
+// Only the editor module uses unsafe code to launch the external editor.
 #![deny(unsafe_code)]
 #![cfg_attr(not(test), windows_subsystem = "windows")]
 
@@ -62,7 +62,8 @@ fn icon_resource() -> u16 {
 }
 
 fn main() {
-    // There is one window: a later start hands over what it was asked to open, and ends here.
+    // Only one instance runs at a time. A second instance forwards its arguments to the first and
+    // exits.
     if !rune::single_instance("natjang") {
         return;
     }
@@ -75,7 +76,7 @@ fn main() {
     let settings = settings::file().map(settings::Store::open);
     let state = app::App::new(session, settings, start);
     let scheme = state.settings().theme.scheme();
-    // Rune asks for names that stay as long as the app runs.
+    // Rune requires font family names that remain valid for the lifetime of the app.
     let (text, code) = state.settings().families();
     let app = AppSpec {
         families: (text.leak(), code.leak()),

@@ -1,5 +1,6 @@
-//! Tests with a real server: `NATJANG_SERVER=name cargo test server -- --ignored`. They write only
-//! to a new folder in `/tmp` of the server, and delete it.
+//! Set `NATJANG_SERVER` to the SSH host name.
+//! Run `cargo test --release --locked server_tests:: -- --ignored`.
+//! The tests create temporary directories under `/tmp` on the server and remove them on exit.
 
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, channel};
@@ -36,7 +37,7 @@ impl Server {
         String::from_utf8(done.output).unwrap()
     }
 
-    /// Copies a file of the samples to the folder.
+    /// Copy a sample file to the test directory on the server.
     fn send(&self, name: &str, to: &str) {
         let script = "cat > \"$1\"";
         let path = format!("{}/{to}", self.folder);
@@ -167,7 +168,7 @@ fn server_reports_changes_and_nothing_stays_running() {
     wait(&rx, "a deletion");
     assert!(b.take());
 
-    // The connection breaks: it is made again, and tells what changed in between.
+    // Interrupt the connection and check that the watcher reports changes after reconnecting.
     let find = format!("pgrep -f -- 'python3 -c .*{}'", server.folder);
     let count = || {
         let script = format!("{find} | grep -vx $$ | wc -l");
@@ -204,7 +205,7 @@ fn server_folders_are_found() {
         start.elapsed()
     );
     assert!(home.path.starts_with('/'));
-    // The pipe is not a file, and a link to a folder is a folder.
+    // Exclude the named pipe. Treat the link to a directory as a directory.
     let folder = Found {
         path: server.folder.clone(),
         folders: ["z", "가 나", ".b"].map(str::to_owned).to_vec(),
@@ -282,7 +283,8 @@ fn server_pages_lead_to_their_source() {
         let origin = sync.origin(page, (area[0] + 1.0, area[1] + 1.0), Around::default());
         origin.unwrap()
     };
-    // TeX read it in a folder that this server does not have, so it is looked for beside the PDF.
+    // The original source path does not exist on this server. Look for the source file next to the
+    // PDF.
     let beside = "글 1/build/paper.tex";
     let origin = read(beside);
     assert_eq!((origin.file, origin.lines), (server.at(beside), (31, 31)));

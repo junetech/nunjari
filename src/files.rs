@@ -1,4 +1,4 @@
-//! Finds a file of the folder by a part of its name, as `Ctrl+P` does in VS Code.
+//! Find files in the current folder by partial name, as in VS Code's Ctrl+P search.
 
 use rune::El;
 use rune_kit::Kit;
@@ -32,8 +32,7 @@ impl Files {
         files
     }
 
-    /// Searches again after the query or the files have changed. Chooses the best match unless
-    /// `chosen` is still found.
+    /// Refresh the matches. Keep the selected file if it still matches, or select the best match.
     pub fn search(&mut self, folder: Option<&Folder>, chosen: Option<&str>) {
         let files = folder.and_then(Folder::files).unwrap_or_default();
         self.count = files.len();
@@ -41,7 +40,7 @@ impl Files {
         self.list.show(found, chosen);
     }
 
-    /// Why there is nothing to choose, or not everything.
+    /// Explain why the file list is empty or incomplete.
     fn note(&self, folder: Option<&Folder>) -> Option<String> {
         let Some(folder) = folder else {
             return Some("파일을 이름으로 찾으려면 먼저 폴더를 여세요.".to_owned());

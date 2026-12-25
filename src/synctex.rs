@@ -1,11 +1,10 @@
-//! Goes from a point of a PDF to the line of TeX it was made from, and back.
+//! Map PDF coordinates to TeX source lines and back.
 //!
-//! TeX writes the places of its boxes, and of the spaces and kerns in them, to a `.synctex.gz` file
-//! beside the PDF, each with a line number. The numbers are not all those of the words beside them. The
-//! space after a word has the line where the word ends. What TeX adds when it ends a paragraph, such as
-//! the space at the end of each printed line, has the last line of the paragraph, and so have the spaces
-//! between Korean syllables. As lines are read in order, the line of a word is the smallest number to
-//! the right of it.
+//! TeX records positions and source line numbers for boxes, spaces, and kerns in a `.synctex.gz`
+//! file next to the PDF. A space after a word normally identifies the line where that word ends.
+//! TeX can assign the last source line of the paragraph to line-end spaces and gaps between Korean
+//! syllables. To estimate the source line of a word, use the smallest relevant line number to its
+//! right.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::Read;
@@ -22,14 +21,14 @@ use crate::ssh;
 /// Files up to this size are read. Unpacked, one may be [`UNPACKED`] bytes large.
 const PACKED: u64 = 64 << 20;
 const UNPACKED: u64 = 512 << 20;
-/// The units of TeX in a point of a PDF.
+/// TeX units per PDF point.
 const UNITS: f64 = 65_781.76;
 
 /// A box in points of the page: left, top, right, bottom.
 pub type Area = [f32; 4];
 
-/// The reach of a line above and below its base line, in points, when other boxes are in it. Its box
-/// can be as tall as the page, as the one around two columns is.
+/// Limit the vertical extent of a line above and below its baseline. A container box can span the
+/// full page height.
 const ABOVE: f64 = 9.0;
 const BELOW: f64 = 3.0;
 
@@ -77,14 +76,14 @@ struct Mark {
     passed: bool,
 }
 
-/// What a `.synctex.gz` file says.
+/// Parsed SyncTeX data.
 #[derive(Default)]
 pub struct Sync {
     files: HashMap<u32, String>,
     /// The file that TeX was started with.
     main: String,
     pages: BTreeMap<usize, Page>,
-    /// Where the files are that text comes from.
+    /// Source file locations by SyncTeX file ID.
     places: HashMap<u32, Location>,
 }
 
@@ -92,7 +91,7 @@ pub struct Sync {
 #[derive(Clone, Debug)]
 pub struct Origin {
     pub file: Location,
-    /// The first and the last line it can be, counted from 0.
+    /// First and last candidate source lines, both zero-based.
     pub lines: (usize, usize),
     pub words: Around,
 }
@@ -108,10 +107,10 @@ pub struct Around {
 
 /// How many words on each side are compared.
 const BESIDE: usize = 3;
-/// How far from the line that SyncTeX says a word is looked for.
+/// Maximum search distance in lines on either side of the line reported by SyncTeX.
 const REACH: usize = 100;
 
-/// The letters and digits of a text that no other character divides.
+/// Return the byte ranges of consecutive alphanumeric characters.
 fn words(text: &str) -> impl DoubleEndedIterator<Item = Range<usize>> + Clone {
     let pieces = text.split(|c: char| !c.is_alphanumeric());
     let pieces = pieces.filter(|w| !w.is_empty());
@@ -122,7 +121,8 @@ fn words(text: &str) -> impl DoubleEndedIterator<Item = Range<usize>> + Clone {
 }
 
 impl Around {
-    /// Of the word that byte `at` of a text is in, or at the end of.
+    /// Collect the word at byte offset `at` and its neighbors. The offset can also point to the
+    /// end of the word.
     pub fn new(text: &str, at: usize) -> Self {
         let is = |w: &Range<usize>| w.start <= at && at <= w.end;
         let Some(word) = words(text).find(is) else {
@@ -237,12 +237,13 @@ impl Sync {
         sync
     }
 
-    /// The file and the lines that the text at a point of a page comes from, counted from 1.
+    /// Return the source file ID and candidate line numbers for the selected PDF position. Line
+    /// numbers start at 1.
     fn at(&self, page: usize, x: f32, y: f32) -> Option<(u32, u32, u32)> {
         let page = self.pages.get(&page)?;
         let away = |from: f32, to: f32, at: f32| (from - at).max(at - to).max(0.0);
-        // Boxes can be in others, as in a table: the smallest one wins. One beside the point beats one
-        // above or below it.
+        // Weight vertical distance four times as heavily as horizontal distance. Break ties by
+        // choosing the smaller box.
         let rank = |line: usize| {
             let a = page.lines[line];
             let distance = away(a[0], a[2], x) + 4.0 * away(a[1], a[3], y);
@@ -264,8 +265,8 @@ impl Sync {
         pieces.map(|p| p.file).collect()
     }
 
-    /// Finds out where the files are. A file that is not where TeX read it is looked for beside the
-    /// PDF, as both may have been copied from elsewhere. `exist` tells which files are there.
+    /// Locate source files. If a recorded path no longer exists, look for the file relative to the
+    /// PDF directory. Use `exist` to check the candidates.
     fn locate(
         &mut self,
         pdf: &Location,
@@ -295,7 +296,8 @@ impl Sync {
             places.push((file, given.map_or(beside.clone(), Location::normal), beside));
         }
         let given: Vec<_> = places.iter().map(|p| p.1.clone()).collect();
-        // When they are equal, there is nothing to find out.
+        // Skip the existence check if every recorded path matches its PDF-relative
+        // alternative.
         let there = if places.iter().all(|p| p.1 == p.2) {
             vec![true; places.len()]
         } else {
@@ -308,7 +310,8 @@ impl Sync {
         Ok(())
     }
 
-    /// The place in the source of a point of a page, in points from its upper left corner.
+    /// Find the source location for a PDF point. Measure coordinates in points from the top
+    /// left of the page.
     pub fn origin(&self, page: usize, at: (f32, f32), words: Around) -> Option<Origin> {
         let (file, from, to) = self.at(page, at.0, at.1)?;
         let line = |n: u32| (n as usize).saturating_sub(1);
@@ -324,9 +327,8 @@ impl Sync {
         self.places.values().any(|p| p.same(file))
     }
 
-    /// The parts of the pages that come from a line of a file, counted from 0. When nothing comes
-    /// from it, as from a comment, they are those of the next line. A line before the first or after
-    /// the last one that anything comes from has none.
+    /// Find PDF regions for a zero-based source line. For an unmapped line within the mapped
+    /// range, use the next mapped line. Return no regions outside that range.
     pub fn areas(&self, file: &Location, line: usize) -> Vec<(usize, Area)> {
         let line = line as u32 + 1;
         // A file that is read twice has two numbers.
@@ -369,7 +371,7 @@ fn is_absolute(path: &str) -> bool {
     path.starts_with(['/', '\\']) || path.get(1..2) == Some(":")
 }
 
-/// The way from a folder to a file, both absolute.
+/// Compute a relative path from an absolute directory path to an absolute file path.
 fn relative(folder: &str, file: &str) -> String {
     let parts = |path: &'_ str| {
         let mut parts: Vec<String> = Vec::new();
@@ -401,7 +403,7 @@ struct Node {
 }
 
 impl Node {
-    /// `last_y` is the height of the record before, which `=` repeats.
+    /// Reuse the previous record's y-coordinate when the field contains `=`.
     fn parse(text: &str, last_y: &mut f64) -> Option<Self> {
         let mut parts = text.split(':');
         let mut from = parts.next()?.split(',');
@@ -459,9 +461,9 @@ impl Page {
         page
     }
 
-    /// Divides a printed line at its marks. `next` are those of the next line, and `made` is the last
-    /// line of the paragraph. `before` is what this returned for the printed line before, and `end` is
-    /// where the text ends.
+    /// Split a printed line at its marks. The parameters describe the next line's marks (`next`),
+    /// the paragraph's last source line (`made`), the previous result (`before`), and the end of
+    /// the text (`end`).
     fn divide(
         &mut self,
         line: usize,
@@ -579,10 +581,10 @@ impl Line {
     }
 }
 
-/// The line, of `count` lines, that a place in the source is, and the word in it.
+/// Find the source line and optional byte range of the word that matches the PDF selection.
 ///
-/// The numbers of SyncTeX are not enough. When a command takes several lines as its argument, TeX has
-/// read all of them before it sets the first word, and every word gets the number of the last line.
+/// SyncTeX line numbers alone can be ambiguous. TeX reads an entire macro argument before
+/// typesetting it, so words on different lines can share the last line number.
 pub fn find_word<'a>(
     origin: &Origin,
     count: usize,
@@ -618,7 +620,7 @@ pub fn find_word<'a>(
         let before = before.filter(|(n, w)| same(i.checked_sub(n + 1), w));
         let after = after.iter().enumerate();
         let after = after.filter(|(n, w)| same(Some(i + n + 1), w));
-        // Further away, two words beside it have to be the same.
+        // Outside the nearby lines, require at least two matching context words.
         let score = before.count() + after.count() + if near.contains(line) { 2 } else { 0 };
         let rank = (score, std::cmp::Reverse((far(*line), line.abs_diff(from))));
         if score >= 2 && best.as_ref().is_none_or(|(b, _)| rank > *b) {
@@ -643,7 +645,8 @@ enum State {
 pub struct Links(Vec<(Location, State)>);
 
 impl Links {
-    /// What the file beside `pdf` says. `None` while it is being read; `wake` is called after that.
+    /// Return the SyncTeX data for `pdf`. Return None while the file loads and call `wake` when
+    /// the worker finishes.
     pub fn get(&mut self, pdf: &Location, wake: &Wake) -> Option<&Answer> {
         let at = self.0.iter().position(|l| l.0 == *pdf);
         let at = at.unwrap_or_else(|| {
@@ -718,7 +721,7 @@ fn read(pdf: &Location) -> Answer {
     Ok(sync)
 }
 
-/// Which of these files are there. All of them are on this computer, or all on one server.
+/// Check which source files exist. All paths are local or belong to the same server.
 fn exist(files: &[Location]) -> Result<Vec<bool>, String> {
     let mut paths = Vec::new();
     let mut server = None;
@@ -770,7 +773,8 @@ pub mod tests {
         from: (usize, usize),
     }
 
-    /// The middle one of each three words that follow each other only once.
+    /// For each unique sequence of three consecutive words, keep the value associated with the
+    /// middle word.
     fn once<T: Clone>(words: &[(String, T)]) -> HashMap<[&str; 3], T> {
         let mut found: HashMap<_, Option<T>> = HashMap::new();
         for three in words.windows(3) {
@@ -782,7 +786,8 @@ pub mod tests {
         found.filter_map(|(w, at)| Some((w, at?))).collect()
     }
 
-    /// The words of the PDF that are known from the words beside them.
+    /// Select the middle word of each three-word sequence that occurs exactly once in both the
+    /// PDF and the source.
     fn known(pdf: &Path, sources: &[Vec<String>]) -> Vec<Known> {
         let mut in_source = Vec::new();
         for (file, lines) in sources.iter().enumerate() {
@@ -817,17 +822,17 @@ pub mod tests {
         both.collect()
     }
 
-    /// Goes from each known word to the source and back.
+    /// Results for both directions of the SyncTeX lookup.
     #[derive(Debug, Default)]
     struct Checked {
         known: usize,
-        /// The files and lines of words that led to another line.
+        /// Expected source file and line for each PDF word that maps to the wrong file or line.
         astray: Vec<(usize, usize)>,
-        /// How many would without the words beside them.
+        /// Number of line mismatches when the search ignores neighboring words.
         astray_alone: usize,
-        /// Those whose parts of the pages leave out a word of theirs.
+        /// Source locations whose PDF regions do not contain the expected word center.
         left_out: Vec<(usize, usize)>,
-        /// Words in the parts of the pages of the line after their own.
+        /// Number of words whose centers also fall within a PDF region for the next source line.
         shared: usize,
     }
 
@@ -918,7 +923,8 @@ pub mod tests {
             places.sort_by_key(|p| p.0);
             (places.into_iter().map(|p| p.1).collect::<Vec<_>>(), asked)
         };
-        // Beside the PDF: nobody has to be asked.
+        // Both paths resolve to the same location for each file, so no existence check is
+        // necessary.
         let files = ["/a/논문/./main.tex", "/a/논문/./절/1.tex", "/a/공통/b.tex"];
         let expected = ["/a/논문/main.tex", "/a/논문/절/1.tex", "/a/공통/b.tex"].map(remote);
         let pdf = remote("/a/논문/main.pdf");

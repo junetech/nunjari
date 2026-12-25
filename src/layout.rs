@@ -6,7 +6,7 @@ const MARGIN: f32 = 12.0;
 const POINTS_PER_PT: f32 = 96.0 / 72.0;
 const MIN_ZOOM: f32 = 0.25;
 const MAX_ZOOM: f32 = 5.0;
-/// The zooms offered in the menu, in percent.
+/// Available zoom levels, as percentages.
 pub const ZOOMS: [u16; 17] = [
     25, 33, 50, 67, 75, 80, 90, 100, 110, 125, 150, 175, 200, 250, 300, 400, 500,
 ];
@@ -35,7 +35,7 @@ pub struct Layout {
     /// Content size in device pixels.
     pub width: u32,
     pub height: u32,
-    /// The zoom in effect; 1.0 is 100%.
+    /// Current zoom factor. A value of 1.0 means 100%.
     pub factor: f32,
     /// Device pixels per point.
     pub scale: f32,
@@ -121,7 +121,7 @@ impl Layout {
             .min(self.pages.len().saturating_sub(1))
     }
 
-    /// The page closest to a point of the content, and where on it, in parts of the page.
+    /// Return the nearest page and the position on it as fractions of its width and height.
     pub fn at(&self, x: f32, y: f32) -> Option<(usize, f32, f32)> {
         let (x, y) = (x * self.scale, y * self.scale);
         let below = self.pages.partition_point(|p| (p.y as f32) <= y);

@@ -1,7 +1,7 @@
 //! The text of a PDF page and where each character is, for selecting, copying and searching.
 //!
-//! A PDF holds glyphs with positions, not lines or words: both are worked out here from the gaps.
-//! The glyphs keep the order of the file, which for documents from TeX is the order of reading.
+//! Infer word and line boundaries from glyph positions. Keep the glyphs in the order in which the
+//! PDF reader returns them.
 
 use std::ops::Range;
 
@@ -15,28 +15,29 @@ use hayro::hayro_syntax::Pdf;
 use hayro::kurbo::{Affine, Point, Rect, Shape, Vec2};
 use rune_kit::search::Fold;
 
-/// The reach of a line above and below its base line, in parts of the size of the font.
+/// Line ascent and descent as fractions of the font size.
 const ASCENT: f64 = 0.8;
 const DESCENT: f64 = 0.25;
-/// A gap wider than this part of the size of the font is a space. In two papers from TeX, gaps of 0.12
-/// to 0.14 were the rarest: kerning makes smaller ones, and spaces in tight lines larger ones.
+/// Treat gaps wider than this fraction of the font size as spaces. In two TeX papers, gaps between
+/// 0.12 and 0.14 em were the least common.
 const SPACE: f64 = 0.13;
-/// A glyph this far off the base line starts a new line. Exponents and indices are closer.
+/// Start a new line when a glyph is this far from the baseline. Superscripts and subscripts
+/// usually stay closer.
 const LEAVES_LINE: f64 = 0.7;
-/// The step to the next line ends a paragraph when it is more than this many times the step beside it.
-/// In two papers from TeX, few steps were 1.1 to 1.2 times as large: a formula in a line makes smaller
-/// differences, and headings, lists and references larger ones.
+/// Compare the line spacing with the smaller adjacent spacing. A ratio above this threshold
+/// indicates a paragraph break. In two TeX papers, ratios between 1.1 and 1.2 were rare.
 const APART: f32 = 1.2;
-/// A line that starts this far beside the one above, in parts of the size of the font, is indented.
+/// Indentation threshold as a fraction of the font size.
 const INDENT: f32 = 0.5;
-/// Lines that end within this of the right edge, in parts of the size of the font, are set flush.
+/// Maximum gap from the right margin for a flush line, as a fraction of the font size.
 const FLUSH: f32 = 0.3;
-/// The height of the middle of large operators and brackets above the base line.
+/// The height of the middle of large operators and brackets above the baseline.
 const AXIS: f64 = 0.25;
 /// The size of a glyph's own coordinates, as `hayro` gives them.
 const EM: f64 = 1000.0;
 
-/// A box in parts of the page: left, top, right, bottom, each from 0 to 1.
+/// Normalized bounding box coordinates in the order left, top, right, bottom. Each value ranges
+/// from 0 to 1.
 pub type Area = [f32; 4];
 
 /// A position between two characters of the document: a page, and a byte of its text.
@@ -50,7 +51,7 @@ pub struct Position {
 struct Letter {
     /// Where its characters start in the text.
     start: u32,
-    /// Its left and right edge, or upper and lower one in a line that runs down.
+    /// Normalized bounding box of the glyph.
     area: Area,
 }
 
@@ -62,7 +63,7 @@ struct Line {
     area: Area,
     /// Runs across the page, from the left to the right.
     level: bool,
-    /// Where its base line is, in parts of the height of the page.
+    /// Baseline position as a fraction of the page height.
     base: f32,
     /// The size of its font, in parts of the width and of the height of the page.
     em: (f32, f32),
@@ -96,7 +97,7 @@ impl Words {
             self.lines.push(line);
             return;
         };
-        // The end of the line between the two goes.
+        // Remove the line break between the two segments.
         self.text.remove(last.text.end);
         for letter in &mut self.letters[line.letters.clone()] {
             letter.start -= 1;
@@ -113,10 +114,11 @@ impl Words {
         (last.base, last.em) = (line.base, line.em);
     }
 
-    /// The position that `x`, `y` (parts of the page) is closest to, and whether it is on text.
+    /// Return the nearest byte offset and whether the point lies inside the bounding box of
+    /// the selected line.
     pub fn position(&self, x: f32, y: f32) -> Option<(usize, bool)> {
         let away = |from: f32, to: f32, at: f32| (from - at).max(at - to).max(0.0);
-        // A line beside the point beats one above or below it.
+        // Weight vertical distance four times as heavily as horizontal distance.
         let distance = |l: &Line| {
             let (dx, dy) = (away(l.area[0], l.area[2], x), away(l.area[1], l.area[3], y));
             dx + 4.0 * dy
@@ -165,8 +167,7 @@ impl Words {
         next.min(self.lines.len().saturating_sub(1))
     }
 
-    /// The paragraph around `at`. A PDF need not say where one ends, so it is worked out from the
-    /// places of the lines, and ends with the page or the column.
+    /// Infer the paragraph around `at` from line positions. Stop at a page or column boundary.
     pub fn paragraph(&self, at: usize) -> Range<usize> {
         let this = self.line_at(at);
         if self.lines.is_empty() {
@@ -194,8 +195,8 @@ impl Words {
         self.lines[start].text.start..self.lines[end].text.end
     }
 
-    /// The step from the line before line `i` to it, in parts of the size of the font. `None` when it
-    /// is not the next line of the same column in the same size.
+    /// Return the baseline distance from the previous line in units of the larger font size.
+    /// Return None if the lines fail the alignment, size, or spacing checks.
     fn step(&self, i: usize) -> Option<f32> {
         let (above, line) = (self.lines.get(i.checked_sub(1)?)?, self.lines.get(i)?);
         let em = above.em.1.max(line.em.1);
@@ -206,7 +207,7 @@ impl Words {
         next.then_some(step)
     }
 
-    /// Whether line `i` is as close to the one above as the lines around them are.
+    /// Check whether the spacing above line `i` is consistent with nearby line spacing.
     fn close(&self, i: usize) -> bool {
         let beside = [i.checked_sub(1), Some(i + 1)];
         let beside = beside.into_iter().flatten().filter_map(|i| self.step(i));
@@ -264,9 +265,9 @@ impl Words {
             .collect()
     }
 
-    /// Where `query` is. The end of a line matches a space, a word divided over two lines is found
-    /// with and without its hyphen, and the letters of formulas match those of the keyboard. In Korean
-    /// a line can end inside a word without a hyphen, so there its end matches nothing as well.
+    /// Find matches for `query`. Treat line breaks as spaces and allow optional hyphens at line
+    /// breaks. Also try joining split Korean words without a space. Match supported math
+    /// characters to their keyboard equivalents.
     pub fn find(&self, query: &str) -> Vec<Range<usize>> {
         let query: String = query.chars().map(typed).collect();
         let mut found = Vec::new();
@@ -349,7 +350,7 @@ impl Line {
     }
 }
 
-/// The letter or digit of the keyboard for one of a formula: `x` for the italic `𝑥`.
+/// Map a math character to its keyboard equivalent, such as italic 𝑥 to x.
 fn typed(c: char) -> char {
     let from = |first: char, i: u32| char::from_u32(first as u32 + i).unwrap_or(c);
     match c as u32 {
@@ -373,11 +374,11 @@ struct Open {
     /// The index of its first letter.
     first: usize,
     start: usize,
-    /// Where the last letter ended, on the base line.
+    /// Where the last letter ended, on the baseline.
     end: Point,
     /// The direction of the line, of length 1.
     along: Vec2,
-    /// The size of its largest glyph, and where that glyph is on the base line.
+    /// The size of its largest glyph, and where that glyph is on the baseline.
     size: f64,
     on: Point,
     area: Rect,
@@ -457,7 +458,7 @@ impl Reader {
         if let Some(line) = &self.line {
             let size = size.max(line.size);
             let ahead = (from - line.end).dot(line.along);
-            // From the base line, as an index can follow an exponent.
+            // Measure from the baseline because a subscript can follow a superscript.
             let aside = (from - line.on).cross(line.along).abs();
             let turned = line.along.dot(along) < 0.9;
             if turned || aside > LEAVES_LINE * size || ahead < -1.5 * size {
@@ -509,8 +510,8 @@ impl Reader {
     }
 }
 
-/// The height of the base line in a glyph's own coordinates. It is 0, except in the large operators
-/// and brackets of TeX, which hang below their origin: their middle is on the axis of the formula.
+/// Compute the baseline in glyph coordinates. For large TeX operators and brackets that extend
+/// below the origin, use the glyph center and the math axis.
 fn base(glyph: &Glyph<'_>, letters: &str) -> f64 {
     let large = |c: char| {
         matches!(
@@ -532,8 +533,8 @@ fn base(glyph: &Glyph<'_>, letters: &str) -> f64 {
     }
 }
 
-/// What a glyph stands for. One that the file gives no character for shows as `�`, so that a copy
-/// does not hide that something is missing. Joined letters come apart, as they are typed.
+/// Map each glyph to text. Use U+FFFD for a missing character mapping and expand supported
+/// ligatures into separate letters.
 fn characters(unicode: Option<BfString>) -> String {
     let text = match unicode {
         Some(BfString::Char(c)) => c.to_string(),
@@ -601,7 +602,7 @@ mod tests {
     fn lines_and_spaces_come_from_the_gaps() {
         let words = &read(&[LINES])[0];
         assert_eq!(words.text, "Flow shops time-\nindexed opti-\nmal");
-        // 20 of 200 points from the left, and the base line 20 of 100 from the top.
+        // 20 of 200 points from the left, and the baseline 20 of 100 from the top.
         let area = words.areas(0..4)[0];
         assert!((area[0] - 0.1).abs() < 0.001, "{area:?}");
         assert!(area[1] < 0.2 && area[3] > 0.2, "{area:?}");
@@ -624,7 +625,7 @@ mod tests {
         assert!(find("absent").is_empty() && find("").is_empty());
     }
 
-    /// Lines in a font of size 0.01 with letters 0.005 wide: the left edge, the base line, the text.
+    /// Lines in a font of size 0.01 with letters 0.005 wide: the left edge, the baseline, the text.
     fn placed(lines: &[(f32, f32, &str)]) -> Words {
         let mut words = Words::default();
         for &(left, base, text) in lines {
@@ -771,7 +772,7 @@ mod tests {
         assert_eq!((empty.word(0), empty.paragraph(0)), (0..0, 0..0));
     }
 
-    /// An index that is set back below an exponent is further from it than a line may reach.
+    /// A subscript directly below a superscript must stay on the same line.
     #[test]
     fn an_index_below_an_exponent_stays_in_the_line() {
         let page = "BT /F 10 Tf 20 60 Td (S) Tj /F 7 Tf 4.5 Ts (c) Tj \

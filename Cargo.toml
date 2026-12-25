@@ -4,15 +4,14 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.99"
 license = "MIT"
-description = "A read-only document viewer with low idle power use"
+description = "A read-only document viewer designed to minimize idle power consumption"
 publish = false
 
 [dependencies]
 flate2 = "1.1"
 hayro = { git = "https://github.com/LaurenzV/hayro", rev = "b2a41ae0ee82d0c7bc4e30e836bd71b717748058" }
-# A fork of https://github.com/anomalyco/rune at fe9b5cfd with two changes. It keeps the images of
-# formulas in memory: without that, a document with many formulas keeps the CPU busy. And it can
-# keep Korean words whole at the end of a line.
+# This fork of https://github.com/anomalyco/rune at fe9b5cfd keeps formula images in memory to
+# reduce idle CPU use. It also supports word wrapping for Korean text.
 rune = { git = "https://github.com/junetech/rune", rev = "77c13e2c09244f4355144b17c4b0b2d71c4262b1", features = ["native-file-dialog"] }
 rune-fs-watch = { git = "https://github.com/junetech/rune", rev = "77c13e2c09244f4355144b17c4b0b2d71c4262b1" }
 rune-json = { git = "https://github.com/junetech/rune", rev = "77c13e2c09244f4355144b17c4b0b2d71c4262b1" }
@@ -20,7 +19,8 @@ rune-kit = { git = "https://github.com/junetech/rune", rev = "77c13e2c09244f4355
 win32job = "2.1.0"
 windows = { version = "0.62", features = ["Win32_System_Com", "Win32_System_Registry", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 windows-registry = "0.6"
-# Not used directly. hayro at this revision does not compile with zune-jpeg 0.5.19.
+# This revision of hayro fails to compile with zune-jpeg 0.5.19. Pin the transitive dependency even
+# though Natjang does not use it directly.
 zune-jpeg = { version = "=0.5.17", default-features = false }
 
 [build-dependencies]

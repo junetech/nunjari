@@ -1,4 +1,5 @@
-//! The text viewer: line numbers, syntax colours, search and going to a line.
+//! The text viewer supports line numbers, syntax highlighting, search, and navigation by line
+//! number.
 
 use std::borrow::Cow;
 use std::cell::RefCell;
@@ -29,36 +30,36 @@ use crate::watch::Watch;
 
 /// The key of the list of lines.
 const LINES: &str = "lines";
-/// The keys of the match gone to last and of the word that a jump went to.
+/// Keys for the current search result and the SyncTeX target.
 const FOUND: &str = "found";
 const MARKED: &str = "marked";
-/// The room at both sides of a line, and between its number and its text, in points.
+/// Horizontal margins and the gap between each line number and its text, in points.
 const SIDE: f32 = 12.0;
 const GAP: f32 = 16.0;
 /// How many of the longest lines are measured to find the widest one.
 const MEASURED: usize = 8;
-/// How far below the top of the window to put a line that a jump goes to, in points.
+/// Vertical offset in points for the target line after a jump.
 const CONTEXT: f32 = 160.0;
 
-/// Matches of the search field, found again only after the text or the query has changed.
+/// Recompute search matches only when the query or text changes.
 #[derive(Default)]
 struct Search {
     revision: u64,
     query: String,
     /// Byte ranges in the whole text.
     matches: Vec<Range<usize>>,
-    /// The match gone to last.
+    /// The most recently selected search result.
     current: Option<usize>,
 }
 
-/// The text when its lines do not wrap, in points.
+/// Layout measurements in points for text without line wrapping.
 struct Wide {
-    /// The text, the size of its letters and the fonts that it was measured with.
+    /// Cache key for the text revision, font size, and font epoch.
     of: (u64, u32, u64),
     style: TextStyle,
     /// Where the text of a line starts.
     start: f32,
-    /// The width of the widest line, with its number and the room beside it.
+    /// Width of the widest measured line, including its line number and margins.
     width: f32,
 }
 
@@ -83,18 +84,18 @@ pub struct TextView {
     large: Option<u64>,
     /// The first line on screen.
     top: usize,
-    /// The width of the part of the window that shows the text. 0 before the first drawing.
+    /// Text viewport width. Zero until the first frame.
     room: f32,
-    /// The line and the part of it to scroll sideways to after the first drawing.
+    /// Pending horizontal scroll target specified by line number and byte range.
     aside: Option<(usize, Range<usize>)>,
     /// `None` while the lines wrap.
     wide: RefCell<Option<Wide>>,
     query: TextEdit,
     search: RefCell<Search>,
     line: TextEdit,
-    /// What a point of a PDF comes from, until the text is there to go to it.
+    /// Pending SyncTeX target from the PDF. Wait for the source text to load before scrolling.
     origin: Option<Origin>,
-    /// The number of the line gone to, and the word in it.
+    /// Target line and optional word range.
     marked: Option<(u32, Option<Range<usize>>)>,
     /// Exists for a Markdown file.
     markdown: Option<Rendered>,
@@ -208,7 +209,8 @@ impl TextView {
         let old = self.text.take();
         let (start, end) = old.as_ref().map_or((0, 0), |old| old.common(&new));
         let middle = new.count() - start - end;
-        // Lines that did not change keep their number and, until new colours arrive, their colours.
+        // Keep the IDs of unchanged lines and reuse their highlighting until the new highlighting
+        // is ready.
         let tail = self.ids.split_off(self.ids.len() - end);
         self.ids.truncate(start);
         self.ids
@@ -229,7 +231,7 @@ impl TextView {
         self.revision += 1;
     }
 
-    /// Names the elements of the text anew.
+    /// Assign new keys to the text view elements.
     pub fn rename(&mut self, key: String) {
         if let Some(r) = &mut self.markdown {
             r.rename(&key);
@@ -274,7 +276,7 @@ impl TextView {
         self.markdown.is_some() && !self.source
     }
 
-    /// Keeps the first line on screen there while all text gets `ratio` times as large.
+    /// Keep the first visible line in place when scaling the font size by `ratio`.
     pub fn resized(&mut self, ratio: f32, tx: &mut Tx) {
         match self.rendered() {
             Some(r) => r.resized(ratio, tx),
@@ -340,7 +342,7 @@ impl TextView {
         self.show_part(line, found.start - start..found.end - start, tx);
     }
 
-    /// Scrolls sideways to a part of a line that does not wrap.
+    /// Scroll horizontally to show the target range on an unwrapped line.
     fn show_part(&mut self, line: usize, part: Range<usize>, tx: &mut Tx) {
         if self.room == 0.0 {
             self.aside = Some((line, part));
@@ -363,12 +365,13 @@ impl TextView {
         tx.scroll_to_x(self.key.as_str(), to);
     }
 
-    /// Names a line for scrolling. Another text beside this one has lines with the same keys.
+    /// Build a scroll target that identifies the line within this document. Other documents can
+    /// reuse the same line key.
     fn path_of(&self, line: u32) -> String {
         format!("{}/{LINES}/{}", self.key, line_key(line))
     }
 
-    /// Goes to what a point of a PDF comes from, and marks it.
+    /// Jump to the source location that corresponds to a PDF position and highlight it.
     pub fn go_to(&mut self, origin: Origin, tx: &mut Tx) {
         self.origin = Some(origin);
         self.reach(tx);
@@ -387,7 +390,7 @@ impl TextView {
         let (line, word) = find_word(&origin, text.count(), |l| text.line(l));
         if let Some(&id) = self.ids.get(line) {
             self.marked = Some((id, word.clone()));
-            // A request to centre the line would do nothing before the first drawing.
+            // Rune cannot center the line before the first frame.
             let mut path = self.path_of(id);
             if let Some(word) = word {
                 path = format!("{path}/{MARKED}");
@@ -406,12 +409,13 @@ impl TextView {
     /// Puts a line, counted from 0, at the top of the window.
     pub fn scroll_to(&mut self, line: usize, tx: &mut Tx) {
         if let Some(&id) = self.ids.get(line).or(self.ids.last()) {
-            // The height of a line can be a fraction. A point further, the line before is surely gone.
+            // Offset the target by one point to hide the previous line even when line heights are
+            // fractional.
             tx.scroll_key_to(self.path_of(id), -1.0);
         }
     }
 
-    /// The line gone to, counted from 0, and the word in it.
+    /// Zero-based index of the target line and the matching word, if any.
     #[cfg(test)]
     pub fn marked(&self) -> Option<(usize, &str)> {
         let (id, word) = self.marked.as_ref()?;
@@ -437,7 +441,7 @@ impl TextView {
 
     pub fn on_key(&mut self, key: &KeyEvent, tx: &mut Tx) -> bool {
         if self.rendered().is_some() {
-            // Searching and line numbers belong to the source.
+            // Switch to Markdown source for Ctrl+F, Ctrl+G, or F3.
             if !matches!(key.key, Key::Command('f' | 'g') | Key::Function(3)) {
                 return false;
             }
@@ -547,7 +551,7 @@ impl TextView {
         root.child(self.bar(k, size)).child(viewport)
     }
 
-    /// Measures the text again only after it, its size or the fonts have changed.
+    /// Reuse the measurements until the text, font size, or font families change.
     fn measured(&self, document: &Text, digits: usize, size: f32, k: &Kit) -> Wide {
         let of = (self.revision, size.to_bits(), font_epoch());
         if let Some(wide) = self.wide.take().filter(|w| w.of == of) {
@@ -614,7 +618,7 @@ impl TextView {
                 let text = col().grow(1.0).min_w(0.0);
                 (row.px(SIDE).gap(GAP).child(number), text)
             }
-            // The number stays in sight, and the text goes on below it.
+            // Keep line numbers visible while the text scrolls horizontally behind them.
             false => {
                 let number = col().pl(SIDE).pr(GAP).fill(k.c.bg_base).child(number);
                 (row.pr(SIDE).child(number.sticky_left(0.0)), col().grow(1.0))

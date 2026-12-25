@@ -22,10 +22,10 @@ use crate::synctex::{self, Around};
 use crate::watch::Watch;
 use crate::words::{Area, Position, Words};
 
-/// Limit for the rendered pages kept. Only the pages on screen may exceed it.
+/// Memory budget for cached page images. Visible pages can exceed this budget.
 const CACHE_BYTES: u64 = 64 << 20;
 
-/// The button that shows the zoom and offers others.
+/// The zoom button shows the current zoom level and opens the zoom menu.
 pub const ZOOM: &str = "확대 비율";
 
 /// How often the pages move while a selection is dragged past the edge of the window.
@@ -44,7 +44,7 @@ struct Selection {
     /// clicks.
     from: (Position, Position),
     clicks: u32,
-    /// All of it.
+    /// Full range of the current selection.
     range: (Position, Position),
 }
 
@@ -58,7 +58,7 @@ impl Selection {
     }
 }
 
-/// A match of the search: its page, and its number there.
+/// A search result identified by page index and match index on that page.
 type Match = (usize, usize);
 
 pub struct Pdf {
@@ -86,7 +86,7 @@ pub struct Pdf {
     /// The pages on screen.
     shown: Range<usize>,
     images: HashMap<usize, Image>,
-    /// The text of the pages. Each page is read once something needs its text.
+    /// Extract text from each page on demand.
     words: Vec<Option<Words>>,
     /// The pages asked for last.
     asked: Vec<usize>,
@@ -94,20 +94,20 @@ pub struct Pdf {
     pointed: bool,
     on_text: bool,
     selection: Option<Selection>,
-    /// The button is down and selects.
+    /// The user is selecting text with the mouse button held down.
     selecting: bool,
     /// Copy the selection once all of its text has been read.
     copying: bool,
-    /// The pointer in the window while it is past the edge during a drag.
+    /// Pointer coordinates relative to the viewport during a drag outside it.
     pull: Option<(f32, f32)>,
     query: TextEdit,
     /// The query searched for last.
     searched: String,
-    /// Where the query is on each page, in bytes of its text.
+    /// Byte ranges of search matches on each page.
     found: Vec<Vec<Range<usize>>>,
-    /// The match gone to last.
+    /// The most recently selected search result.
     current: Option<Match>,
-    /// What a line of the source became: pages, and places on them.
+    /// PDF pages and regions that correspond to the selected source line.
     marked: Vec<(usize, Area)>,
     /// Go to the first of them once the size of the window is known.
     aiming: bool,
@@ -190,7 +190,7 @@ impl Pdf {
         self.marked.iter().any(|m| m.0 == page)
     }
 
-    /// Where a text is on the first page, in parts of the page.
+    /// Find the text on the first page and return its normalized coordinates.
     #[cfg(test)]
     pub fn first(&self, text: &str) -> Option<Area> {
         let words = self.words[0].as_ref()?;
@@ -246,7 +246,7 @@ impl Pdf {
         self.moved();
     }
 
-    /// Asks for the pages on screen, then for one page after and before them.
+    /// Request visible pages first. Add the next and previous pages if the cache budget permits.
     fn request(&mut self) {
         let Some(renderer) = &self.renderer else {
             return;
@@ -280,8 +280,9 @@ impl Pdf {
         self.request_words();
     }
 
-    /// Asks for the text that is needed: of the pages under the pointer, of the selection, and of
-    /// every page for a search, starting with the page on screen.
+    /// After pointer movement, request text for visible pages. Include all pages in the
+    /// selection. For a search, also request the remaining pages starting from the current
+    /// page.
     fn request_words(&mut self) {
         let Some(renderer) = &self.renderer else {
             return;
@@ -373,7 +374,7 @@ impl Pdf {
         }
     }
 
-    /// Whether the version of the file on screen may be another one than the last.
+    /// Whether the viewer is loading or reloading the PDF.
     pub fn is_reading(&self) -> bool {
         self.reading
     }
@@ -388,7 +389,8 @@ impl Pdf {
         std::mem::take(&mut self.replaced)
     }
 
-    /// The page at a point of the content, the place on it in points, and the words there.
+    /// Return the page, page coordinates in PDF points, and nearby words for a position in the
+    /// document.
     pub fn point(&self, x: f32, y: f32) -> Option<(usize, (f32, f32), Around)> {
         let (page, across, down) = self.layout.at(x, y)?;
         let size = self.sizes.get(page)?;
@@ -402,7 +404,7 @@ impl Pdf {
 
     /// Marks places, given in points of their pages, and goes to the first.
     pub fn mark(&mut self, areas: Vec<(usize, synctex::Area)>, tx: &mut Tx) {
-        // SyncTeX does not know that a table has been turned, and puts it beside its page.
+        // A rotated table can have SyncTeX coordinates outside the page.
         let part = |(page, a): (usize, synctex::Area)| {
             let &(w, h) = self.sizes.get(page)?;
             let part = [a[0] / w, a[1] / h, a[2] / w, a[3] / h];
@@ -414,7 +416,7 @@ impl Pdf {
         self.aim(tx);
     }
 
-    /// Goes to the first mark, unless the first drawing is still to report the size of the window.
+    /// Wait for the first frame to establish the viewport size before showing the first mark.
     fn aim(&mut self, tx: &mut Tx) {
         if !self.aiming || !self.drawn {
             return;
@@ -426,7 +428,7 @@ impl Pdf {
         }
     }
 
-    /// Puts a place in the middle of the window, unless it is on screen.
+    /// Center the target in the viewport unless it is already visible.
     fn reveal(&mut self, area: [f32; 4], tx: &mut Tx) {
         let place = |from: f32, to: f32, scroll: f32, size: f32| {
             if from >= scroll && to <= scroll + size {
@@ -519,7 +521,7 @@ impl Pdf {
         });
     }
 
-    /// Moves the pages while the pointer is past the edge, faster the further it is.
+    /// Scroll faster as the pointer moves farther beyond the viewport during a drag.
     fn pull(&mut self, tx: &mut Tx) -> bool {
         let Some((x, y)) = self.pull else {
             return false;
@@ -605,7 +607,8 @@ impl Pdf {
         self.request();
     }
 
-    /// Keeps what is at `at` in place, or else what is at the top.
+    /// Keep the point under the pointer fixed during zoom. If the pointer position is unknown,
+    /// preserve the top of the viewport.
     pub fn step(&mut self, by: Step, at: Option<(f32, f32)>, tx: &mut Tx) {
         let zoom = match by {
             Step::Larger => Zoom::Factor(step(self.layout.factor, true)),
@@ -619,7 +622,7 @@ impl Pdf {
         format!("{:.0}", self.layout.factor * 100.0)
     }
 
-    /// The zooms to choose from. The names are for [`Self::choose`].
+    /// Zoom levels for the menu. [`Self::choose`] parses the item identifiers as percentages.
     pub fn menu(&self) -> PopupMenu {
         let zooms = ZOOMS.map(|z| (z.to_string(), format!("{z}%")));
         PopupMenu::picker(zooms, &self.percent())
@@ -694,7 +697,8 @@ impl Pdf {
                     self.message = None;
                     // Old images stay on screen until the new ones are ready.
                     self.images.retain(|&p, _| p < sizes.len());
-                    // The text may be another one.
+                    // Discard the extracted text because the new PDF can contain different
+                    // text.
                     self.words = vec![None; sizes.len()];
                     self.asked.clear();
                     self.selection = None;
@@ -747,7 +751,7 @@ impl Pdf {
         }
     }
 
-    /// Names the elements of the PDF anew.
+    /// Assign new keys to the PDF view elements.
     pub fn rename(&mut self, key: String) {
         self.key = key;
     }
@@ -862,7 +866,7 @@ impl Pdf {
             let areas = words.areas(range).into_iter();
             marks.extend(areas.map(|a| mark(a, k.selection())));
         }
-        // Multiplied, black stays black. Painted over it, the colours would make the text paler.
+        // Multiply blending preserves black text. A translucent overlay would lighten the text.
         let all = || el().absolute(0.0, 0.0).size(size.0, size.1);
         (!marks.is_empty()).then(|| all().blend_mode(BlendMode::Multiply).children(marks))
     }

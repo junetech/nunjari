@@ -1,4 +1,4 @@
-//! Chooses the font for text or for code by its name. The window shows the chosen one at once.
+//! Preview and select a body or code font by name.
 
 use std::borrow::Cow;
 
@@ -8,9 +8,9 @@ use rune_kit::Kit;
 
 use crate::choice::{About, Choice, find};
 
-/// Stands for Rune's own font.
+/// An empty name selects the default font.
 const DEFAULT: &str = "";
-/// The first of these that is installed is Rune's own font for code.
+/// Rune uses the first installed font in this list for code.
 const CODE: [&str; 3] = ["Cascadia Mono", "Consolas", "Courier New"];
 /// The Korean names of the fonts that come with Windows. Rune knows only the English ones.
 const KOREAN: [(&str, &str); 9] = [
@@ -52,11 +52,11 @@ fn name(font: &str) -> Cow<'_, str> {
     }
 }
 
-/// What the user has to know about a font. `own` is that of Rune.
+/// Return the default font name or a note about missing Hangul support.
 fn beside(font: &str, own: &str) -> String {
     match font {
         DEFAULT => own.to_owned(),
-        // Another font draws it then.
+        // Rune uses a fallback font for missing glyphs.
         _ if family_maps(font, '가') == Some(false) => "한글 없음".to_owned(),
         _ => String::new(),
     }
@@ -68,9 +68,9 @@ pub fn shown(font: Option<&str>) -> Cow<'_, str> {
 }
 
 pub struct Fonts {
-    /// The font is for code, not for all other text.
+    /// True for the code font picker and false for the body font picker.
     pub code: bool,
-    /// The font before the user started to choose.
+    /// The font in use before the picker opened.
     pub was: Option<String>,
     pub list: Choice,
     /// Every font that can be chosen.
@@ -95,13 +95,13 @@ impl Fonts {
     /// Searches for a new query, and chooses the best match.
     pub fn search(&mut self) {
         let query = &self.list.query.text;
-        // Without one, the font from before.
+        // For an empty query, select the original font.
         let was = query.trim().is_empty().then_some(self.was.as_deref());
         let found = find(&self.all, query, name);
         self.list.show(found, was.map(|w| w.unwrap_or(DEFAULT)));
     }
 
-    /// The font that is chosen, or the one from before when no name matches.
+    /// Return the selected font, or the original font if no name matches.
     pub fn chosen(&self) -> Option<String> {
         match self.list.chosen() {
             Some(font) => (font != DEFAULT).then(|| font.to_owned()),

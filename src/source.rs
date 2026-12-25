@@ -47,7 +47,7 @@ impl Location {
         Location::Local(std::path::absolute(&path).unwrap_or(path))
     }
 
-    /// `None` when `host` can't be the name of a server, or `path` does not start from the top.
+    /// Return None if the host name is invalid or the remote path is not absolute.
     pub fn remote(host: &str, path: &str) -> Option<Self> {
         let named = !host.is_empty()
             // It would be an option of `ssh`.
@@ -60,8 +60,8 @@ impl Location {
         })
     }
 
-    /// Whether to list a folder. A server is not asked: a path there names a folder when it ends
-    /// with `/` or its last part has no dot.
+    /// Determine whether the path names a directory. For remote paths, infer this from a trailing
+    /// slash or a final component without a dot.
     pub fn is_folder(&self) -> bool {
         match self {
             Location::Local(path) => path.is_dir(),
@@ -135,7 +135,8 @@ impl Location {
         }
     }
 
-    /// Whether both name the same file. Windows does not tell capital letters from small ones.
+    /// Compare local paths without regard to ASCII case. Compare remote paths and host names
+    /// exactly.
     pub fn same(&self, other: &Self) -> bool {
         match (self, other) {
             (Location::Local(a), Location::Local(b)) => {
@@ -145,7 +146,7 @@ impl Location {
         }
     }
 
-    /// Follows the `.` and `..` in a path, so that a file has one path however it is reached.
+    /// Try to make local paths absolute. Resolve . and .. in remote paths.
     pub fn normal(self) -> Self {
         match self {
             Location::Local(path) => Location::Local(std::path::absolute(&path).unwrap_or(path)),
@@ -186,12 +187,11 @@ fn message(e: std::io::Error) -> String {
     }
 }
 
-/// Reads a file unless it is the one `loaded` before or larger than `limit`.
+/// Skip the read if the file stamp matches `loaded` or the file exceeds `limit`.
 pub fn load(at: &Location, loaded: Option<Stamp>, limit: Option<u64>) -> Result<Loaded, String> {
     match at {
         Location::Local(path) => {
-            // Taken before reading: a write in between leaves an old stamp, and its event reads
-            // again.
+            // Read the stamp before the contents so a concurrent write can trigger another read.
             let stamp = stamp(path)?;
             if loaded == Some(stamp) {
                 return Ok(Loaded::Same);

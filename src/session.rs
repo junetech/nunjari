@@ -1,5 +1,4 @@
-//! Remembers the open tabs between two runs. The file holds paths and places, never the text of a
-//! document.
+//! Save open tabs across sessions. Store paths and reading positions, never document contents.
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::channel;
@@ -9,7 +8,7 @@ use rune_json::{Value, json};
 
 use crate::source::Location;
 
-/// A drive that does not answer within this time does not hold up the start.
+/// Maximum time to wait for file checks during startup.
 const LONGEST_CHECK: Duration = Duration::from_millis(300);
 
 /// Where the reader was in a document.
@@ -43,7 +42,7 @@ pub struct Saved {
     pub place: Place,
 }
 
-/// The tabs of a half of the window, or of all of it.
+/// Tabs and active tab index for one pane.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Tabs {
     pub tabs: Vec<Saved>,
@@ -53,11 +52,11 @@ pub struct Tabs {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Session {
     pub folder: Option<Location>,
-    /// At most two, of which none is empty.
+    /// Up to two nonempty panes.
     pub halves: Vec<Tabs>,
-    /// The half that had the keys.
+    /// Index of the pane that had keyboard focus.
     pub half: usize,
-    /// The part of the width that the left half has.
+    /// Fraction of the document area assigned to the left pane.
     pub ratio: f32,
 }
 
@@ -72,14 +71,15 @@ impl Default for Session {
     }
 }
 
-/// The file of the session. `None` when Windows does not name the folder.
+/// Path to session.json. Return None if LOCALAPPDATA is missing or empty.
 pub fn file() -> Option<PathBuf> {
     let folder = std::env::var_os("LOCALAPPDATA").filter(|f| !f.is_empty())?;
     Some(Path::new(&folder).join("Natjang").join("session.json"))
 }
 
 impl Session {
-    /// The session in `file`, or an empty one when there is none or it can't be understood.
+    /// Load the session from `file`. If the file is missing, unreadable, or invalid, return an
+    /// empty session.
     pub fn read(file: &Path) -> Self {
         let text = std::fs::read_to_string(file).unwrap_or_default();
         Self::parse(&text).unwrap_or_default()
@@ -97,7 +97,7 @@ impl Session {
         let active = |half: usize| self.halves.get(half).map_or(0, |h| h.active) as u64;
         json!({
             "folder": self.folder.as_ref().and_then(write_location),
-            // Before there were halves, the file held only these two.
+            // Keep active and tabs at the top level for compatibility with older session files.
             "active": active(0),
             "tabs": tabs(0),
             "right": { "active": active(1), "tabs": tabs(1) },
@@ -129,7 +129,7 @@ impl Session {
         Some(session.without_empty())
     }
 
-    /// Leaves out a half without tabs.
+    /// Remove empty panes and adjust the active tab and pane indices.
     fn without_empty(mut self) -> Self {
         if self.halves.first().is_some_and(|h| h.tabs.is_empty()) {
             self.half = 0;
@@ -142,8 +142,8 @@ impl Session {
         self
     }
 
-    /// Leaves out the files of this computer that no longer exist. A file on a drive that is not
-    /// there or does not answer stays, and so does every file on a server.
+    /// Remove tabs for missing local files. Keep remote tabs and tabs on drives that are
+    /// unavailable or slow to respond.
     pub fn without_missing(mut self) -> Self {
         let (tx, rx) = channel();
         let mut paths: Vec<(Option<(usize, usize)>, PathBuf)> = Vec::new();
@@ -160,7 +160,8 @@ impl Session {
         let mut waiting = 0;
         for (i, path) in paths {
             let tx = tx.clone();
-            // A thread for each file: one slow drive must not hide the answers of the others.
+            // Check each file on a separate thread so one slow drive does not block the other
+            // checks.
             let spawned = std::thread::Builder::new().spawn(move || {
                 let _ = tx.send((i, is_missing(&path)));
             });
@@ -223,7 +224,7 @@ fn real(value: &Value, key: &str) -> Option<f64> {
     Some(number).filter(|n| n.is_finite())
 }
 
-/// `None` for a path that is not Unicode, which JSON can't hold.
+/// Return None if the path cannot be represented as a Unicode string.
 fn write_location(at: &Location) -> Option<Value> {
     Some(match at {
         Location::Local(path) => json!({ "path": path.to_str()? }),
@@ -361,8 +362,8 @@ mod tests {
             std::fs::write(&file, text).unwrap();
             assert_eq!(Session::read(&file), Session::default(), "{text}");
         }
-        // One tab that can't be understood does not cost the others. `ssh` would read the host of
-        // the second one as an option.
+        // Skip invalid tabs and restore the rest. The second host name starts with a dash, so SSH
+        // would treat it as an option.
         let text = r#"{"tabs":[{"at":{}},{"at":{"host":"-oX","path":"/a"}},
             {"at":{"path":"C:\\a.txt"},"place":{"line":-1}}],"active":9}"#;
         std::fs::write(&file, text).unwrap();
@@ -375,7 +376,7 @@ mod tests {
             assert_eq!(half.tabs, [tab]);
         };
         only();
-        // Nor does a half without tabs.
+        // Ignore panes with no tabs.
         let tab = r#"{"at":{"path":"C:\\a.txt"}}"#;
         for text in [
             format!(r#"{{"tabs":[],"right":{{"tabs":[{tab}]}},"half":1,"ratio":7}}"#),

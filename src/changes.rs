@@ -1,5 +1,5 @@
-//! The changes of a Git work tree that are not committed. Git runs on short-lived threads, and
-//! only when the tab opens, when the window gets the focus again, or when the user asks.
+//! Show uncommitted changes in a Git worktree. Run Git on short-lived threads when the tab opens,
+//! the window regains focus, or the user requests an update.
 
 use std::os::windows::process::CommandExt;
 use std::process::{Command, Stdio};
@@ -18,16 +18,16 @@ use crate::look::{scroll_style, sized};
 use crate::source::Location;
 use crate::ssh::{self, CREATE_NO_WINDOW};
 
-/// Narrower than this, both sides are shown in one column.
+/// Use a single column when the diff view is narrower than this width.
 const SPLIT_WIDTH: f32 = 700.0;
 /// The size that `DiffView` gives to code, in points of the screen.
 pub const FONT: f32 = 13.0;
 /// Unchanged lines around a change, as Git shows.
 const CONTEXT: u32 = 3;
-/// Where the first line after hidden lines goes, in points below the top. The row of the hidden
-/// lines is higher than this at every size of text, so it stays the first row on screen.
+/// Offset below the top of the view for the first line after a collapsed section. Keep the expand
+/// control visible above that line.
 const GAP: f32 = 24.0;
-/// Where the line of a change lands: below the name of its file, with some room.
+/// Vertical offset for the target line. Leave room for the file header.
 const LANDING: f32 = 64.0;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -49,16 +49,16 @@ pub enum Other {
 
 #[derive(Debug)]
 struct Report {
-    /// The top folder of the work tree. The paths below are relative to it.
+    /// Root of the Git worktree. File paths are relative to this directory.
     top: Location,
     files: Vec<FileDiff>,
     others: Vec<(Other, String)>,
 }
 
 enum Message {
-    /// The number of the request, and its answer.
+    /// Request ID and the result of the Git query.
     Report(u64, Result<Report, String>),
-    /// The whole new text of a file. The number is that of the files on screen.
+    /// The file list revision, file index, and optional contents of the file after the change.
     Text(u64, usize, Option<String>),
 }
 
@@ -78,9 +78,9 @@ struct Place {
 pub struct Changes {
     root: Location,
     scope: Scope,
-    /// The user wants the sides next to each other.
+    /// Whether the user selected a side-by-side diff.
     split: bool,
-    /// The window has room for that.
+    /// Whether the view is wide enough for two columns.
     wide: bool,
     top: Location,
     state: DiffState,
@@ -90,9 +90,9 @@ pub struct Changes {
     loaded: bool,
     /// The change that the user went to last.
     stepped: Option<DiffLine>,
-    /// The number of the last request.
+    /// ID of the most recent request.
     request: u64,
-    /// The number of the last answer.
+    /// ID of the most recent response.
     #[cfg(test)]
     answered: u64,
     /// Counts the changes of the file list.
@@ -176,7 +176,7 @@ impl Changes {
         }
     }
 
-    /// Asks Git again. What is on screen stays until the answer arrives.
+    /// Refresh the diff. Keep the current content visible until Git responds.
     pub fn refresh(&mut self) {
         self.request += 1;
         let (n, root, scope) = (self.request, self.root.clone(), self.scope);
@@ -210,13 +210,13 @@ impl Changes {
                             self.state.attach_file_text(file, text);
                         }
                         None => {
-                            // The file has changed since.
+                            // Refresh the diff if Git cannot supply matching file contents.
                             self.state.fail_file_text(file);
                             self.refresh();
                         }
                     }
                 }
-                // Answers to an earlier question.
+                // Ignore stale responses.
                 Message::Report(..) | Message::Text(..) => {}
             }
         }
@@ -294,7 +294,7 @@ impl Changes {
             .map(|p| (p.path, p.line.map_or(0, |(l, _)| l.line)))
     }
 
-    /// The line number of the change gone to last, and the key of its row.
+    /// Line number and row key of the most recently selected change.
     #[cfg(test)]
     pub fn stepped(&mut self) -> Option<(u32, String)> {
         let line = self.stepped?;
@@ -359,8 +359,8 @@ impl Changes {
             })
         };
         let rows = state.visible_rows();
-        // The change gone to last counts as the place while it is on screen, because the last
-        // change may not reach the top of the window.
+        // Use the most recently selected change as the navigation anchor while it is visible. The
+        // last change may be too close to the end to scroll to the top.
         let last = self.stepped.filter(|l| rows.clone().any(|r| shows(r, l)));
         let last = last.and_then(|l| starts.iter().position(|s| *s == l));
         let next = match last {
@@ -389,13 +389,13 @@ impl Changes {
         self.refresh();
     }
 
-    /// Goes back to the place, also when the size of the text has changed.
+    /// Restore the scroll position after a refresh or font size change.
     pub fn resized(&mut self, tx: &mut Tx) {
         let place = self.place();
         self.go(place, tx);
     }
 
-    /// Whether a long line goes on in the next line of the window.
+    /// Enable or disable line wrapping in the diff view.
     pub fn set_wrap(&mut self, wrap: bool) {
         self.state.set_wrap(wrap);
     }
@@ -417,7 +417,7 @@ impl Changes {
     }
 
     pub fn on_key(&mut self, key: &KeyEvent, tx: &mut Tx) -> bool {
-        // These also work while a Korean input method takes the letters.
+        // These shortcuts also work when a Korean input method is active.
         match key.key {
             Key::Function(7) => self.step(!key.mods.shift, tx),
             Key::Function(8) => {
@@ -550,7 +550,7 @@ pub fn status_name(status: FileStatus) -> &'static str {
 
 type Output = Result<Vec<u8>, String>;
 
-/// Runs Git once for each list of arguments. On a server one connection serves them all.
+/// Run Git once per argument list. Reuse a single SSH connection for all commands in this batch.
 fn git(at: &Location, calls: &[Vec<&str>]) -> Vec<Output> {
     let mut options = vec!["--no-pager", "--no-optional-locks"];
     options.extend(["-c", "core.quotePath=false"]);
@@ -576,8 +576,8 @@ fn git(at: &Location, calls: &[Vec<&str>]) -> Vec<Output> {
             calls.iter().map(run).collect()
         }
         Location::Remote { host, path } => {
-            // Base64 keeps each output on a line of its own, and the last letter tells that Git
-            // succeeded.
+            // Append an x to each successful command's output before Base64 encoding. Send each
+            // encoded result on a separate line.
             options.push(path);
             let mut script = String::new();
             for args in calls {
@@ -717,8 +717,8 @@ fn read(at: &Location, scope: Scope) -> Result<Report, String> {
     Ok(Report { top, files, others })
 }
 
-/// The new side of `shown`, from a diff that includes every unchanged line. `None` when the file
-/// has changed since `shown` was read.
+/// Reconstruct the new file from a full diff. Return `None` if the changed lines differ from
+/// the displayed diff or reconstruction fails.
 fn whole_text(at: &Location, scope: Scope, shown: &FileDiff) -> Option<String> {
     let paths: Vec<String> = [&shown.old_path, &shown.new_path]
         .into_iter()
@@ -739,8 +739,8 @@ fn whole_text(at: &Location, scope: Scope, shown: &FileDiff) -> Option<String> {
     file.text(Side::New).map(str::to_owned)
 }
 
-/// Marks each changed word. The parser marks everything from the first to the last of them, and
-/// nothing in a long line.
+/// Mark changed words individually. The parser can merge separate changes into one range or skip
+/// highlighting on long lines.
 fn mark_words(files: &mut [FileDiff]) {
     for hunk in files.iter_mut().flat_map(|f| &mut f.hunks) {
         for i in 0..hunk.lines.len() {
@@ -858,7 +858,7 @@ pub mod tests {
         let conflict = (Other::Conflict, "충돌.txt".to_owned());
         assert_eq!(all.others, std::slice::from_ref(&untracked));
 
-        // Every line that Git wrote, except the hashes, comes back from what is shown.
+        // Check that the displayed diff reproduces the Git output except for the hashes.
         let shown: String = all.files.iter().map(FileDiff::patch).collect();
         let written = diff(&at(&dir.0), Scope::All, &[]).unwrap();
         let written = written.lines().filter(|l| !l.starts_with("index "));

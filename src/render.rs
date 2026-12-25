@@ -1,7 +1,6 @@
 //! Loads the PDF and renders pages on one background thread.
 //!
-//! The thread sleeps on a condition variable while it has nothing to do, so an idle window costs
-//! no CPU time.
+//! The render thread waits on a condition variable when it has no work. It does not poll for jobs.
 
 use std::ops::ControlFlow;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -17,7 +16,7 @@ use hayro::{PixmapSettings, RenderCache, RenderSettings};
 use crate::source::{self, Loaded, Location, RETRY, SETTLE, Stamp};
 use crate::words::Words;
 
-/// How long to read text before handing over what there is, so that pages are drawn in between.
+/// Time limit for each batch of text extraction so that rendering can resume between batches.
 const SHARE: Duration = Duration::from_millis(50);
 
 /// One page to render, `width` device pixels wide. `document` guards against a page number of a
@@ -51,7 +50,7 @@ pub enum Event {
     },
     /// The file is the one loaded before.
     Same,
-    /// The file can't be read. An earlier document stays usable.
+    /// The read failed. Keep the previous document available.
     Failed(String),
 }
 
@@ -60,7 +59,7 @@ struct Queue {
     reload: bool,
     jobs: Vec<Job>,
     running: Option<Job>,
-    /// The document and its pages whose text is wanted, the last one first.
+    /// Document ID and stack of pages awaiting text extraction. Process the last entry first.
     texts: (u64, Vec<usize>),
 }
 
@@ -121,8 +120,8 @@ impl Renderer {
         }
     }
 
-    /// Replaces the pages whose text is wanted, most urgent first. They wait until every page is
-    /// rendered.
+    /// Replace the text extraction queue, with the highest priority page first. Pending render
+    /// jobs take priority over text extraction.
     pub fn set_texts(&self, document: u64, mut pages: Vec<usize>) {
         pages.reverse();
         let mut queue = self.shared.lock();
@@ -143,7 +142,7 @@ struct Output {
 }
 
 impl Output {
-    /// Breaks once the window has gone.
+    /// Exit the loop when the window closes.
     fn send(&self, event: Event) -> ControlFlow<()> {
         if self.tx.send(event).is_err() {
             return ControlFlow::Break(());
@@ -241,7 +240,7 @@ impl Worker {
                 queue.texts.1.pop()
             };
             let Some(page) = page else { break };
-            // A page that can't be read has no text.
+            // Use an empty text result if extraction fails for this page.
             let words = catch_unwind(AssertUnwindSafe(|| Words::of(pdf, page, &cache)));
             pages.push((page, words.ok().flatten().unwrap_or_default()));
         }
@@ -295,7 +294,7 @@ impl Worker {
         self.settle = true;
         let failed = self.retry.map_or(0, |(_, n)| n);
         let last = failed == RETRY.len();
-        // A build may still be writing the file: insist on a complete one until the last attempt.
+        // A build may still be in progress. Require an end-of-file marker until the final attempt.
         match read(&self.at, self.loaded, has_document && !last) {
             Ok(None) => {
                 self.retry = None;
@@ -436,7 +435,7 @@ pub mod tests {
 
     impl TempDir {
         pub fn new(name: &str) -> Self {
-            // Tests run at the same time, and one must not delete the folder of another.
+            // Use a separate temporary directory for each concurrent test.
             static COUNT: AtomicUsize = AtomicUsize::new(0);
             let (id, n) = (std::process::id(), COUNT.fetch_add(1, Ordering::Relaxed));
             let dir = std::env::temp_dir().join(format!("natjang-{name}-{id}-{n}"));

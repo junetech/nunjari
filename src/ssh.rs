@@ -1,5 +1,4 @@
-//! Runs commands on a server with the `ssh.exe` of Windows, which uses the keys and the settings
-//! that the user already has.
+//! Run remote commands with Windows OpenSSH and the user's existing SSH keys and configuration.
 
 use std::os::windows::io::AsRawHandle;
 use std::os::windows::process::CommandExt;
@@ -31,7 +30,7 @@ pub fn command(host: &str, script: &str, args: &[&str]) -> Command {
     command
 }
 
-/// One word for the shell. Without this a file name could run as a command.
+/// Quote the argument as a single shell word so the shell treats the file name as data.
 pub fn quote(word: &str) -> String {
     format!("'{}'", word.replace('\'', r"'\''"))
 }

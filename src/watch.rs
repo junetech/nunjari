@@ -1,5 +1,5 @@
-//! Notices changes to files without polling: through Windows on this computer, and through a
-//! small program over one `ssh` connection on a server.
+//! Watch local files through Windows notifications. Each server uses one SSH connection. The
+//! server script polls every five seconds if it cannot use notifications.
 //!
 //! The `notify` crate is not used: on Windows it wakes up every 100 ms for each watcher.
 
@@ -85,16 +85,16 @@ fn local(path: &Path, changed: impl Fn() + Send + 'static) -> rune_fs_watch::Res
     Ok(watcher)
 }
 
-/// Chooses between change notifications and, where there are none, a look every five seconds.
+/// Use change notifications when available. Otherwise, check file status every five seconds.
 const SCRIPT: &str = include_str!("watch.sh");
 const PROGRAM: &str = include_str!("watch.py");
-/// Files opened or closed within this time change the connection once.
+/// Group file opens and closes within this interval to avoid repeated reconnects.
 const GATHER: Duration = Duration::from_millis(300);
 const LONGEST_WAIT: Duration = Duration::from_secs(60);
 
-/// One connection for each server, which reports the changes of every file open from it.
+/// Each server uses one SSH connection to monitor all watched files.
 static SERVERS: Mutex<BTreeMap<String, Arc<Server>>> = Mutex::new(BTreeMap::new());
-/// Since when the window is hidden. Nothing connects meanwhile.
+/// Time when the window became hidden. Pause reconnection attempts while it remains hidden.
 static HIDDEN: Mutex<Option<Instant>> = Mutex::new(None);
 
 #[derive(Default)]
@@ -109,7 +109,7 @@ struct State {
     next_id: u64,
     /// Counts the changes of `files`, and the other reasons to connect again.
     version: u64,
-    /// The number of the connection that exists or ended last.
+    /// ID of the current or most recent connection.
     connection: u64,
     connected: bool,
 }
@@ -145,7 +145,7 @@ pub fn set_visible(visible: bool) {
     for server in lock(&SERVERS).values() {
         let mut state = lock(&server.state);
         if long || !state.connected {
-            // The computer may have slept, and `ssh` takes long to notice a dead connection.
+            // After the computer wakes from sleep, SSH can take time to detect a lost connection.
             state.version += 1;
         }
         drop(state);

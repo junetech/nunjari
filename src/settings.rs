@@ -1,4 +1,4 @@
-//! What the user chose, in `settings.json`. The user can edit the file as well.
+//! Read and write user preferences in `settings.json`.
 
 use std::io::{ErrorKind, Result};
 use std::path::PathBuf;
@@ -8,28 +8,29 @@ use rune_json::{Value, json};
 use crate::look::{Break, FONTS, SIZES, Size, Theme};
 use crate::session::replace;
 
-/// Tells editors what the file can hold. It lies beside the file, which names it.
+/// Editors use this schema to validate `settings.json`. Natjang writes both files to the same
+/// directory.
 const SCHEMA: &str = include_str!("settings.schema.json");
 const SCHEMA_FILE: &str = "settings.schema.json";
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Settings {
     pub theme: Theme,
-    /// The font for all text but code. `None` is Rune's own.
+    /// Body font. `None` selects the default font.
     pub text_font: Option<String>,
     pub code_font: Option<String>,
-    /// Long lines of a text file and of the changes go on in the next line of the window.
+    /// Wrap long lines in text files, Markdown source, and Git diffs.
     pub word_wrap: bool,
-    /// Where a line can end in Korean text.
+    /// Line break option for Korean text.
     pub korean_break: Break,
-    /// The text of rendered Markdown.
+    /// Font size for rendered Markdown.
     pub document: Size,
-    /// The lines of a text file and of the changes.
+    /// Font size for text files, Markdown source, and Git diffs.
     pub code: Size,
 }
 
 impl Default for Settings {
-    /// The sizes at which Rune draws these by itself, and its lines.
+    /// Default theme, fonts, font sizes, and line break settings.
     fn default() -> Self {
         Settings {
             theme: Theme::System,
@@ -58,7 +59,8 @@ impl Settings {
         }
     }
 
-    /// The fonts for text and for code, as Rune takes them. Its own draw what the chosen ones lack.
+    /// Build the font family lists for Rune. Use the default fonts as fallbacks for missing
+    /// glyphs.
     pub fn families(&self) -> (String, String) {
         let list = |font: &Option<String>, own: &str| match font {
             Some(font) => format!("\"{font}\", {own}"),
@@ -71,7 +73,8 @@ impl Settings {
     }
 
     fn text(&self) -> String {
-        // As the user would write it: 10.4 has other digits after them as `f64`.
+        // Convert through the decimal string to avoid extra digits when saving values such as
+        // 10.4.
         let points = |p: f32| p.to_string().parse::<f64>().unwrap_or_default();
         let size = |s: Size| json!({ "now": points(s.now), "default": points(s.default) });
         let value = json!({
@@ -88,8 +91,8 @@ impl Settings {
         text.unwrap_or_else(|_| value.to_string()) + "\n"
     }
 
-    /// The settings in a file, and the names of what can't be used, which stays at its default. An
-    /// error with the line when the file can't be understood.
+    /// Return the settings and the names of invalid or unknown fields. Use defaults for invalid
+    /// fields. If parsing fails, return the line number.
     fn parse(text: &str) -> std::result::Result<(Self, Vec<String>), usize> {
         let text = text.trim_start_matches('\u{feff}');
         let value = rune_json::parse_owned(text).map_err(|e| e.line)?;
@@ -119,7 +122,7 @@ impl Settings {
     }
 }
 
-/// Whether there was a value to set.
+/// Assign the value if present and return `true` on assignment.
 fn set<T>(to: &mut T, value: Option<T>) -> bool {
     value.map(|v| *to = v).is_some()
 }
@@ -128,13 +131,13 @@ fn read_font(value: &Value) -> Option<Option<String>> {
     if value.is_null() {
         return Some(None);
     }
-    // These would end the name in the list of fonts that Rune reads.
+    // Exclude control characters, quotes, and backslashes from quoted font family names.
     let odd = |c: char| c.is_control() || matches!(c, '"' | '\\');
     let font = value.as_str()?;
     (!font.trim().is_empty() && !font.contains(odd)).then(|| Some(font.to_owned()))
 }
 
-/// Without a size for now, text starts at the default.
+/// Use the default font size if the `now` field is absent.
 fn read_size(value: &Value, own: Size) -> Option<Size> {
     let (mut now, mut default) = (None, own.default);
     for (name, value) in value.as_object()? {
@@ -154,7 +157,8 @@ fn read_size(value: &Value, own: Size) -> Option<Size> {
     })
 }
 
-/// `~/.config/natjang/settings.json`. `XDG_CONFIG_HOME` can name a folder in place of `~/.config`.
+/// Use `~/.config/natjang/settings.json` unless `XDG_CONFIG_HOME` specifies an absolute
+/// configuration directory.
 pub fn file() -> Option<PathBuf> {
     let named = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from);
     let folder = match named.filter(|f| f.is_absolute()) {
@@ -164,11 +168,11 @@ pub fn file() -> Option<PathBuf> {
     Some(folder.join("natjang").join("settings.json"))
 }
 
-/// What is in the file.
+/// Parsed settings and an optional diagnostic message.
 pub struct Read {
-    /// `None` when the file can't be understood.
+    /// `None` if the file cannot be read or parsed.
     pub settings: Option<Settings>,
-    /// What is wrong with the file, for the user.
+    /// Message for the user about a problem with the file.
     pub problem: Option<String>,
 }
 
@@ -205,30 +209,30 @@ fn read(bytes: &[u8]) -> Read {
     }
 }
 
-/// The file on the disk.
+/// The settings file on disk.
 pub struct Store {
     file: PathBuf,
-    /// What the file held when it was last read or written.
+    /// File contents from the most recent read or write.
     held: Vec<u8>,
 }
 
 impl Store {
-    /// Without a file, writes one that the user can edit.
+    /// Create a settings file with the default values if the file does not exist.
     pub fn open(file: PathBuf) -> Self {
         let held = Vec::new();
         let mut store = Store { file, held };
         if store.file.exists() {
-            // Only editors need it.
+            // Ignore errors because only editors use the schema.
             let _ = store.write_schema();
         } else {
-            // A folder that can't be written leaves the settings as they are for this time.
+            // If the folder is not writable, keep the settings in memory only.
             let _ = store.write(&Settings::default());
             store.held.clear();
         }
         store
     }
 
-    /// Reads the file if it is not as it was read or written last.
+    /// Read the file and parse it only if its contents have changed.
     pub fn read(&mut self) -> Option<Read> {
         let bytes = match std::fs::read(&self.file) {
             Ok(bytes) => bytes,
@@ -247,7 +251,8 @@ impl Store {
         Some(read(&self.held))
     }
 
-    /// The file for the user to edit, also when something in it is wrong. It may have been deleted.
+    /// Return the path for the editor. Recreate the file if missing and preserve any invalid
+    /// contents.
     pub fn file_to_edit(&mut self, settings: &Settings) -> Result<PathBuf> {
         if !self.file.exists() {
             self.write(settings)?;
@@ -255,7 +260,7 @@ impl Store {
         Ok(self.file.clone())
     }
 
-    /// Writes the settings. A file with something wrong in it is copied first.
+    /// Back up an invalid settings file before saving the new settings.
     pub fn write(&mut self, settings: &Settings) -> Result<()> {
         match std::fs::read(&self.file) {
             Ok(old) if read(&old).problem.is_some() => {
@@ -321,7 +326,7 @@ mod tests {
         );
         assert!(text.contains("\"default\": 10.4"), "{text}");
         assert!(text.contains("\"textFont\": null"), "{text}");
-        // The user edits the file, with an editor that marks it as UTF-8.
+        // Simulate an editor that adds a UTF-8 byte order mark.
         std::fs::write(&file, "\u{feff}{\"theme\":\"light\"}").unwrap();
         let read = store.read().unwrap();
         assert_eq!(read.settings.unwrap().theme, Theme::Light);
@@ -381,12 +386,13 @@ mod tests {
         store.write(&Settings::default()).unwrap();
         let bad = dir.0.join("settings.json.bad");
         assert_eq!(std::fs::read_to_string(&bad).unwrap(), "{ mine");
-        // Only a wrong file takes the place of the last wrong one.
+        // A normal save must preserve the previous backup.
         store.write(&Settings::default()).unwrap();
         assert_eq!(std::fs::read_to_string(&bad).unwrap(), "{ mine");
     }
 
-    /// The schema and the code that reads the file say the same.
+    /// Compare the schema and Rust definitions for field names, defaults, allowed values, and
+    /// font size limits.
     #[test]
     fn the_schema_is_right() {
         let schema = rune_json::parse_owned(SCHEMA).unwrap();

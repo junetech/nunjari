@@ -1,5 +1,5 @@
-//! Chooses a folder on a server: first the server, then a folder at a time. Each folder is read over
-//! a new connection, and only when the user goes there.
+//! Choose a server, then browse its folders. Open a new SSH connection for each uncached listing
+//! and each refresh.
 
 use std::collections::HashMap;
 use std::io;
@@ -17,8 +17,8 @@ use crate::ssh;
 const HOST: &str = "server name";
 const PATH: &str = "server path";
 
-/// Prints the path of the folder that `$1` names, from the home folder, and what is in it, with the
-/// type before each name. A file stands for the folder that it is in.
+/// Print the absolute directory path, then each entry's type and name. If the argument names a
+/// file, list its parent directory.
 const FIND: &str = r#"at=${1:-.}
 [ -f "$at" ] && at=$(dirname -- "$at")
 cd -- "$at" || exit 1
@@ -45,7 +45,7 @@ pub struct Servers {
     name: TextEdit,
     path: TextEdit,
     message: Option<String>,
-    /// The number of the last request. Answers to earlier ones are dropped.
+    /// ID of the latest request. Ignore responses to earlier requests.
     request: u64,
     /// Counts the changes of the list.
     revision: u64,
@@ -55,7 +55,7 @@ pub struct Servers {
 }
 
 impl Servers {
-    /// Starts with the servers, or with the folder that was on screen last.
+    /// Show the server list or reopen the last folder viewed on a server.
     pub fn open(last: Option<(String, String)>, wake: Wake) -> Self {
         let (tx, rx) = channel();
         let mut servers = Servers {
@@ -162,7 +162,7 @@ impl Servers {
         self.revision += 1;
     }
 
-    /// Takes the answers that have arrived. Returns whether something changed.
+    /// Process pending responses and report whether the view changed.
     pub fn poll(&mut self) -> bool {
         let mut changed = false;
         while let Ok((request, found)) = self.rx.try_recv() {
@@ -181,7 +181,7 @@ impl Servers {
         changed
     }
 
-    /// The folder above comes first, except at the top.
+    /// List the parent directory first unless the current directory is the root.
     fn rows(&self) -> usize {
         self.shown
             .as_ref()
@@ -393,7 +393,7 @@ pub fn find(host: &str, path: &str) -> Result<Found, String> {
     })
 }
 
-/// The names of the servers in the settings of `ssh`, without patterns.
+/// Literal host names from the SSH configuration, excluding patterns.
 pub fn hosts(config: &str) -> Vec<String> {
     let mut hosts: Vec<String> = Vec::new();
     for line in config.lines() {

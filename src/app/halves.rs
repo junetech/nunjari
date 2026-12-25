@@ -1,4 +1,4 @@
-//! The halves of the window: two lists of tabs beside each other, each with a document on screen.
+//! Two side-by-side panes, each with its own tabs and active document.
 
 use rune::{El, PopupItem, PopupMenu, Tx, el};
 use rune_kit::{Kit, SplitPane};
@@ -6,14 +6,14 @@ use rune_kit::{Kit, SplitPane};
 use super::{App, Kind, Tab, Viewer, document_key};
 use crate::source::Location;
 
-/// The least width of a half, in points.
+/// Minimum pane width in points.
 const NARROWEST: f32 = 200.0;
 
 const MOVE: &str = "move";
 const COPY: &str = "copy";
 const CLOSE: &str = "close";
 
-/// The left or the right half of the window, or all of it.
+/// A pane contains its own tabs and can occupy the entire window.
 #[derive(Default)]
 pub(super) struct Half {
     pub(super) tabs: Vec<Tab>,
@@ -30,13 +30,13 @@ impl Half {
         self.tabs.get_mut(self.active)
     }
 
-    /// The tab that has the file at `path`.
+    /// Find the tab for the file at `path`.
     pub(super) fn find(&self, path: &Location) -> Option<usize> {
         let is = |t: &Tab| t.kind == Kind::File && t.path.same(path);
         self.tabs.iter().position(is)
     }
 
-    /// Takes a tab out. If it was on screen, one beside it is next.
+    /// Remove a tab. If it was active, select an adjacent tab.
     pub(super) fn take(&mut self, index: usize) -> Tab {
         let tab = self.tabs.remove(index);
         if index < self.active || self.active == self.tabs.len() {
@@ -45,7 +45,7 @@ impl Half {
         tab
     }
 
-    /// Puts in a tab, unless its file is there already. Returns where the file is.
+    /// Insert the tab unless the pane already contains the file. Return the resulting tab index.
     fn put(&mut self, tab: Tab) -> usize {
         let same = self.find(&tab.path).filter(|_| tab.kind == Kind::File);
         same.unwrap_or_else(|| {
@@ -59,12 +59,12 @@ impl Half {
 pub(super) struct Dragged(pub(super) u64);
 
 impl App {
-    /// The half that the keys go to.
+    /// The pane that receives keyboard input.
     pub(super) fn here(&self) -> &Half {
         &self.halves[self.half]
     }
 
-    /// Every tab, those of the left half first.
+    /// Iterate over all tabs, starting with the left pane.
     pub(super) fn tabs(&self) -> impl Iterator<Item = &Tab> {
         self.halves.iter().flat_map(|h| &h.tabs)
     }
@@ -73,7 +73,7 @@ impl App {
         self.halves.iter_mut().flat_map(|h| &mut h.tabs)
     }
 
-    /// The half of a tab, and its place there.
+    /// Find the pane and tab indices of a matching tab.
     pub(super) fn find_tab(&self, is: impl Fn(&Tab) -> bool) -> Option<(usize, usize)> {
         let halves = self.halves.iter().enumerate();
         halves
@@ -81,7 +81,7 @@ impl App {
             .next()
     }
 
-    /// Lets a half have the keys.
+    /// Focus the specified pane.
     pub(super) fn go_to_half(&mut self, half: usize) {
         if half < self.halves.len() && half != self.half {
             self.half = half;
@@ -89,7 +89,8 @@ impl App {
         }
     }
 
-    /// Whether a tab can go to the half `to`, which would be new if there are none.
+    /// Check whether the tab can move to pane `to`. To create a new pane by moving a tab, the
+    /// original pane must contain at least two tabs.
     pub(super) fn can_move(&self, id: u64, to: usize) -> bool {
         self.find_tab(|t| t.id == id).is_some_and(|(half, _)| {
             if self.halves.len() == 2 {
@@ -100,7 +101,7 @@ impl App {
         })
     }
 
-    /// Moves a tab to the half `to`, and closes the other one if it is empty then.
+    /// Move a tab to pane `to`. Remove the source pane if it becomes empty.
     pub(super) fn move_tab(&mut self, id: u64, to: usize, tx: &mut Tx) {
         let found = self.find_tab(|t| t.id == id);
         let Some((from, index)) = found.filter(|_| self.can_move(id, to)) else {
@@ -134,14 +135,15 @@ impl App {
         self.save();
     }
 
-    /// Opens the document of a tab in the other half as well, at the same place.
+    /// Open the same file in the other pane. A new tab starts at the current reading position. For
+    /// a non-file tab, move it instead.
     pub(super) fn copy_tab(&mut self, id: u64, tx: &mut Tx) {
         let Some((from, index)) = self.find_tab(|t| t.id == id) else {
             return;
         };
         let tab = &self.halves[from].tabs[index];
         if tab.kind != Kind::File {
-            // There is only one of these.
+            // Move the changes tab or server picker because the window allows only one of each.
             return self.move_tab(id, 1 - from, tx);
         }
         let (path, place) = (tab.path.clone(), tab.place());
@@ -160,7 +162,7 @@ impl App {
         }
     }
 
-    /// Splits the window, with the document on screen in both halves, or puts the halves together.
+    /// Merge two panes or open the active tab in a second pane.
     pub(super) fn split(&mut self, tx: &mut Tx) {
         if self.halves.len() == 2 {
             self.join(tx);
@@ -169,7 +171,7 @@ impl App {
         }
     }
 
-    /// Puts all tabs into one half. The document that had the keys stays on screen.
+    /// Merge the two panes and keep the focused tab visible.
     fn join(&mut self, tx: &mut Tx) {
         let Some(id) = self.here().shown().map(|t| t.id) else {
             return;
@@ -181,7 +183,7 @@ impl App {
         self.half = 0;
         let left = &mut self.halves[0];
         for tab in right.tabs {
-            // Of a file in both halves, the tab that had the keys stays.
+            // If both panes show the same file, keep the focused tab.
             let same = left.find(&tab.path).filter(|_| tab.id == id);
             match same {
                 Some(i) if tab.kind == Kind::File => left.tabs[i] = tab,
@@ -194,7 +196,7 @@ impl App {
         self.rearranged(tx);
     }
 
-    /// Shows the documents after a half has come or gone.
+    /// Refresh the visible documents after adding or removing a pane.
     pub(super) fn rearranged(&mut self, tx: &mut Tx) {
         self.notice = None;
         self.over = None;
@@ -204,8 +206,8 @@ impl App {
         self.save();
     }
 
-    /// Shows a document whose element has another parent now. Rune takes it for a new one, which
-    /// starts at the top, but scrolls the old one as long as both have the same key.
+    /// Rune treats a reparented element as new. If the key stays the same, scroll requests still
+    /// target the old element.
     fn show_anew(&mut self, half: usize, tx: &mut Tx) {
         let key = document_key(self.next_id);
         self.next_id += 1;
@@ -252,7 +254,7 @@ impl App {
     }
 }
 
-/// Two halves with a line between them, which the user can move.
+/// Two panes with a draggable divider.
 pub(super) fn beside(ratio: f32, left: El, right: El, k: &Kit) -> El {
     SplitPane::horizontal(ratio, left, right)
         .key("halves")
@@ -264,8 +266,8 @@ pub(super) fn beside(ratio: f32, left: El, right: El, k: &Kit) -> El {
         .build(k)
 }
 
-/// Lets a dragged tab be dropped on `area`: into the half `to`, or without one into the half of
-/// `area` under the pointer. `over` is the half where it would go now.
+/// Use `area` as a tab drop target. If `to` is absent, choose a side by pointer position. The
+/// `over` value identifies the current target pane.
 pub(super) fn takes_tabs(area: El, to: Option<usize>, over: Option<usize>, k: &Kit) -> El {
     let half = move |x: f32, w: f32| to.unwrap_or(usize::from(x > w / 2.0));
     let shade = over.map(|over| {
@@ -309,8 +311,8 @@ mod tests {
     use crate::render::tests::TempDir;
     use crate::session::Place;
 
-    /// The names of the tabs in each half. That on screen is in brackets, and the half that has the
-    /// keys starts with a star.
+    /// List tab names by pane. Enclose the active tab in brackets and prefix the focused pane with
+    /// an asterisk.
     fn tabs(s: &App) -> Vec<String> {
         let half = |(n, half): (usize, &Half)| {
             let star = if n == s.half { "*" } else { "" };
@@ -337,7 +339,7 @@ mod tests {
         press(rt, KeyEvent::from(Key::Command(key)));
     }
 
-    /// The first line on screen in a half.
+    /// Index of the first visible line in the pane.
     fn top(s: &App, half: usize) -> usize {
         match s.halves[half].shown().unwrap().place() {
             Place::Line(line) => line,
@@ -352,7 +354,7 @@ mod tests {
         }
     }
 
-    /// Whether the text of a page of the PDF in a half has been read.
+    /// True if the viewer has text for at least one PDF page in this pane.
     fn has_words(s: &App, half: usize) -> bool {
         match &s.halves[half].shown().unwrap().viewer {
             Some(Viewer::Pdf(p)) => p.read_pages() > 0,
@@ -360,7 +362,7 @@ mod tests {
         }
     }
 
-    /// Writes files with these names and what is in them. Returns their paths.
+    /// Write the supplied contents to each named file and return the paths.
     fn files(dir: &TempDir, files: &[(&str, String)]) -> Vec<PathBuf> {
         let write = |(name, body): &(&str, String)| {
             let path = dir.0.join(name);
@@ -402,7 +404,8 @@ mod tests {
         assert_eq!(tabs(&rt.state), ["a.txt [b.txt]", "*[b.txt]"]);
         assert_eq!([top(&rt.state, 0), top(&rt.state, 1)], [was; 2]);
 
-        // Both have lines with the same names. Scrolling one leaves the other where it is.
+        // Both documents use the same line keys. Scrolling one pane must leave the other pane in
+        // place.
         rt.wheel(200.0, 300.0, -3000.0);
         frames(&mut rt);
         let left = top(&rt.state, 0);
@@ -416,7 +419,7 @@ mod tests {
         frames(&mut rt);
         assert_eq!([top(&rt.state, 0), top(&rt.state, 1)], [left, 1500]);
 
-        // The search of a half finds in its own text.
+        // Each pane searches only its own document.
         command(&mut rt, 'f');
         type_text(&mut rt, "b 1700");
         press(&mut rt, Key::Enter);
@@ -424,7 +427,7 @@ mod tests {
         assert_eq!(top(&rt.state, 0), left);
         assert!((1650..1700).contains(&top(&rt.state, 1)));
 
-        // A press moves the keys, also away from the field.
+        // A click transfers focus to the pane, even when the search field has focus.
         rt.pointer_move(200.0, 300.0);
         rt.pointer_down(200.0, 300.0);
         rt.pointer_up(200.0, 300.0);
@@ -437,7 +440,7 @@ mod tests {
         assert!(top(&rt.state, 0) < 301, "{}", top(&rt.state, 0));
         assert!((1650..1700).contains(&top(&rt.state, 1)));
 
-        // A file that changes is read again in both.
+        // Both panes reload the file when it changes.
         std::fs::write(&paths[1], format!("new\n{}", lines("b"))).unwrap();
         let (left, right) = (top(&rt.state, 0) + 1, top(&rt.state, 1) + 1);
         let read = |s: &App| {
@@ -447,7 +450,7 @@ mod tests {
         until(&mut rt, &rx, read);
         assert_eq!([top(&rt.state, 0), top(&rt.state, 1)], [left, right]);
 
-        // Closing the last tab of a half closes the half.
+        // Closing the last tab in a pane removes that pane from the split view.
         command(&mut rt, '2');
         command(&mut rt, 'w');
         assert_eq!(tabs(&rt.state), ["*a.txt [b.txt]"]);
@@ -482,15 +485,15 @@ mod tests {
         assert_eq!(go(&mut rt, "c.txt", 1), ["a.txt [b.txt]", "*[c.txt]"]);
         assert_eq!(top(&rt.state, 1), 700, "it stays where it was");
         assert_eq!(go(&mut rt, "a.txt", 1), ["[b.txt]", "*c.txt [a.txt]"]);
-        // Where it is already.
+        // Moving a tab to its current pane has no effect.
         assert_eq!(go(&mut rt, "c.txt", 1), ["[b.txt]", "*c.txt [a.txt]"]);
         scrolled(&mut rt, 900);
-        // The last tab of the left half: the right half is all there is then.
+        // After the last tab leaves the left pane, the right pane fills the document area.
         assert_eq!(go(&mut rt, "b.txt", 1), ["*c.txt a.txt [b.txt]"]);
         // To the left, which puts the others on the right.
         assert_eq!(go(&mut rt, "a.txt", 0), ["*[a.txt]", "c.txt [b.txt]"]);
         assert_eq!(top(&rt.state, 0), 900);
-        // Of a file in both halves one tab is left.
+        // Keep one tab per file when the panes merge.
         let b = id(&rt, "b.txt");
         rt.update(|s, tx| s.copy_tab(b, tx));
         until(&mut rt, &rx, loaded);
@@ -500,7 +503,7 @@ mod tests {
         frames(&mut rt);
         assert_eq!(tabs(&rt.state), ["*a.txt [b.txt] c.txt"]);
         assert_eq!(top(&rt.state, 0), 500);
-        // The only tab can't leave the other half empty.
+        // Moving the only tab in a single pane would leave the original pane empty.
         command(&mut rt, 'w');
         command(&mut rt, 'w');
         assert_eq!(tabs(&rt.state), ["*[a.txt]"]);
@@ -531,7 +534,7 @@ mod tests {
         let from = tab(&rt, "a.txt");
         drag(&mut rt, from, (700.0, 300.0));
         assert_eq!(rt.state.over, Some(1), "it shows where the tab would go");
-        // Over its own bar it goes nowhere.
+        // Dropping a tab on its own tab strip has no effect.
         rt.pointer_move(500.0, 20.0);
         rt.frame(0.1);
         assert_eq!(rt.state.over, None);
@@ -544,7 +547,7 @@ mod tests {
         until(&mut rt, &rx, loaded);
         assert_eq!(tabs(&rt.state), ["[b.txt]", "*[a.txt]"]);
         assert_eq!(rt.state.over, None);
-        // Onto the tabs of the other half.
+        // Drag the tab onto the other pane's tab strip.
         let (from, to) = (tab(&rt, "a.txt"), tab(&rt, "b.txt"));
         drag(&mut rt, from, to);
         assert_eq!(rt.state.over, Some(0));
@@ -582,7 +585,7 @@ mod tests {
             until(&mut rt, &rx, loaded);
         }
         assert_eq!(tabs(&rt.state), ["a.txt [c.txt]", "*a.txt b.txt [d.txt]"]);
-        // A press of either button gives the half the keys.
+        // Either mouse button gives the pane keyboard focus.
         choose(&mut rt, "c.txt", CLOSE);
         assert_eq!(tabs(&rt.state), ["*[a.txt]", "a.txt b.txt [d.txt]"]);
     }
@@ -625,11 +628,11 @@ mod tests {
         until(&mut rt, &rx, loaded);
         rt.update(|s, _| s.go_to_half(1));
         let size = rt.state.settings.document.now;
-        // The wheel changes what is under the pointer.
+        // Ctrl+wheel changes the size in the pane under the pointer.
         ctrl_wheel(&mut rt, 200.0, 300.0, 1.0);
         assert!(page(&rt.state, 0).1.is_some());
         assert_eq!((rt.state.half, rt.state.settings.document.now), (1, size));
-        // The same PDF in both halves has a zoom in each.
+        // The two panes keep independent zoom levels for the same PDF.
         command(&mut rt, '1');
         command(&mut rt, '0');
         let pdf = rt.state.here().shown().unwrap().id;
@@ -690,7 +693,7 @@ mod tests {
         until(&mut rt, &rx, loaded);
         assert_eq!(tabs(&rt.state), ["[paper.pdf]", "*[a.txt]"]);
 
-        // The source opens beside the PDF, whichever half has the keys.
+        // Open the source next to the PDF regardless of which pane has focus.
         let pdf = rt.state.halves[0].shown().unwrap().id;
         let r = rt.find_by_role("img", "페이지 1").expect("the page").rect;
         rt.pointer_move(r[0] + r[2] * 0.5, r[1] + r[3] * 0.4);
@@ -742,7 +745,7 @@ mod tests {
         assert_eq!(read, [false, true, false, true], "only those on screen");
     }
 
-    /// Text selected in one half is copied while a PDF is in the other, and the other way round.
+    /// Check copying from either pane with a PDF in one and text in the other.
     #[test]
     fn a_copy_comes_from_the_half_with_the_keys() {
         let dir = TempDir::new("copy-half");
@@ -771,7 +774,7 @@ mod tests {
         assert_eq!(rt.state.half, 0);
         let selected = rt.selection().expect("a selection").text().to_owned();
         assert!(selected.contains("a 3\na 4"), "{selected}");
-        // The PDF leaves the key to Rune, which copies the selected text.
+        // Let Rune handle Ctrl+C when the text pane has focus and the other pane shows a PDF.
         command(&mut rt, 'c');
         assert_eq!(copied(&mut rt), None);
     }

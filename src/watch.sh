@@ -1,10 +1,11 @@
-# $1 is the program for Python, and the rest are files. Ends when the input closes.
+# $1 contains the Python script. The remaining arguments are file paths. Stop when standard input
+# closes.
 program=$1
 shift
 poll=
 command -v python3 >/dev/null || poll=1
 for f; do
-    # Changes made on another computer are not reported for these.
+    # Use polling on these file systems because local notifications can miss remote changes.
     case $(stat -f -c %T -- "$(dirname -- "$f")" 2>/dev/null) in
         nfs*|fuse*|smb*|cifs*|afs*|v9fs|9p*|lustre*|ceph*) poll=1 ;;
     esac

@@ -1,4 +1,4 @@
-//! A list over the documents that the user narrows by typing and chooses one item of.
+//! A searchable list for selecting one file or font.
 
 use std::borrow::Cow;
 
@@ -12,14 +12,14 @@ use crate::look::scroll_bar;
 const FIELD: &str = "what to choose";
 const LIST: &str = "choices";
 
-/// What a list offers and how it looks.
+/// Title, search field label, visible row count, and item labels for a picker.
 pub struct About {
     pub title: &'static str,
     /// What the field asks for.
     pub asks: &'static str,
     /// The number of rows that fit on the list.
     pub rows: usize,
-    /// The name of an item, and what stands beside it.
+    /// Return the primary and secondary labels for an item.
     pub label: fn(&str) -> (String, String),
 }
 
@@ -44,7 +44,7 @@ impl Choice {
         }
     }
 
-    /// Offers these items. The first one is chosen unless `chosen` is among them.
+    /// Show the matches. Select the requested item if present, or the first match otherwise.
     pub fn show(&mut self, found: Vec<String>, chosen: Option<&str>) {
         let chosen = chosen.and_then(|c| found.iter().position(|f| f == c));
         self.chosen = chosen.unwrap_or(0);
@@ -66,7 +66,8 @@ impl Choice {
         }
     }
 
-    /// The keys that move the choice. The rest belong to the field.
+    /// Use the up and down arrow keys to move the selection. Let the search field handle other
+    /// keys.
     pub fn on_key(&mut self, key: &KeyEvent, tx: &mut Tx) -> bool {
         let count = self.found.len();
         let next = match key.key {
@@ -81,7 +82,8 @@ impl Choice {
         true
     }
 
-    /// The list with its field. `note` says why there is nothing to choose, or how to.
+    /// Show the search field and matches. The optional note gives instructions or explains why
+    /// the list is empty.
     pub fn view(&self, note: Option<String>, k: &Kit, dark: bool) -> El {
         let About { title, asks, .. } = *self.about;
         let query = field(
@@ -194,8 +196,8 @@ fn parts(query: &str) -> Vec<Part> {
     query.split_whitespace().map(part).collect()
 }
 
-/// How well `path` matches: a part in the name counts more than one in a folder, one at the start
-/// of a word more than one inside, and letters that are apart least. `None` when a part is missing.
+/// Score each query term. Prefer matches in the file name and at word boundaries. Give
+/// nonconsecutive matches the lowest scores. Return `None` if any term fails to match.
 fn rank(path: &str, parts: &[Part], scratch: &mut FoldScratch) -> Option<u32> {
     let name = &path[path.rfind('/').map_or(0, |i| i + 1)..];
     let apart = |text: &str, letters: &[char]| {
@@ -218,7 +220,8 @@ fn rank(path: &str, parts: &[Part], scratch: &mut FoldScratch) -> Option<u32> {
     Some(total)
 }
 
-/// The items whose `name` matches `query`. Of two that match as well, the shorter name comes first.
+/// For a nonempty query, sort matches by descending score, then by the byte length of the display
+/// name.
 pub fn find(items: &[String], query: &str, name: fn(&str) -> Cow<'_, str>) -> Vec<String> {
     let parts = parts(query);
     let mut scratch = FoldScratch::default();
@@ -254,7 +257,8 @@ mod tests {
         .map(str::to_owned);
         let first = |query: &str| find(&files, query, |f| f.into());
         assert_eq!(first(""), files);
-        // The start of the name, then inside it, then letters that are apart: nuMericAl_experImeNts.
+        // Prefer a file name prefix (main), then a substring (doMAIN), then a nonconsecutive
+        // match (nuMericAl_experImeNts).
         assert_eq!(
             first("MAIN"),
             [

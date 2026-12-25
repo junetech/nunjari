@@ -1,5 +1,5 @@
-//! Draws a Markdown document. Only the blocks near the window are built, so that selecting text
-//! stays quick and few formulas are drawn at once.
+//! Render only the Markdown blocks in or near the viewport. This keeps selection responsive and
+//! limits the number of formulas rendered at once.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -28,13 +28,13 @@ pub struct Rendered {
     key: String,
     folder: Location,
     images: Rc<ImageCache>,
-    /// The cache forgets an image that nothing holds.
+    /// Keep references to the images so the cache retains them.
     held: Rc<RefCell<HashMap<ImageId, Image>>>,
     /// An image has finished loading.
     image_ready: Arc<AtomicBool>,
     scroll: f32,
-    /// The block at the top of the window. A long document that comes back to the screen is
-    /// scrolled to it, because the heights of the blocks above are not known at first.
+    /// Remember the top visible block. Use it to restore the scroll position before the heights of
+    /// earlier blocks are known.
     top: Option<ScrollAnchor>,
     /// Set until the blocks exist again and the document has been scrolled to `top`.
     returning: bool,
@@ -89,7 +89,7 @@ impl Rendered {
         }
     }
 
-    /// Remembers the place, and frees the images while something else is on screen.
+    /// Save the scroll position and release image references when the tab is hidden.
     pub fn hide(&self, tx: &mut Tx) {
         self.held.borrow_mut().clear();
         self.read_top(tx);
@@ -106,7 +106,7 @@ impl Rendered {
         });
     }
 
-    /// Names the elements of the document in the tab anew.
+    /// Assign new keys to the Markdown elements in this tab.
     pub fn rename(&mut self, document: &str) {
         self.key = format!("{document}-rendered");
     }
@@ -116,7 +116,7 @@ impl Rendered {
         format!("{}/{BLOCKS}", self.key)
     }
 
-    /// Scrolls to a block, whose key another document may have too.
+    /// Use the document key to distinguish blocks with identical keys in different panes.
     fn go_to(&self, block: &ScrollAnchor, tx: &mut Tx) {
         let key = format!("{}/{}", self.blocks(), block.key);
         tx.scroll_to_anchor(ScrollAnchor::new(key, block.local_offset));
@@ -127,7 +127,7 @@ impl Rendered {
         self.returning = self.top.is_some();
     }
 
-    /// Keeps the text at the top of the window there while all text gets `ratio` times as large.
+    /// Keep the top visible text in place when scaling the font size by `ratio`.
     pub fn resized(&mut self, ratio: f32, tx: &mut Tx) {
         if let Some(top) = &mut self.top {
             top.local_offset *= f64::from(ratio);
@@ -190,8 +190,8 @@ impl Rendered {
     }
 }
 
-/// Reads and decodes on the cache's own thread. A changed file has another key, but one on a
-/// server is read again only after its document has left the screen.
+/// Decode images on the cache worker thread. Local cache keys include the file stamp. Remote cache
+/// keys use the location alone.
 fn load(images: &ImageCache, held: &mut HashMap<ImageId, Image>, at: Location) -> Image {
     let stamp = match &at {
         Location::Local(path) => source::stamp(path).ok(),
@@ -235,7 +235,8 @@ fn target(folder: &Location, link: &str) -> Target {
     Target::File(folder.join(&path).normal())
 }
 
-/// Replaces `%20` and the like. A text that does not decode to UTF-8 stays as it is.
+/// Decode percent escapes such as %20. Keep the original string if the decoded bytes are not valid
+/// UTF-8.
 fn decode(text: &str) -> String {
     let bytes = text.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());

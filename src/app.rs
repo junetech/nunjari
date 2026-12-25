@@ -1,4 +1,4 @@
-//! The window: a folder's file list, tabs in one or two halves, and the viewers on screen.
+//! The main window contains a file list and one or two tabbed panes.
 
 mod halves;
 
@@ -47,11 +47,11 @@ const TEXT_FONT: &str = "text font";
 const CODE_FONT: &str = "code font";
 const WRAP: &str = "wrap";
 const EDIT: &str = "edit settings";
-/// The button that shows the size of the text and offers others.
+/// The font size button shows the current size and opens the size menu.
 pub const SIZE: &str = "글꼴 크기";
 const SPLIT: &str = "좌우로 나누기";
 const JOIN: &str = "하나로 합치기";
-/// In its menu, the choice that is not a size.
+/// The menu item that saves the current font size as the default.
 const AS_DEFAULT: &str = "default";
 
 enum Viewer {
@@ -62,8 +62,8 @@ enum Viewer {
 }
 
 impl Viewer {
-    /// Whether its text has the size of documents, or that of code. The pages of a PDF have a zoom
-    /// instead.
+    /// Returns Some(true) for rendered Markdown and Some(false) for source text and diffs. PDF and
+    /// server views return None.
     fn is_document(&self) -> Option<bool> {
         match self {
             Viewer::Text(t) => Some(t.is_rendered()),
@@ -76,9 +76,9 @@ impl Viewer {
 #[derive(Clone, Copy, PartialEq)]
 enum Kind {
     File,
-    /// The changes of the work tree in the folder.
+    /// Uncommitted changes in the current Git worktree.
     Changes,
-    /// Chooses a file on a server. There is at most one, and the session leaves it out.
+    /// The server folder picker. Only one can be open at a time. The session excludes this tab.
     Servers,
 }
 
@@ -86,9 +86,9 @@ struct Tab {
     id: u64,
     kind: Kind,
     path: Location,
-    /// Where to start once the tab is on screen for the first time.
+    /// Initial reading position when the tab first becomes visible.
     place: Place,
-    /// Exists once the tab has been on screen.
+    /// Create the viewer the first time the tab becomes visible.
     viewer: Option<Viewer>,
 }
 
@@ -104,7 +104,7 @@ impl Tab {
     }
 }
 
-/// A jump between a PDF and its source, which waits for files to be read.
+/// A pending SyncTeX jump between a PDF and its source.
 struct Jump {
     /// The tab where it started.
     from: u64,
@@ -112,17 +112,19 @@ struct Jump {
 }
 
 enum Aim {
-    /// What made a point of a page, in points of the page, and the words there.
+    /// Find the source for a PDF location. The coordinates are in PDF points. The nearby words
+    /// help identify the source line.
     Source {
         page: usize,
         at: (f32, f32),
         words: Around,
     },
-    /// What a line of a source became, counted from 0, in the tab `pdf` once it has been found.
+    /// Find the PDF location for a zero-based source line. The pdf field holds the target tab ID
+    /// once available.
     Page { line: usize, pdf: Option<u64> },
 }
 
-/// What the user chooses from a list by its name.
+/// A searchable picker for files or fonts.
 enum Panel {
     Files(Files),
     Fonts(Fonts),
@@ -131,43 +133,43 @@ enum Panel {
 pub struct App {
     /// The paths from the command line, until the window exists.
     start: Vec<Location>,
-    /// Where the session is kept. `None` keeps none.
+    /// Path to the session file. None disables session storage.
     store: Option<PathBuf>,
-    /// What the file of the session holds.
+    /// The last session saved to disk.
     stored: Session,
     settings: Settings,
-    /// Where the settings are kept. `None` keeps none.
+    /// Settings store. `None` disables persistence.
     kept: Option<settings::Store>,
-    /// The part of a step that Ctrl and the wheel have turned so far.
+    /// Accumulated fraction of a Ctrl+wheel zoom step.
     turned: f32,
     wake: Option<Wake>,
     folder: Option<Folder>,
-    /// The list over the documents.
+    /// The file or font picker currently open over the document area.
     panel: Option<Panel>,
     /// The list on the left shows the changed files.
     list_changes: bool,
-    /// Stands in for the changes after their tab has closed.
+    /// Fallback diff state when the changes tab is closed.
     no_diff: DiffState,
-    /// One, or two beside each other, of which none is empty.
+    /// One pane, or two side by side. A single pane can have no tabs.
     halves: Vec<Half>,
-    /// The half that the keys go to.
+    /// Index of the pane that receives keyboard input.
     half: usize,
-    /// The part of the width that the left one of two halves has.
+    /// Fraction of the available width assigned to the left pane.
     ratio: f32,
-    /// The half where a tab that is being dragged would go.
+    /// Target pane for the current tab drag.
     over: Option<usize>,
     /// What the title bar shows.
     title: String,
     next_id: u64,
-    /// The server and its folder that were on screen last.
+    /// The last server and folder the user viewed.
     server: Option<(String, String)>,
     links: Links,
     jump: Option<Jump>,
-    /// What there is to say about the last jump or the settings.
+    /// Status or error message for a SyncTeX jump or a settings operation.
     notice: Option<String>,
     /// Tells when formulas have been drawn.
     math: math::Client,
-    /// Says why another program did not open the file of the settings.
+    /// Receiver for errors from the external editor launcher.
     opening: Option<Receiver<String>>,
 }
 
@@ -218,12 +220,12 @@ impl App {
 
     fn write_settings(&mut self) {
         if let Some(Err(e)) = self.kept.as_mut().map(|k| k.write(&self.settings)) {
-            // They last until the end.
+            // Keep the new settings in memory even if the save fails.
             self.notice = Some(format!("설정을 저장하지 못했습니다. {e}"));
         }
     }
 
-    /// Takes over what the user has changed in the file of the settings.
+    /// Apply external changes to `settings.json` when the window regains focus.
     fn read_settings(&mut self, tx: &mut Tx) {
         let Some(read) = self.kept.as_mut().and_then(settings::Store::read) else {
             return;
@@ -237,8 +239,8 @@ impl App {
         self.notice = read.problem;
     }
 
-    /// Changes the settings, and the window with them. What is on screen stays there. Says whether
-    /// anything is different.
+    /// Apply the settings and preserve the reading position. Return `true` if any setting
+    /// changed.
     fn change(&mut self, change: impl FnOnce(&mut Settings), tx: &mut Tx) -> bool {
         let mut old = self.settings.clone();
         change(&mut self.settings);
@@ -334,7 +336,7 @@ impl App {
         }
     }
 
-    /// Whether there is something to say about the file of the settings that was to be opened.
+    /// Display any error from the editor launcher. Return `true` if a new message appears.
     fn poll_editor(&mut self) -> bool {
         let Some(problem) = self.opening.as_ref().and_then(|o| o.try_recv().ok()) else {
             return false;
@@ -344,7 +346,7 @@ impl App {
         true
     }
 
-    /// Changes the size of what is in a tab. The point `at` of a PDF stays in place.
+    /// Change the font size or PDF zoom. For PDFs, keep the point at the specified position fixed.
     pub fn step(&mut self, id: u64, by: Step, at: Option<(f32, f32)>, tx: &mut Tx) {
         match self.pdf_in(id) {
             Some(pdf) => pdf.step(by, at, tx),
@@ -352,7 +354,7 @@ impl App {
         }
     }
 
-    /// Changes the size of the text in a tab, and with it that of all text of its kind.
+    /// Apply the new font size to all tabs in the same text category.
     fn resize(&mut self, id: u64, change: impl FnOnce(&mut Size), tx: &mut Tx) {
         let viewer = self.tab(id).and_then(|t| t.viewer.as_ref());
         let Some(document) = viewer.and_then(Viewer::is_document) else {
@@ -386,7 +388,8 @@ impl App {
         }
     }
 
-    /// Ctrl and the wheel change the size by a step for each notch. A touchpad sends parts of one.
+    /// With Ctrl held, each wheel notch changes the size by one step. Accumulate partial steps
+    /// from touchpads.
     fn wheel(&mut self, id: u64, turn: WheelEvent, tx: &mut Tx) -> bool {
         if !turn.mods.ctrl {
             return false;
@@ -403,7 +406,7 @@ impl App {
         } else {
             Step::Smaller
         };
-        // The document is below the bar of the viewer.
+        // Subtract the toolbar height to convert the pointer position to document coordinates.
         let at = (turn.x, (turn.y - BAR).max(0.0));
         for _ in 0..steps.abs() as usize {
             self.step(id, by, Some(at), tx);
@@ -450,7 +453,7 @@ impl App {
         }
     }
 
-    /// What to search for in the document of a tab.
+    /// The search query for this tab.
     fn query(&mut self, id: u64) -> Option<&mut TextEdit> {
         match self.viewer_in(id)? {
             Viewer::Pdf(p) => Some(p.query()),
@@ -476,7 +479,7 @@ impl App {
         }
     }
 
-    /// Shows the next or the previous match of the search in a tab.
+    /// Show the next or previous match in this tab.
     fn find(&mut self, id: u64, forward: bool, tx: &mut Tx) {
         match self.viewer_in(id) {
             Some(Viewer::Pdf(p)) => p.find(forward, tx),
@@ -499,7 +502,7 @@ impl App {
         })
     }
 
-    /// The list over the documents.
+    /// Return the current file or font picker, if any.
     pub fn choice(&self) -> Option<&Choice> {
         self.panel.as_ref().map(|p| match p {
             Panel::Files(files) => &files.list,
@@ -514,7 +517,7 @@ impl App {
         })
     }
 
-    /// The keys that move the choice.
+    /// Move the selection with the arrow keys and update the font preview if applicable.
     pub fn move_choice(&mut self, key: &KeyEvent, tx: &mut Tx) -> bool {
         let moved = self.choice_mut().is_some_and(|c| c.on_key(key, tx));
         if moved {
@@ -523,7 +526,7 @@ impl App {
         moved
     }
 
-    /// Shows the window in the font that is chosen in the list.
+    /// Preview the selected font without saving it.
     fn try_font(&mut self, tx: &mut Tx) {
         if let Some(Panel::Fonts(fonts)) = &self.panel {
             let (code, font) = (fonts.code, fonts.chosen());
@@ -531,7 +534,7 @@ impl App {
         }
     }
 
-    /// Opens the file, or keeps the font, that is chosen in the list.
+    /// Open the selected file or save the selected font.
     pub fn take_chosen(&mut self, tx: &mut Tx) {
         self.try_font(tx);
         match &self.panel {
@@ -551,7 +554,7 @@ impl App {
         }
     }
 
-    /// Closes the list. The font is the one from before again.
+    /// Close the picker and restore the previous font if the user was previewing fonts.
     pub fn choose_nothing(&mut self, tx: &mut Tx) {
         if let Some(Panel::Fonts(fonts)) = &mut self.panel {
             let (code, was) = (fonts.code, fonts.was.take());
@@ -567,7 +570,7 @@ impl App {
         }
     }
 
-    /// Shows the field for the name of a file. Starts with the files known so far.
+    /// Open the file picker with the paths available so far.
     fn find_file(&mut self) {
         if self.panel.is_some() {
             return;
@@ -578,7 +581,7 @@ impl App {
         self.panel = Some(Panel::Files(Files::new(self.folder.as_ref())));
     }
 
-    /// The changes, also while another tab is on screen.
+    /// Access the Git diff even when another tab is active.
     pub fn changes(&self) -> Option<&Changes> {
         self.tabs().find_map(|t| match &t.viewer {
             Some(Viewer::Changes(c)) => Some(&**c),
@@ -609,7 +612,7 @@ impl App {
         }
     }
 
-    /// The half of the only tab of its kind, and its place there.
+    /// Return the pane index and tab index for the specified tab kind.
     fn tab_of(&self, kind: Kind) -> Option<(usize, usize)> {
         self.find_tab(|t| t.kind == kind)
     }
@@ -628,8 +631,7 @@ impl App {
         self.save();
     }
 
-    /// Adds a tab for the file at `path` to the half that has the keys, or finds the one there that
-    /// has it. Returns its place.
+    /// Find or open the file in the focused pane and return its tab index.
     fn add(&mut self, path: Location) -> usize {
         match self.here().find(&path) {
             Some(i) => i,
@@ -651,7 +653,7 @@ impl App {
         tabs.len() - 1
     }
 
-    /// Starts the viewer of the tab on screen in a half, which reads the file and watches it.
+    /// Initialize the active viewer for this pane if necessary.
     fn start_viewer(&mut self, half: usize) {
         let (Some(tab), Some(wake)) = (self.halves[half].shown_mut(), &self.wake) else {
             return;
@@ -672,7 +674,7 @@ impl App {
         });
     }
 
-    /// Opens files in tabs, and a folder in the list on the left. Shows the last of them.
+    /// Open files in tabs and show the last file. Display folders in the sidebar.
     pub fn open(&mut self, paths: Vec<Location>, tx: &mut Tx) {
         let mut last = None;
         for path in paths {
@@ -688,15 +690,15 @@ impl App {
         self.save();
     }
 
-    /// Opens one file. A file from a list has been seen to be one, whatever its name.
+    /// Open a known file from the list, even if its name has no extension.
     pub fn open_file(&mut self, path: Location, tx: &mut Tx) {
         let i = self.add(path);
         self.activate(self.half, i, tx);
         self.save();
     }
 
-    /// Opens a file that belongs to the document in the tab `from`: in the other half, if there is
-    /// one, unless only this half has it already.
+    /// Open the related file in the other pane if possible. Stay here if only this pane has the
+    /// file open.
     fn open_beside(&mut self, from: u64, path: Location, tx: &mut Tx) {
         if let Some((half, _)) = self.find_tab(|t| t.id == from) {
             let has = |h: usize| self.halves.get(h).is_some_and(|h| h.find(&path).is_some());
@@ -710,7 +712,7 @@ impl App {
         let Some(wake) = self.wake.clone() else {
             return;
         };
-        // The changes belong to the folder.
+        // Close the changes tab if it belongs to a different folder.
         if let Some((half, i)) = self.tab_of(Kind::Changes)
             && self.halves[half].tabs[i].path != path
         {
@@ -728,7 +730,7 @@ impl App {
         self.save();
     }
 
-    /// Opens the folder that was chosen on a server, and closes the tab where it was chosen.
+    /// Open the selected server folder and close the folder picker.
     pub fn open_server_folder(&mut self, path: Location, tx: &mut Tx) {
         self.server = self.servers().and_then(|s| s.place());
         self.open_folder(path, tx);
@@ -737,7 +739,7 @@ impl App {
         }
     }
 
-    /// Opens a link of the document in a tab.
+    /// Open relative document links in a tab and HTTP or HTTPS links in the default browser.
     pub fn follow(&mut self, id: u64, link: &str, tx: &mut Tx) {
         let Some(document) = self.text_in(id).and_then(|t| t.rendered()) else {
             return;
@@ -754,16 +756,16 @@ impl App {
         }
     }
 
-    /// Goes to what made the text at a point of the PDF in a tab.
+    /// Jump from a PDF position to the corresponding source line.
     pub fn go_to_source(&mut self, id: u64, (x, y): (f32, f32), tx: &mut Tx) {
         if let Some((page, at, words)) = self.pdf_in(id).and_then(|p| p.point(x, y)) {
             self.start_jump(id, Aim::Source { page, at, words }, tx);
         }
     }
 
-    /// Goes to what a line of the text in a tab, counted from 0, became in a PDF.
+    /// Jump from a zero-based source line to the corresponding PDF location.
     pub fn go_to_page(&mut self, id: u64, line: usize, tx: &mut Tx) {
-        // A PDF that changed while it was not on screen has not been read again.
+        // Invalidate cached SyncTeX data for PDFs that may have changed in hidden tabs.
         for tab in self.halves.iter().flat_map(|h| &h.tabs) {
             if matches!(&tab.viewer, Some(Viewer::Pdf(p)) if p.may_have_changed()) {
                 self.links.forget(&tab.path);
@@ -774,14 +776,14 @@ impl App {
 
     fn start_jump(&mut self, from: u64, to: Aim, tx: &mut Tx) {
         self.links.forget_errors();
-        // A file on this computer is read before anyone could read the message.
+        // Show the loading message only for remote SyncTeX files.
         let slow = self.tab(from).is_some_and(|t| t.path.server().is_some());
         self.notice = slow.then(|| "SyncTeX 파일을 읽는 중입니다.".to_owned());
         self.jump = Some(Jump { from, to });
         self.go_on(tx);
     }
 
-    /// Goes as far as the files read so far allow. Returns whether the jump has ended.
+    /// Advance the jump as far as the available data allows. Return true when the jump finishes.
     fn go_on(&mut self, tx: &mut Tx) -> bool {
         let Some(mut jump) = self.jump.take() else {
             return false;
@@ -821,7 +823,7 @@ impl App {
         self.jump.is_none()
     }
 
-    /// `None` while the file beside the PDF is being read.
+    /// Return None while the SyncTeX file loads.
     fn reach_source(
         &mut self,
         from: u64,
@@ -846,7 +848,7 @@ impl App {
         Some(Ok(()))
     }
 
-    /// `None` while the PDF in the tab `id` or the file beside it is being read.
+    /// Return None while the PDF in tab `id` or its SyncTeX file loads.
     fn reach_page(
         &mut self,
         source: &Location,
@@ -875,8 +877,8 @@ impl App {
         Some(Ok(()))
     }
 
-    /// The PDF that has text from `source`: one in a tab, or the one beside it with its name. `None`
-    /// while the files beside them are being read.
+    /// Find an open PDF that references `source`, or try a PDF with the same base name in the
+    /// source directory. Return None while the SyncTeX files load.
     fn pdf_of(&mut self, source: &Location) -> Option<Result<Location, String>> {
         let is_pdf = |t: &&Tab| t.kind == Kind::File && t.path.has_extension(&["pdf"]);
         let open = self.tabs().filter(is_pdf).map(|t| t.path.clone());
@@ -900,7 +902,7 @@ impl App {
         Some(Err(error.unwrap_or_else(none)))
     }
 
-    /// Shows a tab, which may be new, and lets its half have the keys.
+    /// Show the tab and focus its pane.
     fn activate(&mut self, half: usize, index: usize, tx: &mut Tx) {
         self.go_to_half(half);
         let here = self.here();
@@ -914,7 +916,7 @@ impl App {
         self.list_changes |= matches!(self.viewer(), Some(Viewer::Changes(_)));
     }
 
-    /// The document on screen in a half is about to leave it.
+    /// Prepare the active document in this pane for hiding.
     fn hide(&mut self, half: usize, tx: &mut Tx) {
         let shown = self.halves[half].shown_mut();
         match shown.and_then(|t| t.viewer.as_mut()) {
@@ -940,7 +942,7 @@ impl App {
                 t.poll(tx);
             }
             Some(Viewer::Changes(c)) => c.show(tx),
-            // Its answers are taken at the next drawing.
+            // Process pending server responses on the next poll.
             Some(Viewer::Servers(_)) => tx.request_poll(),
             None => {}
         }
@@ -952,7 +954,7 @@ impl App {
         }
     }
 
-    /// Closes a tab, and its half if there is another one and nothing is left in it.
+    /// Close the tab. If that leaves one of two panes empty, remove the empty pane.
     fn close(&mut self, half: usize, index: usize, tx: &mut Tx) {
         let here = &mut self.halves[half];
         if index >= here.tabs.len() {
@@ -978,14 +980,14 @@ impl App {
         self.save();
     }
 
-    /// Opens a dialog of Windows, or the list of servers.
+    /// Open a Windows file or folder dialog, or show the server list.
     fn choose(&mut self, what: &str, tx: &mut Tx) {
         let options = |title: &str| FileDialogOptions {
             title: title.to_owned(),
             ..FileDialogOptions::default()
         };
         let local = |paths: Vec<PathBuf>| paths.into_iter().map(Location::Local).collect();
-        // A dialog that can't be shown opens nothing, as one that is cancelled.
+        // If the dialog fails to open, handle it like a cancellation.
         match what {
             FILES => tx.open_files(options("파일 열기"), move |s: &mut App, chosen, tx| {
                 if let Ok(Some(paths)) = chosen {
@@ -1041,12 +1043,12 @@ impl App {
         session
     }
 
-    /// Writes the session if it has changed. Called when a tab or a folder opens or closes, and at
-    /// the end: never while nothing happens.
+    /// Save the session when it changes. Call this after tab, pane, or folder changes and on exit.
+    /// There is no periodic save.
     fn save(&mut self) {
         let Some(file) = &self.store else { return };
         let session = self.session();
-        // A session that can't be written costs the next start its tabs, and nothing else.
+        // If saving fails, the next launch may restore an older session.
         if session != self.stored && session.write(file).is_ok() {
             self.stored = session;
         }
@@ -1084,8 +1086,8 @@ pub fn setup(s: &mut App, wake: Waker) {
 }
 
 impl App {
-    /// Opens the tabs of the last session and what the command line names. Only the tabs on screen
-    /// are read.
+    /// Restore the previous session and open the paths from the command line. Load only the
+    /// visible documents.
     fn begin(&mut self, wake: Wake) {
         self.wake = Some(wake.clone());
         if let Some(file) = &self.store {
@@ -1117,7 +1119,7 @@ impl App {
     }
 }
 
-/// Opens what a later start of Natjang was asked to open.
+/// Handle paths from another instance of Natjang.
 pub fn on_open_args(s: &mut App, launch: LaunchArgs, tx: &mut Tx) {
     let folder = launch.cwd();
     let paths = launch.args().iter().map(|a| Location::parse(a, folder));
@@ -1128,7 +1130,7 @@ pub fn on_quit(s: &mut App, _: &mut Tx) {
     s.save();
 }
 
-/// While the window is hidden nothing is handled: files that change are read once it is visible.
+/// Defer updates while the window is hidden. Check for changes when it becomes visible again.
 pub fn poll(s: &mut App, _: f64, tx: &mut Tx) -> bool {
     watch::set_visible(tx.window_visible());
     if !tx.window_visible() {
@@ -1136,7 +1138,7 @@ pub fn poll(s: &mut App, _: f64, tx: &mut Tx) -> bool {
     }
     let listed = s.folder.as_mut().is_some_and(Folder::poll);
     if let Some(Panel::Files(files)) = s.panel.as_mut().filter(|_| listed) {
-        // The user may be choosing.
+        // Keep the selected file if it still appears in the updated list.
         let chosen = files.list.chosen().map(str::to_owned);
         files.search(s.folder.as_ref(), chosen.as_deref());
     }
@@ -1156,7 +1158,7 @@ pub fn poll(s: &mut App, _: f64, tx: &mut Tx) -> bool {
         };
     }
     let jumped = s.go_on(tx);
-    // The list on the left can show them while another tab is active.
+    // Update the list of changed files even when another tab is active.
     let compared = s.changes_mut().is_some_and(|c| c.poll(tx));
     let drawn = s.math.changed();
     let refused = s.poll_editor();
@@ -1173,7 +1175,7 @@ pub fn poll(s: &mut App, _: f64, tx: &mut Tx) -> bool {
 
 pub fn on_key(s: &mut App, key: &KeyEvent, tx: &mut Tx) -> bool {
     if s.panel.is_some() {
-        // The documents behind it do not hear the keys.
+        // Ignore document shortcuts while the file or font picker is open.
         return false;
     }
     let escaped = key.key == Key::Escape && (s.jump.take().is_some() | s.notice.take().is_some());
@@ -1192,7 +1194,7 @@ pub fn on_key(s: &mut App, key: &KeyEvent, tx: &mut Tx) -> bool {
         Key::Command('o') => s.choose(FILES, tx),
         Key::Command('1') => s.go_to_half(0),
         Key::Command('2') => s.go_to_half(1),
-        // The key of the backslash has the sign of the won on a Korean keyboard.
+        // On a Korean keyboard, the backslash key can display the won sign (₩).
         Key::Command('\\' | '₩') => s.split(tx),
         Key::Tab if key.mods.cmd || key.mods.ctrl => {
             let count = s.here().tabs.len().max(1);
@@ -1211,7 +1213,8 @@ pub fn on_key(s: &mut App, key: &KeyEvent, tx: &mut Tx) -> bool {
     true
 }
 
-/// The key of the scrolled element of a document. The number is that of its tab, or a later one.
+/// Key for the scrollable document. It uses the tab ID initially and can change when the tab
+/// moves.
 pub fn document_key(id: u64) -> String {
     format!("document{id}")
 }
@@ -1221,7 +1224,7 @@ pub fn search_key(id: u64) -> String {
     format!("search{id}")
 }
 
-/// Text in place of a document. A long one continues on the next line.
+/// Show a message in place of the document. Wrap long messages to fit the available width.
 pub fn note(k: &Kit, message: String) -> El {
     text(message).max_w(600.0).color(k.c.text_base)
 }
@@ -1260,8 +1263,7 @@ pub fn field(
     row().px(8.0).py(4.0).radius(4.0).fill(fill).child(input)
 }
 
-/// The field in the bar that searches the document in a tab. It becomes narrower before anything
-/// after it is out of sight.
+/// Shrink the search field to keep the adjacent buttons visible.
 pub fn search_field(k: &Kit, id: u64, query: &TextEdit) -> El {
     field(
         k,
@@ -1277,14 +1279,14 @@ pub fn search_field(k: &Kit, id: u64, query: &TextEdit) -> El {
     .min_w(64.0)
 }
 
-/// What follows the search field. `count` says what was found.
+/// Display the match count and the previous and next buttons after the search field.
 pub fn search_items(k: &Kit, id: u64, count: String) -> [El; 3] {
     let step = |label, help, forward| {
         button(k, help, label).on_press(move |s: &mut App, tx: &mut Tx| s.find(id, forward, tx))
     };
     [
-        // Beside the field: in a narrow window, half a number would be a wrong one. The width keeps
-        // what follows in place.
+        // Reserve space for the match count so the window does not clip digits or shift the
+        // buttons.
         col()
             .min_w(56.0)
             .child(text(count).nowrap().color(k.c.text_muted)),
@@ -1293,7 +1295,8 @@ pub fn search_items(k: &Kit, id: u64, count: String) -> [El; 3] {
     ]
 }
 
-/// The bar above a document. What is in `first` and `sizes` stays in sight when `items` do not fit.
+/// Keep the leading controls and size controls visible. Scroll the middle section if space runs
+/// out.
 pub fn bar(k: &Kit, first: Vec<El>, items: El, sizes: El) -> El {
     let items = items
         .key("bar")
@@ -1315,8 +1318,8 @@ pub fn bar(k: &Kit, first: Vec<El>, items: El, sizes: El) -> El {
         .child(sizes)
 }
 
-/// The buttons for the size of what is in a tab. The middle one, named `help`, shows the size and
-/// offers others.
+/// Controls for font size or PDF zoom. The middle button shows the current value and opens the
+/// menu.
 pub fn sizes(k: &Kit, id: u64, help: &'static str, shown: String) -> El {
     let step = |label: &str, help, by| {
         button(k, help, label).on_press(move |s: &mut App, tx: &mut Tx| s.step(id, by, None, tx))
@@ -1382,7 +1385,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     }))
 }
 
-/// The tabs of a half, and the document on screen below them.
+/// A pane with tabs above the active document.
 fn half(s: &App, half: usize, k: &Kit, dark: bool) -> El {
     let shown = s.halves[half].shown();
     let viewer = shown.and_then(|t| Some((t.id, t.viewer.as_ref()?)));
@@ -1431,7 +1434,7 @@ fn half(s: &App, half: usize, k: &Kit, dark: bool) -> El {
     takes_tabs(all, Some(half), s.over.filter(|&o| o == half), k)
 }
 
-/// What there is to do without a document.
+/// Show the available actions when no document is open.
 fn start(s: &App, k: &Kit) -> El {
     let message = match s.folder {
         Some(_) => "왼쪽 목록에서 파일을 선택하면 이곳에 내용이 표시됩니다.",
@@ -1463,7 +1466,7 @@ fn tabs(s: &App, half: usize, k: &Kit) -> El {
     for (i, tab) in here.tabs.iter().enumerate() {
         let (id, title) = (tab.id, title(tab));
         let on = i == here.active;
-        // The tab that the keys go to stands out from the one on screen in the other half.
+        // Distinguish the focused tab from the active tab in the other pane.
         let bright = on && half == s.half;
         let label = col()
             .key("open")
@@ -1499,7 +1502,7 @@ fn tabs(s: &App, half: usize, k: &Kit) -> El {
         }
         strip = strip.child(tab);
     }
-    // The menu opens at the button of this half.
+    // Anchor the menu to this pane's Add button.
     let key = format!("add{half}");
     let add = button(k, ADD, "+")
         .key(key.as_str())
@@ -1512,7 +1515,7 @@ fn tabs(s: &App, half: usize, k: &Kit) -> El {
                 }
             });
         });
-    // Beside the tabs, so that it stays in sight when they do not fit.
+    // Keep the Add button visible even when the tab strip overflows.
     let bar = row()
         .w_full()
         .h(BAR)
@@ -1539,7 +1542,8 @@ fn tabs(s: &App, half: usize, k: &Kit) -> El {
         .child(look)
 }
 
-/// A message over the end of the document, which does not move for it. A press removes it.
+/// Overlay the message at the bottom of the document without shifting the text. Click to dismiss
+/// it.
 fn notice(k: &Kit, message: &str) -> El {
     let panel = col()
         .key("notice")
@@ -1799,7 +1803,7 @@ pub mod tests {
         let (mut rt, rx) = open(Path::new(&path));
         run(&mut rt, &rx, 1);
         println!("text on screen: {:?}", start.elapsed());
-        // A language without colours sends nothing more.
+        // Languages without syntax highlighting send no further update.
         let _ = rx.recv_timeout(Duration::from_secs(5));
         println!("colours ready: {:?}", start.elapsed());
         rt.update(|s, tx| {
@@ -1917,7 +1921,7 @@ pub mod tests {
         let before = before[1];
         let after = shown(&mut rt).expect("the link on screen again");
         assert!((after[1] - before).abs() < 2.0, "{before:?} {after:?}");
-        // The source and back.
+        // Switch to Markdown source and back to the rendered document.
         rt.click_by_role("button", "원문 보기");
         rt.frame(0.1);
         rt.click_by_role("button", "렌더링한 문서 보기");
@@ -1974,7 +1978,7 @@ pub mod tests {
     }
 
     impl App {
-        /// The PDF that has the keys.
+        /// The PDF in the focused pane.
         fn pdf(&mut self) -> Option<&mut Pdf> {
             self.pdf_in(self.here().shown()?.id)
         }
@@ -1992,7 +1996,7 @@ pub mod tests {
         s.resize(s.here().shown().unwrap().id, change, tx);
     }
 
-    /// Goes from a line of the text that has the keys to what it became.
+    /// Jump from the specified source line in the focused pane to the corresponding PDF location.
     fn go_to_page(s: &mut App, line: usize, tx: &mut Tx) {
         s.go_to_page(s.here().shown().unwrap().id, line, tx);
     }
@@ -2175,7 +2179,7 @@ pub mod tests {
             *rt.state.folder.as_ref().unwrap().root(),
             Location::Local(folder)
         );
-        // The button and the dialog of Windows.
+        // Select two files in the Windows file dialog.
         rt.click_by_role("button", ADD);
         rt.frame(0.1);
         rt.resolve_popup(Some(FILES)).unwrap();
@@ -2186,7 +2190,7 @@ pub mod tests {
         rt.frame(0.1);
         assert_eq!(names(&rt.state), ["가 1.txt", "b.md", "c.txt", "d.txt"]);
         assert_eq!(rt.state.halves[0].active, 3);
-        // A dialog that is cancelled.
+        // Cancel the file dialog.
         rt.update(|s, tx| {
             on_key(s, &KeyEvent::from(Key::Command('o')), tx);
         });
@@ -2198,7 +2202,7 @@ pub mod tests {
         rt.update(|s, tx| on_open_args(s, launch, tx));
         assert_eq!(names(&rt.state)[4..], ["e 1.txt"]);
         assert_eq!(rt.state.halves[0].active, 4);
-        // The servers, which the session leaves out.
+        // The saved session excludes the server folder picker.
         rt.update(|s, tx| s.choose(SERVER, tx));
         assert_eq!(names(&rt.state)[5..], [SERVER]);
         let session = Session::read(&store);
@@ -2234,7 +2238,7 @@ pub mod tests {
     fn a_font_is_chosen_by_its_name() {
         let dir = TempDir::new("fonts");
         let store = dir.0.join("session.json");
-        // Every line is wrapped, at other places in another font.
+        // Each line wraps at different positions depending on the font.
         let long = |i| format!("{i} {}\n", "wide and narrow words ".repeat(12));
         let path = dir.0.join("a.txt");
         std::fs::write(&path, (0..600).map(long).collect::<String>()).unwrap();
@@ -2264,7 +2268,7 @@ pub mod tests {
         let code = |rt: &Runtime<App>| rt.font_families().1.to_owned();
         assert_eq!(code(&rt), "ui-monospace");
 
-        // The window follows the choice, and goes back without one.
+        // Preview the selected font, then cancel to restore the previous font.
         open(&mut rt, CODE_FONT);
         type_text(&mut rt, "courier");
         frames(&mut rt);
@@ -2278,7 +2282,7 @@ pub mod tests {
         assert_eq!(place(&rt), Place::Line(300));
         assert!(rt.state.panel.is_none());
 
-        // Enter keeps the font. The list starts at it the next time.
+        // Enter saves the font. The picker selects it the next time it opens.
         open(&mut rt, CODE_FONT);
         type_text(&mut rt, "courier");
         press(&mut rt, Key::Enter);
@@ -2291,7 +2295,7 @@ pub mod tests {
         press(&mut rt, Key::Down);
         frames(&mut rt);
         assert_ne!(code(&rt), "\"Courier New\", ui-monospace");
-        // Nothing to choose: the font is the one from before.
+        // If no font matches, restore the font in use before the picker opened.
         type_text(&mut rt, "no such font");
         press(&mut rt, Key::Enter);
         frames(&mut rt);
@@ -2301,7 +2305,7 @@ pub mod tests {
         frames(&mut rt);
         assert_eq!(code(&rt), "\"Courier New\", ui-monospace");
 
-        // The Korean name, and a click.
+        // Search by the Korean name and click the matching font.
         open(&mut rt, TEXT_FONT);
         type_text(&mut rt, "맑은");
         rt.frame(0.1);
@@ -2317,7 +2321,7 @@ pub mod tests {
         assert_eq!(kept(false), None);
     }
 
-    /// Chooses from the menu of the look, and lets the window follow.
+    /// Select an item from the View menu and let the window update.
     fn choose_look(rt: &mut Runtime<App>, what: &str) {
         rt.click_by_role("button", LOOK);
         rt.frame(0.1);
@@ -2327,7 +2331,7 @@ pub mod tests {
         }
     }
 
-    /// Where the window shows a text.
+    /// Return the bounding rectangle of the first element with the specified text.
     fn rect_of(rt: &Runtime<App>, text: &str) -> [f32; 4] {
         let mut elements = rt.elements().into_iter();
         let found = elements.find(|e| e.text.as_deref() == Some(text));
@@ -2360,7 +2364,7 @@ pub mod tests {
         let whole = line(&rt, 302);
         assert!(whole[2] > 2.0 * window && whole[3] < 30.0, "{whole:?}");
         let number = rect_of(&rt, "303");
-        // The search goes sideways, and the numbers stay.
+        // Scroll horizontally to the search result and keep the line numbers visible.
         type_into_search(&mut rt, "이곳305");
         let found = line(&rt, 305);
         let part = rt.find("found").expect("the match on screen");
@@ -2424,7 +2428,8 @@ pub mod tests {
         }
     }
 
-    /// Checked in the text as drawn, because Rune puts marks between the code and the particle.
+    /// Test the rendered text because Rune inserts direction controls between inline code and the
+    /// Korean particle.
     #[test]
     fn a_particle_stays_with_the_code_before_it() {
         let dir = TempDir::new("particles");
@@ -2437,7 +2442,7 @@ pub mod tests {
         .unwrap();
         let (mut rt, rx) = begin(&store, vec![Location::Local(path)]);
         until(&mut rt, &rx, loaded);
-        // The places after which a line starts at some width.
+        // Collect the text prefixes that end at a line break for any tested width.
         let breaks = |rt: &Runtime<App>| {
             let drawn = rt.elements().into_iter().filter_map(|e| e.text);
             let text = drawn.map(|t| t.to_string()).find(|t| t.contains("a.rs"));
@@ -2485,7 +2490,8 @@ pub mod tests {
             assert_eq!(rt.state.settings.korean_break, Break::Word);
             choose_look(&mut rt, Break::Letter.id());
             let again = heights(&rt);
-            // The same lines. Where a paragraph lies on the pixels changes its height a little.
+            // Pixel alignment can slightly change paragraph height even when the line breaks stay
+            // the same.
             assert!((again[0] - split[0]).abs() < 1.0, "{split:?} {again:?}");
             assert_eq!(rt.state.settings.korean_break, Break::Letter);
         }
@@ -2517,7 +2523,8 @@ pub mod tests {
         assert_eq!(rt.state.settings.code.now, 12.0);
         rt.frame(0.1);
         assert_eq!(rt.font_families().1, "\"Courier New\", ui-monospace");
-        // A mistake changes nothing. The file is copied before the app writes its own.
+        // Invalid JSON leaves the current settings intact. Natjang backs up the invalid file
+        // before saving.
         edit(&mut rt, "{\"theme\": dark}");
         assert!(says(&rt, "1번째 줄"), "{:?}", rt.state.notice);
         assert_eq!(rt.state.settings.theme, Theme::Light);
@@ -2602,14 +2609,15 @@ pub mod tests {
         elements.any(|e| e.text.as_deref() == Some(text))
     }
 
-    /// A point of the window that shows a point of a page, in parts of it.
+    /// Convert a position on a PDF page to window coordinates. The inputs are fractions of the
+    /// page width and height.
     pub(super) fn on_page(rt: &Runtime<App>, page: usize, x: f32, y: f32) -> (f32, f32) {
         let name = format!("페이지 {page}");
         let r = rt.find_by_role("img", &name).expect("the page").rect;
         (r[0] + x * r[2], r[1] + y * r[3])
     }
 
-    /// Opens a PDF of these pages, and moves the pointer over the first, which reads its text.
+    /// Open a test PDF and move the pointer over the first page to trigger text extraction.
     fn open_pages(dir: &TempDir, contents: &[&str]) -> (Runtime<App>, Receiver<()>) {
         let path = dir.0.join("a.pdf");
         std::fs::write(&path, crate::render::tests::pdf_with(contents)).unwrap();
@@ -2649,7 +2657,7 @@ pub mod tests {
         rt.frame(0.1);
         press(&mut rt, Key::Command('c'));
         assert_eq!(copied(&mut rt).unwrap(), "Flow shop\nopti-\nmal makespan");
-        // A second click takes the word, a third one the paragraph.
+        // A double-click selects a word. A triple-click selects a paragraph.
         let (x, y) = on_page(&rt, 1, 0.12, 0.18);
         for expected in [None, Some("Flow"), Some("Flow shop\nopti-\nmal makespan")] {
             rt.pointer_down(x, y);
@@ -2737,7 +2745,8 @@ pub mod tests {
             _ => false,
         });
         assert!(shows(&rt, "2개"));
-        // A drag takes the keys from the field, so that they copy from the page.
+        // Dragging a selection moves focus from the search field to the PDF so that Ctrl+C copies
+        // the selected text.
         press(&mut rt, Key::Enter);
         press(&mut rt, Key::Command('f'));
         let searching = |rt: &Runtime<App>| {
@@ -2777,7 +2786,7 @@ pub mod tests {
         rt.frame(0.1);
         hold(rt, rune::Mods::CTRL);
         rt.pointer_down(x, y);
-        // A hand is not steady, and what is under it changes.
+        // Move the pointer slightly between pressing and releasing the mouse button.
         rt.pointer_move(x + 2.0, y + 1.0);
         rt.pointer_up(x + 2.0, y + 1.0);
         hold(rt, rune::Mods::NONE);
@@ -2791,7 +2800,7 @@ pub mod tests {
         }
     }
 
-    /// Where the line that `text` starts is in the window.
+    /// Find the screen position of the line that starts with `text`.
     pub(super) fn line_at(rt: &Runtime<App>, text: &str) -> Option<[f32; 4]> {
         let found = rt.elements().into_iter().find(|e| {
             let line = e.text.as_deref();
@@ -2834,7 +2843,7 @@ pub mod tests {
         let rect = line_at(&rt, line).expect("the line on screen");
         assert!((TOP..600.0).contains(&rect[1]), "{rect:?}");
 
-        // And back to the page, from another place of the PDF.
+        // Scroll away from the target, then jump back to it from the source.
         rt.update(|s, tx| s.activate(0, 0, tx));
         rt.frame(0.1);
         rt.wheel(400.0, 300.0, -4000.0);
@@ -2854,7 +2863,7 @@ pub mod tests {
         assert!((TOP..600.0).contains(&y), "the word is on screen: {y}");
         assert!(rt.state.pdf().unwrap().is_marked(0));
 
-        // A line that nothing on the pages comes from.
+        // A source line with no corresponding PDF region.
         rt.update(|s, tx| s.activate(0, 1, tx));
         rt.frame(0.1);
         rt.update(|s, tx| go_to_page(s, 0, tx));
@@ -2889,7 +2898,7 @@ pub mod tests {
         assert!(rt.state.pdf().unwrap().is_marked(1));
         let (_, y) = on_page(&rt, 2, 0.6, 0.156);
         assert!((TOP..600.0).contains(&y), "on screen: {y}");
-        // Without the file of SyncTeX, a message says how to get one.
+        // If the SyncTeX file is missing, show how to generate it.
         std::fs::remove_file(dir.0.join("korean.synctex.gz")).unwrap();
         rt.update(|s, tx| s.close(0, 1, tx));
         rt.update(|s, tx| go_to_page(s, 127, tx));
@@ -3008,7 +3017,7 @@ pub mod tests {
         rt.click_by_role("option", "절 1/서론.txt");
         rt.frame(0.1);
         assert_eq!(names(&rt.state), ["domain.txt", "서론.txt"]);
-        // Escape closes only the field, and the keys of the document work again.
+        // Escape closes the file picker and restores document shortcuts.
         press(&mut rt, Key::Command('p'));
         press(&mut rt, Key::Command('w'));
         assert_eq!(names(&rt.state).len(), 2);
@@ -3109,7 +3118,7 @@ pub mod tests {
                 "{before:?} {after:?}"
             );
         }
-        // Parts of a turn add up to one, and turning back starts again.
+        // Accumulate partial wheel steps. Reset the accumulator when the direction changes.
         let width = |rt: &Runtime<App>| under(rt).expect("a page").2;
         let before = width(&rt);
         ctrl_wheel(&mut rt, x, y, 0.5);
@@ -3224,7 +3233,8 @@ pub mod tests {
         "전자에 해당하는 단어들은 모두 한자로 음역되었으며, ‘Jesus’, ‘Judea’는 대부분의 사전에서 한자 음역어와 한글 음역어가 함께 등장한다.",
     ];
 
-    /// So many words of the quoted sentences, over and over, each with a space after it.
+    /// Repeat the quoted sentences until the sample contains the requested number of words.
+    /// Append a space after each word.
     pub fn prose(words: usize) -> String {
         let quoted = QUOTED.iter().flat_map(|sentence| sentence.split(' '));
         let words = quoted.cycle().take(words);
@@ -3315,7 +3325,7 @@ pub mod tests {
         let before = place(&mut rt);
         assert_eq!(before.0, "b.txt");
         assert!(before.1 > 100, "{before:?}");
-        // Another file changes: the place stays.
+        // Editing another file preserves the scroll position.
         std::fs::write(dir.0.join("a.txt"), body("다른")).unwrap();
         std::fs::write(dir.0.join("c.txt"), body("새")).unwrap();
         rt.window_focus(false);
@@ -3328,7 +3338,7 @@ pub mod tests {
         assert_eq!(after.0, "b.txt");
         assert_eq!(after.1, before.1);
 
-        // So it does at every size of text.
+        // Verify the same behavior at every font size.
         for points in SIZES {
             rt.update(|s, tx| resize(s, |size| size.now = points, tx));
             rt.frame(0.1);

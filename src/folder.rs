@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use crate::source::Location;
 use crate::ssh::{self, CREATE_NO_WINDOW};
 
-/// The most files, and the longest time, that a search below a folder without Git goes on for.
+/// File count and time limits for a recursive search outside a Git worktree.
 const MOST: usize = 20_000;
 const LONGEST: Duration = Duration::from_secs(5);
 
@@ -51,7 +51,7 @@ enum Listing {
 #[derive(Debug, Default, PartialEq)]
 struct Below {
     files: Vec<String>,
-    /// There are more.
+    /// The search reached a file count or time limit.
     cut: bool,
 }
 
@@ -141,11 +141,12 @@ impl Folder {
         matches!(&self.below, Some(Ok(below)) if below.cut)
     }
 
-    /// Reads every file below the folder. Those that are known already can be used until then.
+    /// List files recursively. Keep the current list available until the new list is ready.
     pub fn find_files(&mut self) {
         self.finding = true;
         if self.git || self.children.is_empty() {
-            // Git lists them all. Whether there is Git may not be known yet.
+            // Ask Git for files under the open folder, even if the initial folder scan is
+            // still in progress.
             self.refresh();
         } else {
             self.search();
@@ -195,7 +196,7 @@ impl Folder {
         }
     }
 
-    /// Takes the results that have arrived. Returns whether the list changed.
+    /// Process pending directory listings and report whether the list changed.
     pub fn poll(&mut self) -> bool {
         let mut changed = false;
         while let Ok(listing) = self.rx.try_recv() {
@@ -286,9 +287,9 @@ fn read(root: &Location, path: String, try_git: bool) -> Listing {
     }
 }
 
-/// Lists a work tree if `$2` is not empty and there is one: the files, the deleted files and the
-/// PDFs of the folder, each list ending with an empty name. Otherwise lists the folder, with the
-/// type before each name.
+/// If `$2` is nonempty and Git recognizes the folder, list files and deleted paths under it.
+/// Then list PDFs directly in the folder. An empty name separates the lists. Otherwise, prefix
+/// each entry with its type.
 const LIST: &str = r#"cd -- "$1" || exit 1
 if [ "$2" ] && git -c core.fsmonitor=false rev-parse --show-toplevel >/dev/null 2>&1; then
     printf 'git\0'
@@ -356,8 +357,8 @@ fn all(children: &Children) -> Below {
     Below { files, cut: false }
 }
 
-/// Reads folder after folder, so that the files closest to `root` come first. Leaves out folders
-/// with a name that starts with a dot, and does not follow links to folders, which can go round.
+/// Traverse directories breadth-first from `root`. Skip directories whose names start with a dot
+/// and skip directory symlinks to avoid cycles.
 fn below(root: &Path, most: usize, longest: Duration) -> Result<Below, String> {
     let start = Instant::now();
     let mut below = Below::default();
@@ -366,7 +367,7 @@ fn below(root: &Path, most: usize, longest: Duration) -> Result<Below, String> {
         let entries = match read_folder(&root.join(&folder), &folder) {
             Ok(entries) => entries,
             Err(e) if folder.is_empty() => return Err(e),
-            // One that can't be read has no files.
+            // Skip unreadable subfolders.
             Err(_) => continue,
         };
         for entry in entries {
@@ -390,8 +391,8 @@ fn below(root: &Path, most: usize, longest: Duration) -> Result<Below, String> {
     Ok(below)
 }
 
-/// Does on a server what [`below`] does. Each name follows its depth and a space, and an empty one
-/// says that the time was up.
+/// Run the remote equivalent of [`below`]. Each path follows its depth and a space. An empty path
+/// indicates a timeout.
 const BELOW: &str = r#"cd -- "$1" || exit 1
 {
     timeout 5 find . -mindepth 1 -name '.*' -type d -prune -o -xtype f -printf '%d %P\0' 2>/dev/null
@@ -399,7 +400,7 @@ const BELOW: &str = r#"cd -- "$1" || exit 1
 } | head -z -n 200000 | sort -z -s -n -k 1,1 | head -z -n "$2""#;
 
 fn below_remote(host: &str, root: &str) -> Result<Below, String> {
-    // The empty name and one file more than are kept, to know whether there are more.
+    // An empty name signals a timeout. One extra file tells us whether the list exceeds the limit.
     let done = ssh::run(host, BELOW, &[root, &(MOST + 2).to_string()])?;
     if done.code != 0 {
         return Err(crate::command_error("폴더를 읽을 수 없습니다", &done.error));
@@ -426,8 +427,8 @@ fn list<'a, T: FromIterator<String>>(names: &mut impl Iterator<Item = &'a str>) 
         .collect()
 }
 
-/// The files Git knows or would add, and the PDFs directly in `root`, which `.gitignore` often
-/// leaves out. `None` when `root` is not in a work tree or Git can't run.
+/// List tracked files, nonignored untracked files, and PDFs in the root directory. Return None if
+/// Git is unavailable or the directory is outside a worktree.
 fn git_files(root: &Path) -> Option<Vec<String>> {
     let output = Command::new("git")
         // The setting could start another program.
