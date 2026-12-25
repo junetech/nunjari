@@ -11,7 +11,7 @@ use rune::{
 use rune_kit::{Kit, ScrollBar};
 
 use crate::app::{App, Wake, bar, button, document_key, note, sizes};
-use crate::layout::{Anchor, Layout, ZOOMS, Zoom, step};
+use crate::layout::{Anchor, Layout, ZOOMS, Zoom, percent, step};
 use crate::look::{Step, scroll_style};
 use crate::render::{Event, Job, Renderer};
 use crate::search::{SearchBar, search_button};
@@ -668,16 +668,21 @@ impl Pdf {
     /// Keep the point under the pointer fixed during zoom. If the pointer position is unknown,
     /// preserve the top of the viewport.
     pub fn step(&mut self, by: Step, at: Option<(f32, f32)>, tx: &mut Tx) {
+        // Before the pages have been laid out, there is no zoom to step from.
+        let now = (!self.layout.pages.is_empty()).then_some(self.layout.factor);
+        let next = |up| step(now?, up).map(Zoom::Factor);
         let zoom = match by {
-            Step::Larger => Zoom::Factor(step(self.layout.factor, true)),
-            Step::Smaller => Zoom::Factor(step(self.layout.factor, false)),
-            Step::Reset => Zoom::FitWidth,
+            Step::Reset => Some(Zoom::FitWidth),
+            Step::Larger => next(true),
+            Step::Smaller => next(false),
         };
-        self.set_zoom(zoom, at, tx);
+        if let Some(zoom) = zoom {
+            self.set_zoom(zoom, at, tx);
+        }
     }
 
     fn percent(&self) -> String {
-        format!("{:.0}", self.layout.factor * 100.0)
+        percent(self.layout.factor).to_string()
     }
 
     /// Zoom levels for the menu. [`Self::choose`] parses the item identifiers as percentages.

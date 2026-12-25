@@ -165,9 +165,21 @@ impl Layout {
     }
 }
 
-/// The next zoom step up or down from `factor`.
-pub fn step(factor: f32, up: bool) -> f32 {
-    (if up { factor * 1.1 } else { factor / 1.1 }).clamp(MIN_ZOOM, MAX_ZOOM)
+/// The zoom in whole percent, as the toolbar shows it.
+pub fn percent(factor: f32) -> u16 {
+    (factor * 100.0).round() as u16
+}
+
+/// The closest zoom level above or below `factor`, if there is one. It is compared with the shown
+/// percentage, so that a step always changes the number in the toolbar.
+pub fn step(factor: f32, up: bool) -> Option<f32> {
+    let now = percent(factor);
+    let next = if up {
+        ZOOMS.into_iter().find(|&z| z > now)
+    } else {
+        ZOOMS.into_iter().rfind(|&z| z < now)
+    };
+    next.map(|z| f32::from(z) / 100.0)
 }
 
 #[cfg(test)]
@@ -234,6 +246,21 @@ mod tests {
         let l = Layout::new(&[], Zoom::FitWidth, 1000.0, 1.0);
         assert!(l.visible(0.0, 600.0).is_empty());
         assert!(l.anchor(0.0).is_none());
+    }
+
+    #[test]
+    fn a_step_goes_to_the_next_level_of_the_menu() {
+        let both = |percent: f32| [false, true].map(|up| step(percent / 100.0, up));
+        for levels in ZOOMS.windows(3) {
+            let [below, now, above] = [0, 1, 2].map(|i| f32::from(levels[i]) / 100.0);
+            assert_eq!(both(now * 100.0), [Some(below), Some(above)]);
+        }
+        assert_eq!(both(117.0), [Some(1.1), Some(1.25)]);
+        // The toolbar shows 110% for both.
+        assert_eq!(both(109.6), [Some(1.0), Some(1.25)]);
+        assert_eq!(both(110.4), [Some(1.0), Some(1.25)]);
+        assert_eq!(both(25.0), [None, Some(0.33)]);
+        assert_eq!(both(500.0), [Some(4.0), None]);
     }
 
     #[test]

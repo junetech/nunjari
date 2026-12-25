@@ -3127,7 +3127,8 @@ pub mod tests {
             })
         };
         let before = under(&rt).expect("a page");
-        for (turns, notch) in [(8, 1.0), (3, -1.0)] {
+        // At 500% and 400% the page is wider than the window, so it can also move sideways.
+        for (turns, notch) in [(2, 1.0), (1, -1.0)] {
             for _ in 0..turns {
                 ctrl_wheel(&mut rt, x, y, notch);
             }
@@ -3148,7 +3149,43 @@ pub mod tests {
         ctrl_wheel(&mut rt, x, y, 0.75);
         assert_eq!(width(&rt), before);
         ctrl_wheel(&mut rt, x, y, 0.25);
-        assert!((width(&rt) / before - 1.1).abs() < 0.01);
+        assert!((width(&rt) / before - 1.25).abs() < 0.01);
+    }
+
+    #[test]
+    fn a_pdf_is_zoomed_by_the_steps_of_the_menu() {
+        let dir = TempDir::new("zoom-steps");
+        let path = dir.0.join("a.pdf");
+        std::fs::write(&path, crate::render::tests::pdf(3)).unwrap();
+        let (mut rt, rx) = begin(&dir.0.join("session.json"), vec![Location::Local(path)]);
+        let zoom = |rt: &Runtime<App>| match rt.state.session().halves[0].tabs[0].place {
+            Place::Page { zoom, .. } => zoom.map(|z| (z * 100.0).round()),
+            ref other => panic!("{other:?}"),
+        };
+        // The size of the pages is not known yet.
+        press(&mut rt, Key::Command('+'));
+        press(&mut rt, Key::Command('-'));
+        until(&mut rt, &rx, loaded);
+        assert_eq!(zoom(&rt), None);
+        rt.update(|s, tx| s.pdf().unwrap().choose("100", tx));
+        for percent in [110.0, 125.0] {
+            press(&mut rt, Key::Command('+'));
+            assert_eq!(zoom(&rt), Some(percent));
+        }
+        for percent in [110.0, 100.0] {
+            rt.click_by_role("button", "축소");
+            assert_eq!(zoom(&rt), Some(percent));
+        }
+        for (notches, percent) in [(1.0, 110.0), (2.0, 150.0), (-1.0, 125.0)] {
+            ctrl_wheel(&mut rt, 400.0, 300.0, notches);
+            assert_eq!(zoom(&rt), Some(percent));
+        }
+        for (key, last) in [('+', 500.0), ('-', 25.0)] {
+            for _ in 0..20 {
+                press(&mut rt, Key::Command(key));
+            }
+            assert_eq!(zoom(&rt), Some(last));
+        }
     }
 
     #[test]
