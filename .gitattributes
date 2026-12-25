@@ -3,3 +3,5 @@
 # These run on Linux servers.
 src/watch.sh text eol=lf
 src/watch.py text eol=lf
+# Never change line ends in these.
+*.pdf binary
