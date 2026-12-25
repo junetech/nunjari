@@ -2,6 +2,7 @@
 //! a new connection, and only when the user goes there.
 
 use std::collections::HashMap;
+use std::io;
 use std::path::Path;
 use std::sync::mpsc::{Receiver, Sender, channel};
 
@@ -35,7 +36,7 @@ pub struct Found {
 }
 
 pub struct Servers {
-    hosts: Vec<String>,
+    hosts: io::Result<Vec<String>>,
     host: Option<String>,
     /// The folder on screen.
     shown: Option<Found>,
@@ -58,7 +59,7 @@ impl Servers {
     pub fn open(last: Option<(String, String)>, wake: Wake) -> Self {
         let (tx, rx) = channel();
         let mut servers = Servers {
-            hosts: hosts(&config()),
+            hosts: configured_hosts(std::env::home_dir().as_deref()),
             host: None,
             shown: None,
             read: HashMap::new(),
@@ -291,11 +292,7 @@ impl Servers {
 
     /// The servers to choose from.
     fn choice(&self, k: &Kit) -> El {
-        let note = if self.hosts.is_empty() {
-            "~/.ssh/config에 등록된 서버가 없습니다. 서버 이름을 입력하세요."
-        } else {
-            "서버를 고르거나 이름을 입력하세요. SSH 키로 접속할 수 있어야 합니다."
-        };
+        let (hosts, note) = server_choices(&self.hosts);
         let name = field(
             k,
             HOST.to_owned(),
@@ -316,7 +313,7 @@ impl Servers {
             .gap(4.0)
             .child(text(note).color(k.c.text_muted))
             .child(name.w(300.0));
-        for host in &self.hosts {
+        for host in hosts {
             let chosen = host.clone();
             let choose = move |s: &mut App| {
                 if let Some(servers) = s.servers() {
@@ -422,17 +419,62 @@ pub fn hosts(config: &str) -> Vec<String> {
     hosts
 }
 
-/// The settings of `ssh` for this user. Empty when there are none.
-pub fn config() -> String {
-    let home = std::env::var_os("USERPROFILE").unwrap_or_default();
-    let file = Path::new(&home).join(".ssh").join("config");
-    let bytes = std::fs::read(file).unwrap_or_default();
-    String::from_utf8_lossy(&bytes).into_owned()
+/// Read host names from the user's SSH configuration. Keep read errors distinct from an empty list.
+fn configured_hosts(home: Option<&Path>) -> io::Result<Vec<String>> {
+    let home = home.ok_or_else(|| io::Error::other("Missing home directory"))?;
+    let bytes = std::fs::read(home.join(".ssh").join("config"))?;
+    Ok(hosts(&String::from_utf8_lossy(&bytes)))
+}
+
+fn server_choices(result: &io::Result<Vec<String>>) -> (&[String], &'static str) {
+    let note = match result {
+        Ok(names) if names.is_empty() => "표시할 서버가 없습니다. 서버 이름을 직접 입력하세요.",
+        Ok(_) => "서버를 고르거나 이름을 입력하세요. SSH 키로 접속할 수 있어야 합니다.",
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            "~/.ssh/config 파일을 찾을 수 없습니다. 서버 이름을 직접 입력하세요."
+        }
+        Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
+            "~/.ssh/config 파일에 접근할 수 없습니다. 파일 권한을 확인하세요."
+        }
+        Err(_) => "~/.ssh/config 파일을 읽을 수 없습니다. 파일 경로와 상태를 확인하세요.",
+    };
+    (result.as_deref().unwrap_or_default(), note)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn distinguishes_a_missing_config_from_an_empty_host_list() {
+        let home = crate::render::tests::TempDir::new("ssh-config");
+        let read = || configured_hosts(Some(&home.0));
+        let dir = home.0.join(".ssh");
+        std::fs::create_dir(&dir).unwrap();
+        assert!(server_choices(&read()).1.contains("찾을 수 없습니다"));
+
+        let path = dir.join("config");
+        for contents in ["", "Host *\n", "Include other.conf\n"] {
+            std::fs::write(&path, contents).unwrap();
+            let result = read();
+            let (names, note) = server_choices(&result);
+            assert!(names.is_empty());
+            assert!(note.contains("표시할 서버가 없습니다"));
+        }
+        std::fs::write(&path, "Host lab\n").unwrap();
+        let result = read();
+        let (names, note) = server_choices(&result);
+        assert_eq!(names, ["lab"]);
+        assert!(note.contains("서버를 고르거나"));
+    }
+
+    #[test]
+    fn reports_config_read_errors_instead_of_an_empty_list() {
+        let denied = Err(io::Error::from(io::ErrorKind::PermissionDenied));
+        assert!(server_choices(&denied).1.contains("파일 권한"));
+        let missing_home = configured_hosts(None);
+        assert!(server_choices(&missing_home).1.contains("읽을 수 없습니다"));
+    }
 
     #[test]
     fn lists_the_folder_above_and_the_folders_in_it() {
