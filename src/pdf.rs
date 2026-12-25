@@ -184,7 +184,7 @@ impl Pdf {
         self.words.iter().flatten().count()
     }
 
-    /// How many pages the renderer has been asked to read.
+    /// Number of pages in the current request for text extraction.
     #[cfg(test)]
     pub fn waiting_pages(&self) -> usize {
         self.asked.len()
@@ -324,7 +324,7 @@ impl Pdf {
         self.search_bar.height()
     }
 
-    /// The text to find. Empty while the search bar is closed.
+    /// The active query, or an empty string when the search bar is closed.
     fn sought(&self) -> &str {
         match self.search_bar.is_open() {
             true => self.search_bar.query(),
@@ -363,8 +363,8 @@ impl Pdf {
         tx.instant();
     }
 
-    /// Remove the highlights and stop reading pages that only the search needs. F3 continues from
-    /// the last result.
+    /// Clear the highlights and stop extracting text from pages requested only for search.
+    /// Keep the current match so F3 can resume the search.
     pub fn close_search(&mut self, tx: &mut Tx) {
         let up = self.search_bar.close();
         self.make_room(-up, tx);
@@ -373,7 +373,8 @@ impl Pdf {
         tx.instant();
     }
 
-    /// Make the window `height` points shorter from the top and keep the pages in place.
+    /// Move the top of the viewport by `height` points and adjust the scroll offset
+    /// to keep the pages in place. A negative value moves the top up.
     fn make_room(&mut self, height: f32, tx: &mut Tx) {
         if height != 0.0 {
             self.viewport.1 -= height;
@@ -381,7 +382,7 @@ impl Pdf {
         }
     }
 
-    /// Continue the last search, or ask for a query if there is none.
+    /// Resume the search. If there is no previous query, focus the search field.
     fn search_on(&mut self, forward: bool, tx: &mut Tx) {
         if self.search_bar.query().is_empty() {
             self.open_search(tx);
@@ -668,7 +669,7 @@ impl Pdf {
     /// Keep the point under the pointer fixed during zoom. If the pointer position is unknown,
     /// preserve the top of the viewport.
     pub fn step(&mut self, by: Step, at: Option<(f32, f32)>, tx: &mut Tx) {
-        // Before the pages have been laid out, there is no zoom to step from.
+        // The first page layout determines the initial zoom level.
         let now = (!self.layout.pages.is_empty()).then_some(self.layout.factor);
         let next = |up| step(now?, up).map(Zoom::Factor);
         let zoom = match by {
@@ -936,7 +937,7 @@ impl Pdf {
         (!marks.is_empty()).then(|| all().blend_mode(BlendMode::Multiply).children(marks))
     }
 
-    /// How many matches there are, and which one is on screen.
+    /// Format the match count and the current match number, if any.
     fn count(&self) -> String {
         if self.sought().is_empty() {
             return String::new();

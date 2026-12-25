@@ -82,7 +82,7 @@ pub struct TextView {
     large: Option<u64>,
     /// The first line on screen.
     top: usize,
-    /// How far the lines are scrolled up, in points.
+    /// Vertical scroll offset in points.
     scroll: f32,
     /// Text viewport width. Zero until the first frame.
     room: f32,
@@ -296,7 +296,7 @@ impl TextView {
     }
 
     pub fn open_search(&mut self, tx: &mut Tx) {
-        // The selection can be in the other pane.
+        // Ignore text selected in the other pane.
         let here = |s: &&TextSelection| {
             let mut texts = s.texts().iter();
             texts.all(|t| t.path().split('/').any(|part| part == self.key))
@@ -307,8 +307,8 @@ impl TextView {
         self.show_search(tx);
     }
 
-    /// Show the search bar and keep the lines in place. Only the source of a Markdown file can be
-    /// searched.
+    /// Open the search bar and keep the text in place. For rendered Markdown, switch to
+    /// the source view before searching.
     fn show_search(&mut self, tx: &mut Tx) {
         let down = self.search_bar.open();
         if self.rendered().is_some() {
@@ -319,7 +319,7 @@ impl TextView {
         tx.instant();
     }
 
-    /// Remove the highlights. F3 continues from the last result.
+    /// Clear the highlights and keep the current match so F3 can resume the search.
     pub fn close_search(&mut self, tx: &mut Tx) {
         let up = self.search_bar.close();
         self.make_room(-up, tx);
@@ -333,7 +333,7 @@ impl TextView {
         }
     }
 
-    /// Continue the last search, or ask for a query if there is none.
+    /// Resume the search. If there is no previous query, focus the search field.
     fn search_on(&mut self, forward: bool, tx: &mut Tx) {
         if self.search_bar.query().is_empty() {
             self.open_search(tx);
@@ -724,7 +724,7 @@ impl TextView {
         bar
     }
 
-    /// How many matches there are, and which one is on screen.
+    /// Format the match count and the current match number, if any.
     fn count(&self) -> String {
         if !self.search_bar.is_open() || self.search_bar.query().is_empty() {
             return String::new();

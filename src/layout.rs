@@ -165,13 +165,13 @@ impl Layout {
     }
 }
 
-/// The zoom in whole percent, as the toolbar shows it.
+/// Round the zoom factor to the whole percentage shown on the toolbar.
 pub fn percent(factor: f32) -> u16 {
     (factor * 100.0).round() as u16
 }
 
-/// The closest zoom level above or below `factor`, if there is one. It is compared with the shown
-/// percentage, so that a step always changes the number in the toolbar.
+/// Return the next menu level above or below the displayed percentage, if one exists.
+/// Compare rounded values so each step changes the number on the toolbar.
 pub fn step(factor: f32, up: bool) -> Option<f32> {
     let now = percent(factor);
     let next = if up {

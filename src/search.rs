@@ -1,4 +1,4 @@
-//! The search bar below the toolbar of a PDF or text file. It takes space only while it is open.
+//! The PDF and text viewers reserve space below the toolbar only when the search bar is open.
 
 use rune::{El, Icon, Key, KeyEvent, TextEdit, Tx, row, text};
 use rune_kit::{ControlSize, IconButton, IconButtonVariant, Kit};
@@ -7,13 +7,13 @@ use crate::app::{App, framed, input, search_key};
 
 /// The height of the bar in points.
 const HEIGHT: f32 = 36.0;
-/// Longer selections are for copying. They do not become the query.
+/// Maximum number of characters in a selection that can replace the query.
 const LONGEST: usize = 200;
 
-/// The search bar of one document.
+/// Each document tab has its own search bar.
 #[derive(Default)]
 pub struct SearchBar {
-    /// Kept while the bar is closed, so that F3 can continue the search.
+    /// Keep the query after the bar closes so F3 can resume the search.
     query: TextEdit,
     open: bool,
 }
@@ -23,23 +23,24 @@ impl SearchBar {
         self.open
     }
 
-    /// Return how far the document moves down.
+    /// Open the bar and return the height it adds, in points.
     pub fn open(&mut self) -> f32 {
         let before = self.height();
         self.open = true;
         self.height() - before
     }
 
-    /// Return how far the document moves up.
+    /// Close the bar and return the height it frees, in points.
     pub fn close(&mut self) -> f32 {
         let before = self.height();
         self.open = false;
-        // Rune cannot do this once the field is gone, and would focus the field when it returns.
+        // Rune cannot clear focus after the field disappears. Clear it now so F3 keeps
+        // focus on the document when the bar reopens.
         self.query.focused = false;
         before
     }
 
-    /// The space that the bar takes, in points.
+    /// Height in points, or zero when the bar is closed.
     pub fn height(&self) -> f32 {
         if self.open { HEIGHT } else { 0.0 }
     }
@@ -52,8 +53,8 @@ impl SearchBar {
         &mut self.query
     }
 
-    /// Move focus to the field of tab `id`. If part of a line is selected in the document, search
-    /// for it. Otherwise, select the last query so that typing replaces it.
+    /// Focus the search field in tab `id`. Use a short, single-line selection as the query.
+    /// Otherwise, keep the previous query. Select the entire query so typing replaces it.
     pub fn focus(&mut self, id: u64, selected: Option<&str>, tx: &mut Tx) {
         let usable = |s: &&str| {
             let short = s.chars().nth(LONGEST).is_none();
@@ -67,7 +68,7 @@ impl SearchBar {
         tx.focus(search_key(id), true);
     }
 
-    /// The bar with `count` inside the field, where a change of its length moves nothing else.
+    /// Show `count` inside the field so the buttons stay in place as the count changes.
     pub fn view(&self, k: &Kit, id: u64, count: String) -> Option<El> {
         let find = move |forward| move |s: &mut App, tx: &mut Tx| s.find(id, forward, tx);
         let count = text(count)
@@ -104,7 +105,7 @@ impl SearchBar {
                 .child(icon(k, k.glyph.close, "검색 닫기", move |s, tx| {
                     s.close_search(id, tx);
                 }))
-                // Rune calls this unless an input method is composing text.
+                // Rune skips this handler during text composition.
                 .on_key_preview(move |s: &mut App, key: &KeyEvent, tx: &mut Tx| {
                     let escape = key.key == Key::Escape;
                     if escape {

@@ -1,4 +1,4 @@
-//! Tests of the search bar in PDFs and text files.
+//! Search bar tests for the PDF and text viewers.
 
 use std::cell::Cell;
 use std::sync::mpsc::Receiver;
@@ -13,7 +13,7 @@ use super::*;
 use crate::render::tests::TempDir;
 use crate::search::SearchBar;
 
-/// Open a file of 2,000 numbered lines.
+/// Open a file with 2,000 numbered lines separated by blank lines.
 fn open_lines(dir: &TempDir, name: &str) -> (Runtime<App>, Receiver<()>) {
     let path = dir.0.join(name);
     let text: String = (0..2000).map(|i| format!("line {i}\n\n")).collect();
@@ -27,7 +27,7 @@ fn is_open(rt: &Runtime<App>) -> bool {
     rt.find_by_role("textbox", "검색").is_ok() || rt.find_by_role("searchbox", "검색").is_ok()
 }
 
-/// Whether what is typed goes to the search bar.
+/// Return true if the search field has keyboard focus.
 fn is_typing(rt: &Runtime<App>) -> bool {
     let mut elements = rt.elements().into_iter();
     elements.any(|e| e.focused && e.key.as_deref().is_some_and(|k| k.starts_with("search")))
@@ -51,7 +51,7 @@ fn frames(rt: &mut Runtime<App>) {
 }
 
 thread_local! {
-    /// The width of the pane and the count to draw.
+    /// Pane width and match count for the next frame.
     static DRAWN: Cell<(f32, &'static str)> = const { Cell::new((0.0, "")) };
 }
 
@@ -75,7 +75,7 @@ fn the_buttons_stay_in_place_while_the_count_changes() {
         for count in ["검색 중 · 0개", "검색 중 · 8888개", "8888개", "3 / 48", ""] {
             DRAWN.set((width, count));
             rt.invalidate();
-            // Rune moves the elements to their new places within a second.
+            // Let Rune finish animating the layout before measuring the buttons.
             for _ in 0..20 {
                 rt.frame(0.1);
             }
@@ -87,7 +87,7 @@ fn the_buttons_stay_in_place_while_the_count_changes() {
             let typed = rt.elements().into_iter();
             let mut typed = typed.filter(|e| e.key.as_deref() == Some(&search_key(1)));
             let typed = typed.next().expect("the field").rect;
-            // From left to right: the query, the count, and the buttons.
+            // The query, count, and buttons must fit in that order without overlap.
             assert!(typed[2] >= 150.0, "{width}: {typed:?}");
             assert!(typed[0] + typed[2] <= count[0], "{typed:?} {count:?}");
             assert!(count[0] + count[2] <= buttons[0][0], "{count:?}");
@@ -106,7 +106,7 @@ fn a_document_stays_in_place_when_the_bar_opens_or_closes() {
     for line in [0, 700, 1999] {
         rt.update(|s, tx| s.text_in(id).unwrap().scroll_to(2 * line, tx));
         frames(&mut rt);
-        // The bar covers the first lines, so look at one below it.
+        // Track a line that stays visible when the search bar opens.
         let seen = format!("line {}", (line + 5).min(1995));
         let place = |rt: &Runtime<App>| line_at(rt, &seen).expect("on screen")[1];
         let before = place(&rt);
@@ -143,7 +143,7 @@ fn a_document_stays_in_place_when_the_bar_opens_or_closes() {
 fn a_closed_search_goes_on_with_f3() {
     let dir = TempDir::new("search-again");
     let (mut rt, _rx) = open_lines(&dir, "a.txt");
-    // There is nothing to continue yet.
+    // With no previous query, F3 focuses the search field.
     press(&mut rt, Key::Function(3));
     assert!(is_typing(&rt));
     type_text(&mut rt, "line 7");
@@ -167,7 +167,7 @@ fn a_closed_search_goes_on_with_f3() {
     rt.click_by_role("button", "검색 닫기");
     rt.frame(0.1);
     assert!(!is_open(&rt));
-    // The magnifier does the same as Ctrl+F: what is typed replaces the last query.
+    // Like Ctrl+F, the search button selects the previous query so typing replaces it.
     rt.click_by_role("button", "검색");
     rt.frame(0.1);
     rt.frame(0.1);
@@ -202,7 +202,7 @@ fn a_closed_bar_stops_the_search_of_a_pdf() {
     assert!(place(&rt, next), "the result after the last one");
 }
 
-/// While Korean letters are being composed, Enter and Escape belong to the input method.
+/// The input method handles Enter and Escape during Korean text composition.
 #[test]
 fn keys_that_end_a_composition_do_nothing_else() {
     let dir = TempDir::new("search-korean");
@@ -250,7 +250,7 @@ fn a_selection_within_a_line_becomes_the_query() {
     press(&mut rt, Key::Command('f'));
     assert_eq!(query(&mut rt), "line 5");
     press(&mut rt, Key::Escape);
-    // Several lines are not a query.
+    // A multiline selection leaves the previous query intact.
     let [x, y, _, h] = line_at(&rt, "line 7").unwrap();
     select(&mut rt, (x + 1.0, y + h / 2.0), (x + 600.0, y + 5.0 * h));
     press(&mut rt, Key::Command('f'));
@@ -291,7 +291,7 @@ fn each_pane_has_its_own_bar() {
     assert_eq!(query(&mut rt), "");
     press(&mut rt, Key::Escape);
     assert_eq!(bars(&rt.state), [true, false]);
-    // A selection in the other pane is not a query for this one.
+    // Only the pane with the selection can use it as a query.
     let [x, y, _, h] = line_at(&rt, "line 5").unwrap();
     assert!(x < 450.0, "in the left pane");
     for (pane, expected) in [('2', ""), ('1', "line")] {
@@ -321,7 +321,7 @@ fn a_rendered_document_is_searched_in_its_source() {
     assert!(!is_rendered(&rt.state) && is_typing(&rt));
     type_text(&mut rt, "line 7");
     assert!(shows(&rt, "111개"));
-    // The bar comes back with the source.
+    // Switching back to the Markdown source restores the search bar.
     rt.click_by_role("button", "렌더링한 문서 보기");
     frames(&mut rt);
     assert!(is_rendered(&rt.state) && !is_open(&rt));

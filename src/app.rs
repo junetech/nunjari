@@ -1272,7 +1272,7 @@ pub fn field(
     framed(fill, input(k, key, help, value, edit).on_submit(submit))
 }
 
-/// One line of text that the user can edit, as wide as the space around it.
+/// A single-line input field that fills the available width.
 pub fn input(
     k: &Kit,
     key: String,
@@ -3127,7 +3127,7 @@ pub mod tests {
             })
         };
         let before = under(&rt).expect("a page");
-        // At 500% and 400% the page is wider than the window, so it can also move sideways.
+        // At both 500% and 400%, the page is wider than the window and can scroll horizontally.
         for (turns, notch) in [(2, 1.0), (1, -1.0)] {
             for _ in 0..turns {
                 ctrl_wheel(&mut rt, x, y, notch);
@@ -3162,7 +3162,7 @@ pub mod tests {
             Place::Page { zoom, .. } => zoom.map(|z| (z * 100.0).round()),
             ref other => panic!("{other:?}"),
         };
-        // The size of the pages is not known yet.
+        // Ignore zoom commands until the viewer knows the page sizes.
         press(&mut rt, Key::Command('+'));
         press(&mut rt, Key::Command('-'));
         until(&mut rt, &rx, loaded);
