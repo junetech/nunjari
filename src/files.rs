@@ -44,7 +44,7 @@ impl Files {
     /// Why there is nothing to choose, or not everything.
     fn note(&self, folder: Option<&Folder>) -> Option<String> {
         let Some(folder) = folder else {
-            return Some("폴더를 열면 그 안의 파일을 이름으로 찾을 수 있습니다.".to_owned());
+            return Some("파일을 이름으로 찾으려면 먼저 폴더를 여세요.".to_owned());
         };
         if folder.files().is_none() {
             let message = folder.files_error().unwrap_or("파일 목록을 읽는 중입니다.");
@@ -52,10 +52,18 @@ impl Files {
         }
         if folder.files_cut() {
             let count = self.count;
-            return Some(format!("파일이 많아 {count}개까지만 찾습니다."));
+            return Some(format!(
+                "파일 목록을 일부만 읽어 파일 {count}개만 검색했습니다."
+            ));
         }
         let none = self.list.is_empty();
-        none.then(|| "이름이 맞는 파일이 없습니다.".to_owned())
+        none.then(|| {
+            if self.list.query.text.trim().is_empty() {
+                "이 폴더에 검색할 파일이 없습니다.".to_owned()
+            } else {
+                "검색어와 일치하는 파일이 없습니다.".to_owned()
+            }
+        })
     }
 
     pub fn view(&self, folder: Option<&Folder>, k: &Kit, dark: bool) -> El {

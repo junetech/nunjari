@@ -2958,6 +2958,21 @@ pub mod tests {
     }
 
     #[test]
+    fn distinguishes_an_empty_folder_from_a_search_with_no_matches() {
+        let dir = TempDir::new("empty-search");
+        let folder = dir.0.join("empty");
+        std::fs::create_dir(&folder).unwrap();
+        let (mut rt, rx) = begin(&dir.0.join("session.json"), vec![Location::Local(folder)]);
+        press(&mut rt, Key::Command('p'));
+        until(&mut rt, &rx, |s| {
+            s.folder.as_ref().and_then(Folder::files).is_some()
+        });
+        assert!(shows(&rt, "이 폴더에 검색할 파일이 없습니다."));
+        type_text(&mut rt, "main");
+        assert!(shows(&rt, "검색어와 일치하는 파일이 없습니다."));
+    }
+
+    #[test]
     fn a_file_is_opened_by_its_name() {
         let dir = TempDir::new("find-file");
         let store = dir.0.join("session.json");
