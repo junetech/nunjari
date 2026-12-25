@@ -638,7 +638,6 @@ dependencies = [
  "rune-runtime-paint",
  "rune-shape",
  "rune-shell",
- "rune-spell",
  "rune-staging",
  "rune-text",
  "rune-transfer",
@@ -646,7 +645,6 @@ dependencies = [
  "rune-wayland",
  "rune-win32",
  "rune-window",
- "rune-x11",
  "wasm-bindgen",
  "web-sys",
 ]
@@ -734,9 +732,7 @@ dependencies = [
  "rune-host",
  "rune-image",
  "rune-json",
- "rune-media-av",
  "rune-motion",
- "rune-preview",
  "rune-runtime",
  "rune-runtime-a11y",
  "rune-runtime-paint",
@@ -774,7 +770,6 @@ dependencies = [
  "rune-paint",
  "rune-present",
  "rune-shape",
- "rune-spell",
  "rune-text-types",
  "rune-transfer",
  "rune-vector",
@@ -859,8 +854,6 @@ dependencies = [
  "rune-gpu",
  "rune-image",
  "rune-json",
- "rune-media-av",
- "rune-media-surface",
  "rune-motion",
  "rune-objc",
  "rune-paint",
@@ -875,21 +868,14 @@ dependencies = [
  "rune-wayland",
  "rune-win32",
  "rune-window",
- "rune-x11",
  "web-sys",
 ]
-
-[[package]]
-name = "rune-hunspell"
-version = "0.1.0"
-source = "git+https://github.com/junetech/rune?rev=77c13e2c09244f4355144b17c4b0b2d71c4262b1#77c13e2c09244f4355144b17c4b0b2d71c4262b1"
 
 [[package]]
 name = "rune-image"
 version = "0.0.1"
 source = "git+https://github.com/junetech/rune?rev=77c13e2c09244f4355144b17c4b0b2d71c4262b1#77c13e2c09244f4355144b17c4b0b2d71c4262b1"
 dependencies = [
- "js-sys",
  "procwatch",
  "rune-codecs",
  "rune-core",
@@ -900,7 +886,6 @@ dependencies = [
  "rune-vector",
  "rune-webp",
  "rune-win32",
- "wasm-bindgen",
 ]
 
 [[package]]
@@ -965,7 +950,6 @@ version = "0.0.1"
 source = "git+https://github.com/junetech/rune?rev=77c13e2c09244f4355144b17c4b0b2d71c4262b1#77c13e2c09244f4355144b17c4b0b2d71c4262b1"
 dependencies = [
  "bytemuck",
- "js-sys",
  "libc",
  "rune-core",
  "rune-dbus",
@@ -975,8 +959,6 @@ dependencies = [
  "rune-objc",
  "rune-staging",
  "rune-win32",
- "wasm-bindgen",
- "web-sys",
 ]
 
 [[package]]
@@ -985,7 +967,6 @@ version = "0.0.1"
 source = "git+https://github.com/junetech/rune?rev=77c13e2c09244f4355144b17c4b0b2d71c4262b1#77c13e2c09244f4355144b17c4b0b2d71c4262b1"
 dependencies = [
  "bytemuck",
- "js-sys",
  "libc",
  "rune-core",
  "rune-gpu",
@@ -994,8 +975,6 @@ dependencies = [
  "rune-staging",
  "rune-wgsl-gpu",
  "rune-win32",
- "wasm-bindgen",
- "web-sys",
 ]
 
 [[package]]
@@ -1028,15 +1007,6 @@ source = "git+https://github.com/junetech/rune?rev=77c13e2c09244f4355144b17c4b0b
 dependencies = [
  "rune-core",
  "rune-motion",
-]
-
-[[package]]
-name = "rune-preview"
-version = "0.0.1"
-source = "git+https://github.com/junetech/rune?rev=77c13e2c09244f4355144b17c4b0b2d71c4262b1#77c13e2c09244f4355144b17c4b0b2d71c4262b1"
-dependencies = [
- "libc",
- "rune-json",
 ]
 
 [[package]]
@@ -1093,12 +1063,10 @@ dependencies = [
  "rune-image",
  "rune-json",
  "rune-layout",
- "rune-media-surface",
  "rune-motion",
  "rune-paint",
  "rune-present",
  "rune-render-core",
- "rune-spell",
  "rune-text",
  "rune-transfer",
 ]
@@ -1131,13 +1099,11 @@ dependencies = [
  "rune-el",
  "rune-image",
  "rune-layout",
- "rune-media-surface",
  "rune-motion",
  "rune-paint",
  "rune-present",
  "rune-render-core",
  "rune-runtime",
- "rune-spell",
  "rune-text",
 ]
 
@@ -1176,23 +1142,6 @@ dependencies = [
  "rune-wayland",
  "rune-win32",
  "rune-window",
- "rune-x11",
- "wasm-bindgen",
- "web-sys",
-]
-
-[[package]]
-name = "rune-spell"
-version = "0.0.1"
-source = "git+https://github.com/junetech/rune?rev=77c13e2c09244f4355144b17c4b0b2d71c4262b1#77c13e2c09244f4355144b17c4b0b2d71c4262b1"
-dependencies = [
- "js-sys",
- "procwatch",
- "rune-core",
- "rune-hunspell",
- "rune-objc",
- "rune-unicode",
- "rune-win32",
  "wasm-bindgen",
  "web-sys",
 ]
@@ -1236,7 +1185,6 @@ dependencies = [
  "rune-text-types",
  "rune-unicode",
  "rune-win32",
- "wasm-bindgen",
 ]
 
 [[package]]
@@ -1253,7 +1201,6 @@ dependencies = [
  "rune-text-types",
  "rune-unicode",
  "rune-win32",
- "wasm-bindgen",
 ]
 
 [[package]]
@@ -1262,7 +1209,6 @@ version = "0.0.1"
 source = "git+https://github.com/junetech/rune?rev=77c13e2c09244f4355144b17c4b0b2d71c4262b1#77c13e2c09244f4355144b17c4b0b2d71c4262b1"
 dependencies = [
  "bytemuck",
- "js-sys",
  "libc",
  "procwatch",
  "rune-core",
@@ -1276,8 +1222,6 @@ dependencies = [
  "rune-text-fonts",
  "rune-text-types",
  "rune-win32",
- "wasm-bindgen",
- "web-sys",
 ]
 
 [[package]]
@@ -1285,12 +1229,10 @@ name = "rune-text-types"
 version = "0.0.1"
 source = "git+https://github.com/junetech/rune?rev=77c13e2c09244f4355144b17c4b0b2d71c4262b1#77c13e2c09244f4355144b17c4b0b2d71c4262b1"
 dependencies = [
- "js-sys",
  "rune-core",
  "rune-motion",
  "rune-objc",
  "rune-unicode",
- "wasm-bindgen",
 ]
 
 [[package]]
@@ -1312,7 +1254,6 @@ dependencies = [
  "rune-objc",
  "rune-wayland",
  "rune-win32",
- "rune-x11",
  "wasm-bindgen",
 ]
 
@@ -1401,21 +1342,11 @@ dependencies = [
  "rune-alloc",
  "rune-core",
  "rune-objc",
- "rune-unix",
  "rune-wayland",
  "rune-win32",
- "rune-x11",
  "rune-xkb",
  "wasm-bindgen",
  "web-sys",
-]
-
-[[package]]
-name = "rune-x11"
-version = "0.0.1"
-source = "git+https://github.com/junetech/rune?rev=77c13e2c09244f4355144b17c4b0b2d71c4262b1#77c13e2c09244f4355144b17c4b0b2d71c4262b1"
-dependencies = [
- "libc",
 ]
 
 [[package]]
