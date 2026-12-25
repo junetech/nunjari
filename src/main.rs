@@ -1,12 +1,16 @@
 //! Natjang: a read-only document viewer.
-#![forbid(unsafe_code)]
+// Only `editor` asks Windows directly.
+#![deny(unsafe_code)]
 #![cfg_attr(not(test), windows_subsystem = "windows")]
 
 mod app;
 mod changes;
+mod choice;
 mod document;
+mod editor;
 mod files;
 mod folder;
+mod fonts;
 mod layout;
 mod look;
 mod markdown;
@@ -16,6 +20,7 @@ mod render;
 mod server_tests;
 mod servers;
 mod session;
+mod settings;
 mod source;
 mod ssh;
 mod synctex;
@@ -57,10 +62,14 @@ fn main() {
     let start = start.map(|a| Location::parse(&a, None)).collect();
     let window = Rc::new(OnceCell::new());
     let later = window.clone();
-    let state = app::App::new(session::file(), start);
+    let session = session::file();
+    let settings = settings::file().map(settings::Store::open);
+    let state = app::App::new(session, settings, start);
     let scheme = state.settings().theme.scheme();
+    // Rune asks for names that stay as long as the app runs.
+    let (text, code) = state.settings().families();
     let app = AppSpec {
-        families: look::FONTS,
+        families: (text.leak(), code.leak()),
         setup: Some(app::setup),
         poll: Some(app::poll),
         on_key: Some(app::on_key),

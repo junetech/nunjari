@@ -1,0 +1,71 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Natjang 설정",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "$schema": {
+      "description": "이 스키마 파일의 위치입니다.",
+      "type": "string"
+    },
+    "theme": {
+      "description": "system은 Windows 설정을 따르고, light는 밝게, dark는 어둡게 표시합니다.",
+      "enum": ["system", "light", "dark"],
+      "default": "system"
+    },
+    "textFont": {
+      "description": "코드가 아닌 글자의 글꼴입니다. Malgun Gothic처럼 영문 이름을 씁니다. null이면 기본 글꼴을 사용합니다.",
+      "$ref": "#/definitions/font"
+    },
+    "codeFont": {
+      "description": "텍스트 파일, 변경 내용, Markdown 코드의 글꼴입니다. D2Coding처럼 영문 이름을 씁니다. null이면 기본 글꼴을 사용합니다.",
+      "$ref": "#/definitions/font"
+    },
+    "wordWrap": {
+      "description": "true이면 텍스트 파일과 변경 내용의 긴 줄을 창 너비에 맞춰 여러 줄로 표시합니다. false이면 한 줄로 표시하고 가로로 스크롤합니다. Markdown 문서에는 적용하지 않습니다.",
+      "type": "boolean",
+      "default": true
+    },
+    "koreanLineBreak": {
+      "description": "한글의 줄 나눔 기준입니다. word는 어절이고, 한 줄보다 긴 어절만 중간에서 나눕니다. letter는 글자이고, 어절 중간에서도 줄을 바꿉니다. 중국어와 일본어에는 적용하지 않습니다.",
+      "enum": ["word", "letter"],
+      "default": "letter"
+    },
+    "document": {
+      "description": "Markdown 문서의 글꼴 크기입니다.",
+      "$ref": "#/definitions/size",
+      "default": { "now": 10.5, "default": 10.5 }
+    },
+    "code": {
+      "description": "텍스트 파일과 변경 내용의 글꼴 크기입니다.",
+      "$ref": "#/definitions/size",
+      "default": { "now": 9, "default": 9 }
+    }
+  },
+  "definitions": {
+    "font": {
+      "type": ["string", "null"],
+      "pattern": "^[^\"\\\\]*[^\"\\\\\\s][^\"\\\\]*$",
+      "default": null
+    },
+    "size": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "now": {
+          "description": "지금 크기입니다. 단위는 pt입니다. 없으면 default와 같습니다.",
+          "$ref": "#/definitions/points"
+        },
+        "default": {
+          "description": "Ctrl+0을 누르면 돌아갈 크기입니다. 단위는 pt입니다.",
+          "$ref": "#/definitions/points"
+        }
+      }
+    },
+    "points": {
+      "type": "number",
+      "minimum": 8,
+      "maximum": 26
+    }
+  }
+}

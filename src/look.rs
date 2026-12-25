@@ -1,16 +1,11 @@
-//! How the window looks: the theme and the sizes of text that the user chose, the fonts and the
-//! scroll bars.
-
-use std::path::Path;
+//! How the window looks: themes, sizes of text, fonts and scroll bars.
 
 use rune::{ColorScheme, El, FontSmoothing};
-use rune_json::{Value, json};
 use rune_kit::{Kit, ScrollBar, ScrollBarStyle};
 
-use crate::session::replace;
-
-/// The fonts for text and for code. A font that is not installed is passed over.
-pub const FONTS: (&str, &str) = ("Inter, Malgun Gothic", "D2Coding, ui-monospace");
+/// The fonts for text and for code that Rune has by itself. It draws Korean text in Malgun Gothic
+/// then.
+pub const FONTS: (&str, &str) = ("Inter", "ui-monospace");
 /// ClearType, unless it is off in Windows. It follows the hints of Malgun Gothic, which Rune's own
 /// way of drawing gets wrong at 14 px: the stroke of `받` leaves its place.
 pub const SMOOTHING: FontSmoothing = FontSmoothing::ClearType;
@@ -66,6 +61,38 @@ impl Theme {
     }
 }
 
+/// Where a line of Korean text can end, besides at a space.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Break {
+    /// Only inside a word that does not fit in a line.
+    Word,
+    /// Between any two syllables, as Rune does by itself.
+    Letter,
+}
+
+impl Break {
+    pub const ALL: [Break; 2] = [Break::Word, Break::Letter];
+
+    /// The name in the file of the settings.
+    pub fn id(self) -> &'static str {
+        match self {
+            Break::Word => "word",
+            Break::Letter => "letter",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Break::Word => "어절",
+            Break::Letter => "글자",
+        }
+    }
+
+    pub fn from_id(id: &str) -> Option<Self> {
+        Break::ALL.into_iter().find(|b| b.id() == id)
+    }
+}
+
 /// The sizes of text in points: those of Microsoft Office up to 26, without 10 and 11. These differ
 /// from 10.5 by less than a pixel, which a turn of the wheel should not be spent on.
 pub const SIZES: [f32; 11] = [
@@ -91,7 +118,7 @@ pub struct Size {
 }
 
 impl Size {
-    const fn new(points: f32) -> Self {
+    pub const fn new(points: f32) -> Self {
         Size {
             now: points,
             default: points,
@@ -105,70 +132,6 @@ impl Size {
             Step::Reset => Some(self.default),
         };
         self.now = next.unwrap_or(self.now);
-    }
-
-    fn read(value: Option<&Value>, or: Size) -> Self {
-        let points = |name| {
-            let points = value?.get(name)?.as_f64()? as f32;
-            (SIZES[0]..=SIZES[SIZES.len() - 1])
-                .contains(&points)
-                .then_some(points)
-        };
-        let default = points("default").unwrap_or(or.default);
-        Size {
-            now: points("now").unwrap_or(default),
-            default,
-        }
-    }
-
-    fn json(self) -> Value {
-        json!({ "now": self.now, "default": self.default })
-    }
-}
-
-/// What the user chose, in a file of its own.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Settings {
-    pub theme: Theme,
-    /// The text of rendered Markdown.
-    pub document: Size,
-    /// The lines of a text file and of the changes.
-    pub code: Size,
-}
-
-impl Default for Settings {
-    /// The sizes at which Rune draws these by itself.
-    fn default() -> Self {
-        Settings {
-            theme: Theme::System,
-            document: Size::new(10.5),
-            code: Size::new(9.0),
-        }
-    }
-}
-
-impl Settings {
-    /// Whatever the file lacks or has wrong stays at its default.
-    pub fn read(file: &Path) -> Self {
-        let text = std::fs::read_to_string(file).unwrap_or_default();
-        let value = rune_json::parse_owned(&text).ok();
-        let get = |name| value.as_ref().and_then(|v| v.get(name));
-        let or = Settings::default();
-        let theme = get("theme").and_then(Value::as_str);
-        Settings {
-            theme: theme.and_then(Theme::from_id).unwrap_or(or.theme),
-            document: Size::read(get("document"), or.document),
-            code: Size::read(get("code"), or.code),
-        }
-    }
-
-    pub fn write(self, file: &Path) -> std::io::Result<()> {
-        let value = json!({
-            "theme": self.theme.id(),
-            "document": self.document.json(),
-            "code": self.code.json(),
-        });
-        replace(file, &value.to_string())
     }
 }
 
@@ -193,10 +156,16 @@ pub fn scroll_bar(viewport: El, k: &Kit) -> El {
     viewport.scroll_bar_styled(scroll_style(k))
 }
 
+/// `viewport` with both of its scroll bars.
+pub fn scroll_bars(viewport: El, k: &Kit) -> El {
+    let style = scroll_style(k);
+    viewport.scroll_bars_xy_styled(style, style.horizontal())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::render::tests::TempDir;
+    use crate::settings::Settings;
 
     /// 3 is what WCAG 2.1 asks of the parts of a control (success criterion 1.4.11).
     #[test]
@@ -212,36 +181,6 @@ mod tests {
                 }
             }
         }
-    }
-
-    #[test]
-    fn the_settings_are_kept() {
-        let dir = TempDir::new("settings");
-        let file = dir.0.join("settings.json");
-        let mut settings = Settings::default();
-        assert_eq!(Settings::read(&file), settings);
-        for theme in Theme::ALL {
-            settings.theme = theme;
-            settings.document.step(Step::Larger);
-            settings.code.default = 12.0;
-            settings.write(&file).unwrap();
-            assert_eq!(Settings::read(&file), settings);
-        }
-        for text in [
-            "",
-            "[]",
-            "{\"theme\":3,\"code\":9}",
-            "{\"theme\":\"blue\",\"document\":{\"now\":0,\"default\":\"9\"}}",
-            "{\"code\":{\"now\":1e9,\"default\":-1}}",
-        ] {
-            std::fs::write(&file, text).unwrap();
-            assert_eq!(Settings::read(&file), Settings::default(), "{text}");
-        }
-        // Without a size, text starts at the default.
-        std::fs::write(&file, "{\"theme\":\"dark\",\"code\":{\"default\":12}}").unwrap();
-        let settings = Settings::read(&file);
-        assert_eq!(settings.theme, Theme::Dark);
-        assert_eq!(settings.code, Size::new(12.0));
     }
 
     #[test]

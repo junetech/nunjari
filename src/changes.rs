@@ -103,10 +103,10 @@ pub struct Changes {
 }
 
 impl Changes {
-    pub fn open(root: Location, wake: Wake) -> Self {
+    pub fn open(root: Location, wake: Wake, wrap: bool) -> Self {
         let (tx, rx) = channel();
         let mut state = DiffState::new(Vec::new());
-        state.set_wrap(true);
+        state.set_wrap(wrap);
         Changes {
             top: root.clone(),
             root,
@@ -391,6 +391,11 @@ impl Changes {
     pub fn resized(&mut self, tx: &mut Tx) {
         let place = self.place();
         self.go(place, tx);
+    }
+
+    /// Whether a long line goes on in the next line of the window.
+    pub fn set_wrap(&mut self, wrap: bool) {
+        self.state.set_wrap(wrap);
     }
 
     pub fn go_to_file(&mut self, file: usize, tx: &mut Tx) {
@@ -903,7 +908,7 @@ pub mod tests {
 
     #[test]
     fn marks_each_changed_word() {
-        let long = "가나다 ".repeat(300);
+        let long = crate::app::tests::prose(300);
         let patch = format!(
             "diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -1,2 +1,2 @@\n\
              -하나 둘 셋 넷 다섯\n-{long}끝 {long}\n+하나 2 셋 넷 5\n+{long}마지막 {long}\n"

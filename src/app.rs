@@ -2,9 +2,11 @@
 
 mod halves;
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::mpsc::Receiver;
 
+use rune::text::set_whole_hangul_words;
 use rune::{
     Color, Cx, El, FileDialogOptions, GrowthSpec, Key, KeyEvent, LaunchArgs, PopupItem, PopupMenu,
     ScrollSpec, TextEdit, Tx, Waker, WheelEvent, col, el, row, text, text_input,
@@ -13,13 +15,17 @@ use rune_kit::diff::DiffState;
 use rune_kit::{Kit, math};
 
 use crate::changes::{Changes, Item, Other, status_name};
+use crate::choice::Choice;
+use crate::editor;
 use crate::files::Files;
 use crate::folder::Folder;
-use crate::look::{SIZES, Settings, Size, Step, Theme, scroll_bar};
+use crate::fonts::{self, Fonts};
+use crate::look::{Break, SIZES, Size, Step, Theme, scroll_bar};
 use crate::markdown::Target;
 use crate::pdf::Pdf;
 use crate::servers::Servers;
 use crate::session::{Place, Saved, Session, Tabs};
+use crate::settings::{self, Settings};
 use crate::source::Location;
 use crate::synctex::{Around, Links};
 use crate::text::TextView;
@@ -36,7 +42,11 @@ const ADD: &str = "탭 추가";
 const FILES: &str = "파일 열기";
 const FOLDER: &str = "폴더 열기";
 const SERVER: &str = "서버 폴더 열기";
-const THEME: &str = "테마";
+const LOOK: &str = "보기";
+const TEXT_FONT: &str = "text font";
+const CODE_FONT: &str = "code font";
+const WRAP: &str = "wrap";
+const EDIT: &str = "edit settings";
 /// The button that shows the size of the text and offers others.
 pub const SIZE: &str = "글꼴 크기";
 const SPLIT: &str = "좌우로 나누기";
@@ -112,6 +122,12 @@ enum Aim {
     Page { line: usize, pdf: Option<u64> },
 }
 
+/// What the user chooses from a list by its name.
+enum Panel {
+    Files(Files),
+    Fonts(Fonts),
+}
+
 pub struct App {
     /// The paths from the command line, until the window exists.
     start: Vec<Location>,
@@ -120,12 +136,14 @@ pub struct App {
     /// What the file of the session holds.
     stored: Session,
     settings: Settings,
+    /// Where the settings are kept. `None` keeps none.
+    kept: Option<settings::Store>,
     /// The part of a step that Ctrl and the wheel have turned so far.
     turned: f32,
     wake: Option<Wake>,
     folder: Option<Folder>,
-    /// Finds a file by its name. Exists while it is on screen.
-    files: Option<Files>,
+    /// The list over the documents.
+    panel: Option<Panel>,
     /// The list on the left shows the changed files.
     list_changes: bool,
     /// Stands in for the changes after their tab has closed.
@@ -145,24 +163,38 @@ pub struct App {
     server: Option<(String, String)>,
     links: Links,
     jump: Option<Jump>,
-    /// What there is to say about the last jump.
+    /// What there is to say about the last jump or the settings.
     notice: Option<String>,
     /// Tells when formulas have been drawn.
     math: math::Client,
+    /// Says why another program did not open the file of the settings.
+    opening: Option<Receiver<String>>,
+}
+
+fn not_opened(problem: &str) -> String {
+    format!("설정 파일을 열지 못했습니다. {problem}")
 }
 
 impl App {
-    pub fn new(store: Option<PathBuf>, start: Vec<Location>) -> Self {
-        let settings = store.as_deref().map(|s| Settings::read(&settings_file(s)));
+    pub fn new(
+        store: Option<PathBuf>,
+        mut kept: Option<settings::Store>,
+        start: Vec<Location>,
+    ) -> Self {
+        let read = kept.as_mut().and_then(settings::Store::read);
+        let (settings, notice) = read.map_or((None, None), |r| (r.settings, r.problem));
+        let settings = settings.unwrap_or_default();
+        set_whole_hangul_words(settings.korean_break == Break::Word);
         App {
             start,
-            settings: settings.unwrap_or_default(),
+            settings,
+            kept,
             turned: 0.0,
             store,
             stored: Session::default(),
             wake: None,
             folder: None,
-            files: None,
+            panel: None,
             list_changes: false,
             no_diff: DiffState::new(Vec::new()),
             halves: vec![Half::default()],
@@ -174,8 +206,9 @@ impl App {
             server: None,
             links: Links::default(),
             jump: None,
-            notice: None,
+            notice,
             math: math::Client::default(),
+            opening: None,
         }
     }
 
@@ -183,24 +216,132 @@ impl App {
         &self.settings
     }
 
-    fn write_settings(&self) {
-        if let Some(store) = &self.store {
-            // Settings that can't be written last until the end.
-            let _ = self.settings.write(&settings_file(store));
+    fn write_settings(&mut self) {
+        if let Some(Err(e)) = self.kept.as_mut().map(|k| k.write(&self.settings)) {
+            // They last until the end.
+            self.notice = Some(format!("설정을 저장하지 못했습니다. {e}"));
         }
     }
 
-    fn set_theme(&mut self, theme: Theme, tx: &mut Tx) {
-        self.settings.theme = theme;
-        tx.set_color_scheme(theme.scheme());
-        self.write_settings();
+    /// Takes over what the user has changed in the file of the settings.
+    fn read_settings(&mut self, tx: &mut Tx) {
+        let Some(read) = self.kept.as_mut().and_then(settings::Store::read) else {
+            return;
+        };
+        if let Some(Panel::Fonts(_)) = self.panel {
+            self.choose_nothing(tx);
+        }
+        if let Some(settings) = read.settings {
+            self.change(|s| *s = settings, tx);
+        }
+        self.notice = read.problem;
     }
 
-    fn size(&mut self, document: bool) -> &mut Size {
-        match document {
-            true => &mut self.settings.document,
-            false => &mut self.settings.code,
+    /// Changes the settings, and the window with them. What is on screen stays there. Says whether
+    /// anything is different.
+    fn change(&mut self, change: impl FnOnce(&mut Settings), tx: &mut Tx) -> bool {
+        let mut old = self.settings.clone();
+        change(&mut self.settings);
+        let mut new = self.settings.clone();
+        if new.theme != old.theme {
+            tx.set_color_scheme(new.theme.scheme());
         }
+        let fonts = new.families();
+        let mut other = fonts != old.families();
+        if other {
+            tx.set_font_families(fonts.0, fonts.1);
+        }
+        if new.korean_break != old.korean_break {
+            set_whole_hangul_words(new.korean_break == Break::Word);
+            other = true;
+        }
+        if new.word_wrap != old.word_wrap {
+            if let Some(changes) = self.changes_mut() {
+                changes.set_wrap(new.word_wrap);
+            }
+            other = true;
+        }
+        for viewer in self.viewers() {
+            let Some(document) = viewer.is_document() else {
+                continue;
+            };
+            let ratio = new.size(document).now / old.size(document).now;
+            match viewer {
+                _ if ratio == 1.0 && !other => {}
+                Viewer::Text(t) => t.resized(ratio, tx),
+                Viewer::Changes(c) => c.resized(tx),
+                Viewer::Pdf(_) | Viewer::Servers(_) => {}
+            }
+        }
+        new != old
+    }
+
+    fn change_and_write(&mut self, change: impl FnOnce(&mut Settings), tx: &mut Tx) {
+        if self.change(change, tx) {
+            self.write_settings();
+        }
+    }
+
+    fn look_menu(&self) -> PopupMenu {
+        let font = |id, what: &str, font: &Option<String>| {
+            PopupItem::new(id, format!("{what}: {}", fonts::shown(font.as_deref())))
+        };
+        let theme = self.settings.theme;
+        let themes = PopupMenu::picker(Theme::ALL.map(|t| (t.id(), t.label())), theme.id());
+        let at = self.settings.korean_break;
+        let breaks = PopupMenu::picker(Break::ALL.map(|b| (b.id(), b.label())), at.id());
+        PopupMenu::new()
+            .submenu(format!("테마: {}", theme.label()), themes)
+            .item(font(TEXT_FONT, "본문 글꼴", &self.settings.text_font))
+            .item(font(CODE_FONT, "코드 글꼴", &self.settings.code_font))
+            .separator()
+            .item(PopupItem::new(WRAP, "자동 줄바꿈").checked(self.settings.word_wrap))
+            .submenu(format!("줄 나눔 기준: {}", at.label()), breaks)
+            .separator()
+            .item(PopupItem::new(EDIT, "설정 파일 열기").enabled(self.kept.is_some()))
+    }
+
+    fn change_look(&mut self, chosen: &str, tx: &mut Tx) {
+        match chosen {
+            TEXT_FONT | CODE_FONT => {
+                let code = chosen == CODE_FONT;
+                let fonts = Fonts::new(code, self.settings.font(code).clone());
+                fonts.list.scroll_to_chosen(tx);
+                self.panel = Some(Panel::Fonts(fonts));
+            }
+            WRAP => self.change_and_write(|s| s.word_wrap = !s.word_wrap, tx),
+            EDIT => self.edit_settings(),
+            chosen => {
+                if let Some(theme) = Theme::from_id(chosen) {
+                    self.change_and_write(|s| s.theme = theme, tx);
+                } else if let Some(at) = Break::from_id(chosen) {
+                    self.change_and_write(|s| s.korean_break = at, tx);
+                }
+            }
+        }
+    }
+
+    /// Natjang reads the file again when the user comes back to its window.
+    fn edit_settings(&mut self) {
+        let (Some(kept), Some(wake)) = (&mut self.kept, &self.wake) else {
+            return;
+        };
+        let started = (kept.file_to_edit(&self.settings))
+            .and_then(|file| editor::start(file, wake.clone()))
+            .map(|opening| self.opening = Some(opening));
+        if let Err(e) = started {
+            self.notice = Some(not_opened(&e.to_string()));
+        }
+    }
+
+    /// Whether there is something to say about the file of the settings that was to be opened.
+    fn poll_editor(&mut self) -> bool {
+        let Some(problem) = self.opening.as_ref().and_then(|o| o.try_recv().ok()) else {
+            return false;
+        };
+        self.opening = None;
+        self.notice = Some(not_opened(&problem));
+        true
     }
 
     /// Changes the size of what is in a tab. The point `at` of a PDF stays in place.
@@ -217,24 +358,7 @@ impl App {
         let Some(document) = viewer.and_then(Viewer::is_document) else {
             return;
         };
-        let size = self.size(document);
-        let old = *size;
-        change(size);
-        let new = *size;
-        if new == old {
-            return;
-        }
-        for viewer in self.viewers() {
-            if viewer.is_document() != Some(document) {
-                continue;
-            }
-            match viewer {
-                Viewer::Text(t) => t.resized(new.now / old.now, tx),
-                Viewer::Changes(c) => c.resized(tx),
-                Viewer::Pdf(_) | Viewer::Servers(_) => {}
-            }
-        }
-        self.write_settings();
+        self.change_and_write(|s| change(s.size(document)), tx);
     }
 
     fn size_menu(&mut self, id: u64) -> Option<PopupMenu> {
@@ -242,7 +366,7 @@ impl App {
             return Some(pdf.menu());
         }
         let document = self.tab(id)?.viewer.as_ref()?.is_document()?;
-        let Size { now, default } = *self.size(document);
+        let Size { now, default } = *self.settings.size(document);
         let sizes = SIZES.map(|s| {
             let note = if s == default { " (기본)" } else { "" };
             (s.to_string(), format!("{s} pt{note}"))
@@ -336,10 +460,14 @@ impl App {
     }
 
     /// The text of a field has changed.
-    fn typed(&mut self) {
-        if let Some(files) = &mut self.files {
-            files.query_changed(self.folder.as_ref());
-            return;
+    fn typed(&mut self, tx: &mut Tx) {
+        match &mut self.panel {
+            Some(Panel::Files(files)) => return files.search(self.folder.as_ref(), None),
+            Some(Panel::Fonts(fonts)) => {
+                fonts.search();
+                return self.try_font(tx);
+            }
+            None => {}
         }
         for viewer in self.viewers() {
             if let Viewer::Pdf(p) = viewer {
@@ -371,44 +499,83 @@ impl App {
         })
     }
 
-    pub fn files(&mut self) -> Option<&mut Files> {
-        self.files.as_mut()
+    /// The list over the documents.
+    pub fn choice(&self) -> Option<&Choice> {
+        self.panel.as_ref().map(|p| match p {
+            Panel::Files(files) => &files.list,
+            Panel::Fonts(fonts) => &fonts.list,
+        })
     }
 
-    pub fn shown_files(&self) -> Option<&Files> {
-        self.files.as_ref()
+    pub fn choice_mut(&mut self) -> Option<&mut Choice> {
+        self.panel.as_mut().map(|p| match p {
+            Panel::Files(files) => &mut files.list,
+            Panel::Fonts(fonts) => &mut fonts.list,
+        })
     }
 
-    /// Shows the field for the name of a file. Starts with the files known so far.
-    fn find_file(&mut self) {
-        if self.files.is_some() {
-            return;
+    /// The keys that move the choice.
+    pub fn move_choice(&mut self, key: &KeyEvent, tx: &mut Tx) -> bool {
+        let moved = self.choice_mut().is_some_and(|c| c.on_key(key, tx));
+        if moved {
+            self.try_font(tx);
         }
-        if let Some(folder) = &mut self.folder {
-            folder.find_files();
-        }
-        let mut files = Files::default();
-        files.update(self.folder.as_ref());
-        self.files = Some(files);
+        moved
     }
 
-    pub fn close_files(&mut self) {
-        self.files = None;
+    /// Shows the window in the font that is chosen in the list.
+    fn try_font(&mut self, tx: &mut Tx) {
+        if let Some(Panel::Fonts(fonts)) = &self.panel {
+            let (code, font) = (fonts.code, fonts.chosen());
+            self.change(|s| *s.font(code) = font, tx);
+        }
+    }
+
+    /// Opens the file, or keeps the font, that is chosen in the list.
+    pub fn take_chosen(&mut self, tx: &mut Tx) {
+        self.try_font(tx);
+        match &self.panel {
+            Some(Panel::Files(files)) => {
+                let folder = self.folder.as_ref();
+                let path = files.list.chosen().zip(folder).map(|(c, f)| f.full_path(c));
+                if let Some(path) = path {
+                    self.close_panel();
+                    self.open_file(path, tx);
+                }
+            }
+            Some(Panel::Fonts(fonts)) if !fonts.list.is_empty() => {
+                self.close_panel();
+                self.write_settings();
+            }
+            Some(Panel::Fonts(_)) | None => {}
+        }
+    }
+
+    /// Closes the list. The font is the one from before again.
+    pub fn choose_nothing(&mut self, tx: &mut Tx) {
+        if let Some(Panel::Fonts(fonts)) = &mut self.panel {
+            let (code, was) = (fonts.code, fonts.was.take());
+            self.change(|s| *s.font(code) = was, tx);
+        }
+        self.close_panel();
+    }
+
+    fn close_panel(&mut self) {
+        self.panel = None;
         if let Some(folder) = &mut self.folder {
             folder.stop_finding();
         }
     }
 
-    /// Opens the file that was chosen by its name.
-    pub fn open_found(&mut self, tx: &mut Tx) {
-        let chosen = self.files.as_ref().and_then(Files::chosen);
-        let path = chosen
-            .zip(self.folder.as_ref())
-            .map(|(c, f)| f.full_path(c));
-        if let Some(path) = path {
-            self.close_files();
-            self.open_file(path, tx);
+    /// Shows the field for the name of a file. Starts with the files known so far.
+    fn find_file(&mut self) {
+        if self.panel.is_some() {
+            return;
         }
+        if let Some(folder) = &mut self.folder {
+            folder.find_files();
+        }
+        self.panel = Some(Panel::Files(Files::new(self.folder.as_ref())));
     }
 
     /// The changes, also while another tab is on screen.
@@ -494,7 +661,9 @@ impl App {
         }
         let (id, path, wake) = (tab.id, tab.path.clone(), wake.clone());
         tab.viewer = Some(match tab.kind {
-            Kind::Changes => Viewer::Changes(Box::new(Changes::open(path, wake))),
+            Kind::Changes => {
+                Viewer::Changes(Box::new(Changes::open(path, wake, self.settings.word_wrap)))
+            }
             Kind::Servers => Viewer::Servers(Box::new(Servers::open(self.server.clone(), wake))),
             Kind::File if path.has_extension(&["pdf"]) => {
                 Viewer::Pdf(Box::new(Pdf::open(path, id, wake, &tab.place)))
@@ -905,11 +1074,6 @@ impl App {
     }
 }
 
-/// The file of the settings, beside the one of the session.
-fn settings_file(store: &Path) -> PathBuf {
-    store.with_file_name("settings.json")
-}
-
 pub fn setup(s: &mut App, wake: Waker) {
     s.math.set_waker(wake.clone());
     s.begin(Arc::new(move || wake()));
@@ -967,8 +1131,10 @@ pub fn poll(s: &mut App, _: f64, tx: &mut Tx) -> bool {
         return false;
     }
     let listed = s.folder.as_mut().is_some_and(Folder::poll);
-    if let Some(files) = s.files.as_mut().filter(|_| listed) {
-        files.update(s.folder.as_ref());
+    if let Some(Panel::Files(files)) = s.panel.as_mut().filter(|_| listed) {
+        // The user may be choosing.
+        let chosen = files.list.chosen().map(str::to_owned);
+        files.search(s.folder.as_ref(), chosen.as_deref());
     }
     let mut shown = false;
     for tab in s.halves.iter_mut().filter_map(Half::shown_mut) {
@@ -989,6 +1155,7 @@ pub fn poll(s: &mut App, _: f64, tx: &mut Tx) -> bool {
     // The list on the left can show them while another tab is active.
     let compared = s.changes_mut().is_some_and(|c| c.poll(tx));
     let drawn = s.math.changed();
+    let refused = s.poll_editor();
     let title = match s.here().shown() {
         Some(tab) => format!("{} - Natjang", title(tab)),
         None => "Natjang".to_owned(),
@@ -997,11 +1164,11 @@ pub fn poll(s: &mut App, _: f64, tx: &mut Tx) -> bool {
         tx.set_title(title.as_str());
         s.title = title;
     }
-    listed || shown || jumped || compared || drawn
+    listed || shown || jumped || compared || drawn || refused
 }
 
 pub fn on_key(s: &mut App, key: &KeyEvent, tx: &mut Tx) -> bool {
-    if s.files.is_some() {
+    if s.panel.is_some() {
         // The documents behind it do not hear the keys.
         return false;
     }
@@ -1081,7 +1248,7 @@ pub fn field(
         .single_line()
         .caret_blink(false)
         .on_edit_opt(edit)
-        .on_input_change(|s: &mut App, _: &mut Tx| s.typed())
+        .on_input_change(|s: &mut App, tx: &mut Tx| s.typed(tx))
         .on_submit(submit)
         .w_full()
         .color(k.c.text_base)
@@ -1191,7 +1358,10 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     if let Some(folder) = &s.folder {
         root = root.child(side(s, folder, &k, dark));
     }
-    root.on_window_focus(|s: &mut App, focused, _| {
+    root.on_window_focus(|s: &mut App, focused, tx| {
+        if focused {
+            s.read_settings(tx);
+        }
         let mut shown = s.halves.iter().filter_map(Half::shown);
         let shown = s.list_changes || shown.any(|t| t.kind == Kind::Changes);
         if let Some(c) = s.changes_mut().filter(|_| focused && shown) {
@@ -1202,11 +1372,10 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         s.open(paths.iter().cloned().map(Location::Local).collect(), tx);
     })
     .child(col().grow(1.0).min_w(0.0).h_full().child(main))
-    .children(
-        s.files
-            .as_ref()
-            .map(|f| f.view(s.folder.as_ref(), &k, dark)),
-    )
+    .children(s.panel.as_ref().map(|p| match p {
+        Panel::Files(files) => files.view(s.folder.as_ref(), &k, dark),
+        Panel::Fonts(fonts) => fonts.view(&k, dark),
+    }))
 }
 
 /// The tabs of a half, and the document on screen below them.
@@ -1355,19 +1524,15 @@ fn tabs(s: &App, half: usize, k: &Kit) -> El {
         2 => Some(button(k, JOIN, "합치기")),
         _ => here.shown().map(|_| button(k, SPLIT, "나누기")),
     };
-    let theme = button(k, THEME, THEME).on_press(|s: &mut App, tx: &mut Tx| {
-        let menu = PopupMenu::picker(
-            Theme::ALL.map(|t| (t.id(), t.label())),
-            s.settings.theme.id(),
-        );
-        tx.popup_menu(menu, THEME, |s: &mut App, id, tx| {
-            if let Some(theme) = id.and_then(Theme::from_id) {
-                s.set_theme(theme, tx);
+    let look = button(k, LOOK, LOOK).on_press(|s: &mut App, tx: &mut Tx| {
+        tx.popup_menu(s.look_menu(), LOOK, |s: &mut App, chosen, tx| {
+            if let Some(chosen) = chosen {
+                s.change_look(chosen, tx);
             }
         });
     });
     bar.children(split.map(|b| b.on_press(|s: &mut App, tx: &mut Tx| s.split(tx))))
-        .child(theme)
+        .child(look)
 }
 
 /// A message over the end of the document, which does not move for it. A press removes it.
@@ -1553,21 +1718,23 @@ fn changed_file(s: &App, i: usize, k: &Kit) -> El {
 }
 
 #[cfg(test)]
-mod tests {
-    use std::sync::mpsc::{Receiver, channel};
+pub mod tests {
+    use std::path::Path;
+    use std::sync::mpsc::channel;
     use std::time::Duration;
 
     use rune::{Env, Runtime};
 
     use super::*;
     use crate::render::tests::TempDir;
+    use crate::synctex::Origin;
 
     /// The tabs and the bar of the viewer are above the document.
     const TOP: f32 = 2.0 * BAR;
 
     fn open(path: &Path) -> (Runtime<App>, Receiver<()>) {
         let (tx, rx) = channel();
-        let mut app = App::new(None, vec![Location::Local(path.to_owned())]);
+        let mut app = App::new(None, None, vec![Location::Local(path.to_owned())]);
         app.begin(Arc::new(move || tx.send(()).unwrap_or_default()));
         let env = Env {
             system_dark: true,
@@ -1714,7 +1881,7 @@ mod tests {
             .map(|i| {
                 format!(
                     "{}\n\n| 가 | 나 |\n| --- | --- |\n| {i} | $x^2$ |\n\n",
-                    "긴 문단 ".repeat(i % 97)
+                    prose(2 * (i % 97))
                 )
             })
             .collect();
@@ -1772,7 +1939,8 @@ mod tests {
     /// Starts Natjang with the session in `store`, as `main` does.
     pub(super) fn begin(store: &Path, start: Vec<Location>) -> (Runtime<App>, Receiver<()>) {
         let (tx, rx) = channel();
-        let mut app = App::new(Some(store.to_owned()), start);
+        let settings = settings::Store::open(store.with_file_name("settings.json"));
+        let mut app = App::new(Some(store.to_owned()), Some(settings), start);
         app.begin(Arc::new(move || tx.send(()).unwrap_or_default()));
         let env = Env {
             system_dark: true,
@@ -1845,7 +2013,7 @@ mod tests {
         );
         let lines: String = (0..3000).map(|i| format!("line {i}\n")).collect();
         let blocks: String = (0..300)
-            .map(|i| format!("{}\n\n## 절 {i}\n\n", "긴 문단 ".repeat(1 + i % 97)))
+            .map(|i| format!("{}\n\n## 절 {i}\n\n", prose(2 + 2 * (i % 97))))
             .collect();
         std::fs::write(&a, lines).unwrap();
         std::fs::write(&b, blocks).unwrap();
@@ -2042,19 +2210,350 @@ mod tests {
         let (mut rt, _rx) = begin(&store, Vec::new());
         assert_eq!(rt.state.settings.theme, Theme::System);
         for theme in [Theme::Light, Theme::Dark] {
-            rt.click_by_role("button", THEME);
+            rt.click_by_role("button", LOOK);
             rt.frame(0.1);
             rt.resolve_popup(Some(theme.id())).unwrap();
             rt.frame(0.1);
             assert_eq!(rt.state.settings.theme, theme);
         }
         // A menu that is closed without a choice.
-        rt.click_by_role("button", THEME);
+        rt.click_by_role("button", LOOK);
         rt.frame(0.1);
         rt.resolve_popup(None).unwrap();
         drop(rt);
         let (rt, _rx) = begin(&store, Vec::new());
         assert_eq!(rt.state.settings.theme, Theme::Dark);
+    }
+
+    #[test]
+    fn a_font_is_chosen_by_its_name() {
+        let dir = TempDir::new("fonts");
+        let store = dir.0.join("session.json");
+        // Every line is wrapped, at other places in another font.
+        let long = |i| format!("{i} {}\n", "wide and narrow words ".repeat(12));
+        let path = dir.0.join("a.txt");
+        std::fs::write(&path, (0..600).map(long).collect::<String>()).unwrap();
+        let (mut rt, rx) = begin(&store, vec![Location::Local(path)]);
+        until(&mut rt, &rx, loaded);
+        let id = rt.state.here().shown().unwrap().id;
+        rt.update(|s, tx| s.text_in(id).unwrap().scroll_to(300, tx));
+        let frames = |rt: &mut Runtime<App>| {
+            for _ in 0..4 {
+                rt.frame(0.1);
+            }
+        };
+        frames(&mut rt);
+        let place = |rt: &Runtime<App>| rt.state.here().shown().unwrap().place();
+        assert_eq!(place(&rt), Place::Line(300));
+        let open = |rt: &mut Runtime<App>, what: &str| {
+            rt.click_by_role("button", LOOK);
+            rt.frame(0.1);
+            rt.resolve_popup(Some(what)).unwrap();
+            frames(rt);
+        };
+        let kept = |code| {
+            let file = store.with_file_name("settings.json");
+            let read = settings::Store::open(file).read().unwrap();
+            read.settings.unwrap().font(code).clone()
+        };
+        let code = |rt: &Runtime<App>| rt.font_families().1.to_owned();
+        assert_eq!(code(&rt), "ui-monospace");
+
+        // The window follows the choice, and goes back without one.
+        open(&mut rt, CODE_FONT);
+        type_text(&mut rt, "courier");
+        frames(&mut rt);
+        assert_eq!(code(&rt), "\"Courier New\", ui-monospace");
+        assert_eq!(place(&rt), Place::Line(300));
+        assert!(rt.find_by_role("option", "Arial").is_err(), "not for code");
+        assert_eq!(kept(true), None);
+        press(&mut rt, Key::Escape);
+        frames(&mut rt);
+        assert_eq!(code(&rt), "ui-monospace");
+        assert_eq!(place(&rt), Place::Line(300));
+        assert!(rt.state.panel.is_none());
+
+        // Enter keeps the font. The list starts at it the next time.
+        open(&mut rt, CODE_FONT);
+        type_text(&mut rt, "courier");
+        press(&mut rt, Key::Enter);
+        frames(&mut rt);
+        assert!(rt.state.panel.is_none());
+        assert_eq!(kept(true).as_deref(), Some("Courier New"));
+        assert_eq!(place(&rt), Place::Line(300));
+        open(&mut rt, CODE_FONT);
+        assert!(rt.find_by_role("option", "Courier New").is_ok(), "in sight");
+        press(&mut rt, Key::Down);
+        frames(&mut rt);
+        assert_ne!(code(&rt), "\"Courier New\", ui-monospace");
+        // Nothing to choose: the font is the one from before.
+        type_text(&mut rt, "no such font");
+        press(&mut rt, Key::Enter);
+        frames(&mut rt);
+        assert_eq!(code(&rt), "\"Courier New\", ui-monospace");
+        assert!(rt.state.panel.is_some());
+        press(&mut rt, Key::Escape);
+        frames(&mut rt);
+        assert_eq!(code(&rt), "\"Courier New\", ui-monospace");
+
+        // The Korean name, and a click.
+        open(&mut rt, TEXT_FONT);
+        type_text(&mut rt, "맑은");
+        rt.frame(0.1);
+        rt.click_by_role("option", "Malgun Gothic");
+        frames(&mut rt);
+        assert_eq!(rt.font_families().0, "\"Malgun Gothic\", Inter");
+        assert_eq!(kept(false).as_deref(), Some("Malgun Gothic"));
+        open(&mut rt, TEXT_FONT);
+        type_text(&mut rt, "기본");
+        press(&mut rt, Key::Enter);
+        frames(&mut rt);
+        assert_eq!(rt.font_families().0, "Inter");
+        assert_eq!(kept(false), None);
+    }
+
+    /// Chooses from the menu of the look, and lets the window follow.
+    fn choose_look(rt: &mut Runtime<App>, what: &str) {
+        rt.click_by_role("button", LOOK);
+        rt.frame(0.1);
+        rt.resolve_popup(Some(what)).unwrap();
+        for _ in 0..4 {
+            rt.frame(0.1);
+        }
+    }
+
+    /// Where the window shows a text.
+    fn rect_of(rt: &Runtime<App>, text: &str) -> [f32; 4] {
+        let mut elements = rt.elements().into_iter();
+        let found = elements.find(|e| e.text.as_deref() == Some(text));
+        found.unwrap_or_else(|| panic!("{text:.40}")).rect
+    }
+
+    #[test]
+    fn long_lines_wrap_or_scroll_sideways() {
+        let dir = TempDir::new("wrap");
+        let store = dir.0.join("session.json");
+        let long = |i| format!("{i}\t{}이곳{i} {}", prose(80), prose(40));
+        let path = dir.0.join("a.txt");
+        std::fs::write(&path, (0..600).map(|i| long(i) + "\n").collect::<String>()).unwrap();
+        let (mut rt, rx) = begin(&store, vec![Location::Local(path)]);
+        until(&mut rt, &rx, loaded);
+        let id = rt.state.here().shown().unwrap().id;
+        rt.update(|s, tx| s.text_in(id).unwrap().scroll_to(300, tx));
+        for _ in 0..4 {
+            rt.frame(0.1);
+        }
+        let place = |rt: &Runtime<App>| rt.state.here().shown().unwrap().place();
+        let line = |rt: &Runtime<App>, i| rect_of(rt, &long(i));
+        assert_eq!(place(&rt), Place::Line(300));
+        let wrapped = line(&rt, 302);
+        let window = rt.viewport().0;
+        assert!(wrapped[2] < window && wrapped[3] > 60.0, "{wrapped:?}");
+
+        choose_look(&mut rt, WRAP);
+        assert_eq!(place(&rt), Place::Line(300));
+        let whole = line(&rt, 302);
+        assert!(whole[2] > 2.0 * window && whole[3] < 30.0, "{whole:?}");
+        let number = rect_of(&rt, "303");
+        // The search goes sideways, and the numbers stay.
+        type_into_search(&mut rt, "이곳305");
+        let found = line(&rt, 305);
+        let part = rt.find("found").expect("the match on screen");
+        assert!(found[0] < 0.0, "{found:?}");
+        assert!(
+            part.0 > number[0] + number[2] && part.0 < window,
+            "{part:?}"
+        );
+        assert_eq!(rect_of(&rt, "303")[0], number[0]);
+        // The end of the widest line can be reached.
+        let key = document_key(id);
+        rt.update(|_, tx| tx.scroll_to_x(key.as_str(), 1e6));
+        rt.frame(0.1);
+        rt.frame(0.1);
+        let end = line(&rt, 305);
+        let end = end[0] + end[2];
+        assert!(end <= window && end > window - 40.0, "{end}");
+        // A match at the start of a line scrolls back.
+        type_into_search(&mut rt, "306");
+        assert!(line(&rt, 306)[0] > 0.0);
+
+        drop(rt);
+        let (mut rt, rx) = begin(&store, Vec::new());
+        until(&mut rt, &rx, loaded);
+        assert!(!rt.state.settings.word_wrap, "kept");
+
+        // A jump to a word of a file that is not open yet.
+        let path = Location::Local(dir.0.join("b.txt"));
+        std::fs::copy(dir.0.join("a.txt"), dir.0.join("b.txt")).unwrap();
+        let text = long(400);
+        let words = Around::new(&text, text.find("이곳400").unwrap() + 1);
+        rt.update(|s, tx| {
+            s.open(vec![path.clone()], tx);
+            let id = s.here().shown().unwrap().id;
+            let origin = Origin {
+                file: path,
+                lines: (400, 400),
+                words,
+            };
+            s.text_in(id).unwrap().go_to(origin, tx);
+        });
+        until(&mut rt, &rx, loaded);
+        for _ in 0..4 {
+            rt.frame(0.1);
+        }
+        assert_eq!(shown_text(&rt).unwrap().marked(), Some((400, "이곳400")));
+        let part = rt.find("marked").expect("the word on screen");
+        assert!(part.0 > 0.0 && part.0 < window, "{part:?}");
+        choose_look(&mut rt, WRAP);
+        assert!(rt.state.settings.word_wrap);
+        assert!(line(&rt, 400)[0] > 0.0);
+    }
+
+    fn type_into_search(rt: &mut Runtime<App>, text: &str) {
+        press(rt, Key::Escape);
+        press(rt, Key::Command('f'));
+        type_text(rt, text);
+        press(rt, Key::Enter);
+        for _ in 0..4 {
+            rt.frame(0.1);
+        }
+    }
+
+    /// Checked in the text as drawn, because Rune puts marks between the code and the particle.
+    #[test]
+    fn a_particle_stays_with_the_code_before_it() {
+        let dir = TempDir::new("particles");
+        let store = dir.0.join("session.json");
+        let path = dir.0.join("a.md");
+        std::fs::write(
+            &path,
+            "명령 `natjang.exe`는 문서를 열고 `a.rs`와`b.rs`를 함께 보여 준다.\n",
+        )
+        .unwrap();
+        let (mut rt, rx) = begin(&store, vec![Location::Local(path)]);
+        until(&mut rt, &rx, loaded);
+        // The places after which a line starts at some width.
+        let breaks = |rt: &Runtime<App>| {
+            let drawn = rt.elements().into_iter().filter_map(|e| e.text);
+            let text = drawn.map(|t| t.to_string()).find(|t| t.contains("a.rs"));
+            let text = text.expect("the paragraph");
+            let style = Kit::neutral(false).ty.body;
+            let mut before = std::collections::BTreeSet::new();
+            for width in 1..500 {
+                let lines = rune::text::measure_line_metrics(&text, style, Some(width as f32));
+                before.extend(lines[1..].iter().map(|l| text[..l.range.start].to_owned()));
+            }
+            before
+        };
+        assert!(breaks(&rt).iter().any(|text| !text.ends_with(' ')));
+        choose_look(&mut rt, Break::Word.id());
+        let whole = breaks(&rt);
+        assert_eq!(whole.len(), 7, "{whole:?}");
+        assert!(whole.iter().all(|text| text.ends_with(' ')), "{whole:?}");
+    }
+
+    /// A word that goes to the next line as a whole leaves room at the end of its line.
+    #[test]
+    fn korean_words_stay_whole_when_asked() {
+        let dir = TempDir::new("korean words");
+        let store = dir.0.join("session.json");
+        let korean = prose(300).trim_end().to_owned();
+        let japanese = "日本語の文章は、単語の間に空白を入れずに書く。".repeat(20);
+        let body = format!("{korean}\n\n{japanese}\n");
+        let paths = ["a.txt", "b.md"].map(|name| dir.0.join(name));
+        for path in &paths {
+            std::fs::write(path, &body).unwrap();
+        }
+        for path in paths {
+            let (mut rt, rx) = begin(&store, vec![Location::Local(path)]);
+            until(&mut rt, &rx, loaded);
+            rt.set_viewport((420.0, 1000.0), 1.0);
+            for _ in 0..4 {
+                rt.frame(0.1);
+            }
+            let heights = |rt: &Runtime<App>| [&korean, &japanese].map(|t| rect_of(rt, t)[3]);
+            let split = heights(&rt);
+            choose_look(&mut rt, Break::Word.id());
+            let whole = heights(&rt);
+            assert!(whole[0] > split[0] + 10.0, "{split:?} {whole:?}");
+            assert_eq!(whole[1], split[1]);
+            assert_eq!(rt.state.settings.korean_break, Break::Word);
+            choose_look(&mut rt, Break::Letter.id());
+            let again = heights(&rt);
+            // The same lines. Where a paragraph lies on the pixels changes its height a little.
+            assert!((again[0] - split[0]).abs() < 1.0, "{split:?} {again:?}");
+            assert_eq!(rt.state.settings.korean_break, Break::Letter);
+        }
+    }
+
+    #[test]
+    fn the_file_of_the_settings_can_be_edited() {
+        let dir = TempDir::new("edit settings");
+        let store = dir.0.join("session.json");
+        let file = dir.0.join("settings.json");
+        std::fs::write(&file, "{\"theme\": \"dark\", \"size\": 3}").unwrap();
+        let (mut rt, _rx) = begin(&store, Vec::new());
+        assert_eq!(rt.state.settings.theme, Theme::Dark);
+        let says = |rt: &Runtime<App>, part: &str| {
+            let notice = rt.state.notice.as_deref();
+            notice.is_some_and(|n| n.contains(part))
+        };
+        assert!(says(&rt, "(size)"), "{:?}", rt.state.notice);
+        let edit = |rt: &mut Runtime<App>, text: &str| {
+            rt.window_focus(false);
+            std::fs::write(&file, text).unwrap();
+            rt.window_focus(true);
+            rt.frame(0.1);
+        };
+        let text = "{\"theme\":\"light\",\"codeFont\":\"Courier New\",\"code\":{\"default\":12}}";
+        edit(&mut rt, text);
+        assert_eq!(rt.state.notice, None);
+        assert_eq!(rt.state.settings.theme, Theme::Light);
+        assert_eq!(rt.state.settings.code.now, 12.0);
+        rt.frame(0.1);
+        assert_eq!(rt.font_families().1, "\"Courier New\", ui-monospace");
+        // A mistake changes nothing. The file is copied before the app writes its own.
+        edit(&mut rt, "{\"theme\": dark}");
+        assert!(says(&rt, "1번째 줄"), "{:?}", rt.state.notice);
+        assert_eq!(rt.state.settings.theme, Theme::Light);
+        rt.update(|s, tx| s.change_look("dark", tx));
+        let bad = std::fs::read_to_string(dir.0.join("settings.json.bad")).unwrap();
+        assert_eq!(bad, "{\"theme\": dark}");
+        drop(rt);
+        let (rt, _rx) = begin(&store, Vec::new());
+        let settings = &rt.state.settings;
+        assert_eq!((settings.theme, settings.code.now), (Theme::Dark, 12.0));
+        assert_eq!(rt.state.notice, None);
+    }
+
+    #[test]
+    fn the_file_of_the_settings_opens_in_another_program() {
+        let dir = TempDir::new("open settings");
+        let store = dir.0.join("session.json");
+        let file = dir.0.join("settings.json");
+        let (mut rt, rx) = begin(&store, Vec::new());
+        // The user may have deleted it.
+        std::fs::remove_file(&file).unwrap();
+        choose_look(&mut rt, EDIT);
+        let opened = || editor::OPENED.lock().unwrap().contains(&file);
+        let begun = std::time::Instant::now();
+        while !opened() && begun.elapsed() < Duration::from_secs(10) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(opened());
+        assert_eq!(rt.state.notice, None);
+        let read = settings::Store::open(file.clone()).read().unwrap();
+        assert_eq!(read.settings, Some(Settings::default()));
+
+        // A folder that is gone while the program starts.
+        let wake = rt.state.wake.clone().unwrap();
+        rt.state.opening = Some(editor::start(dir.0.join("none.json"), wake).unwrap());
+        until(&mut rt, &rx, |s| s.notice.is_some());
+        let notice = rt.state.notice.as_deref().unwrap();
+        assert!(
+            notice.starts_with("설정 파일을 열지 못했습니다."),
+            "{notice}"
+        );
     }
 
     #[test]
@@ -2399,7 +2898,7 @@ mod tests {
         let message = "a-long-name.synctex.gz 파일이 없습니다. TeX에 -synctex=1을 주면 생깁니다.";
         let names = ["a.tex", "b.tex", "c.tex", "d.tex", "e.tex"];
         let tabs = names.map(|n| Location::Local(std::env::temp_dir().join(n)));
-        let mut app = App::new(None, tabs.to_vec());
+        let mut app = App::new(None, None, tabs.to_vec());
         app.begin(Arc::new(|| ()));
         app.notice = Some(message.to_owned());
         let env = Env {
@@ -2478,7 +2977,7 @@ mod tests {
         press(&mut rt, Key::Down);
         press(&mut rt, Key::Enter);
         assert_eq!(names(&rt.state), ["domain.txt"]);
-        assert!(rt.state.files.is_none());
+        assert!(rt.state.panel.is_none());
         // Its button, and a click on a file.
         rt.click_by_role("button", "파일 찾기");
         rt.frame(0.1);
@@ -2491,14 +2990,14 @@ mod tests {
         press(&mut rt, Key::Command('w'));
         assert_eq!(names(&rt.state).len(), 2);
         press(&mut rt, Key::Escape);
-        assert!(rt.state.files.is_none());
+        assert!(rt.state.panel.is_none());
         press(&mut rt, Key::Command('w'));
         assert_eq!(names(&rt.state), ["domain.txt"]);
         // Without a folder there is nothing to find.
         rt.update(|s, tx| s.close_folder(tx));
         press(&mut rt, Key::Command('p'));
         press(&mut rt, Key::Enter);
-        assert!(rt.state.files.is_some());
+        assert!(rt.state.panel.is_some());
     }
 
     #[test]
@@ -2608,7 +3107,7 @@ mod tests {
         );
         let lines: String = (0..3000).map(|i| format!("line {i}\n")).collect();
         let blocks: String = (0..300)
-            .map(|i| format!("## 절 {i}\n\n{}\n\n", "긴 문단 ".repeat(1 + i % 97)))
+            .map(|i| format!("## 절 {i}\n\n{}\n\n", prose(2 + 2 * (i % 97))))
             .collect();
         std::fs::write(&code, lines).unwrap();
         std::fs::write(&document, blocks).unwrap();
@@ -2685,17 +3184,34 @@ mod tests {
         assert_eq!(choose("9").now, 9.0);
         press(&mut rt, '0');
         assert_eq!(rt.state.settings.document.now, 16.0);
-        let settings = rt.state.settings;
+        let settings = rt.state.settings.clone();
         drop(rt);
         let (rt, _rx) = begin(&store, Vec::new());
         assert_eq!(rt.state.settings, settings);
         assert_eq!((settings.code.now, settings.code.default), (10.5, 9.0));
     }
 
+    /// Sentences in Hangul, Han and Latin letters, quoted without a change from: 정동경, 「한국어
+    /// 대역사전 외래어 연구」, 『한국학』 48-3 (2025), 166~204쪽, © 한국학중앙연구원,
+    /// <https://doi.org/10.25024/ksq.48.3.202509.166>. They are under CC BY-ND 4.0
+    /// (<https://creativecommons.org/licenses/by-nd/4.0/>), not under the license of Natjang.
+    const QUOTED: [&str; 3] = [
+        "이는 이 시기의 문헌에서 보이는 특징으로, 1908년에 간행된 池錫永의 『兒學編』에서 현대국어와 달리 [z]이 파찰음으로 음역되지 않은 것과 같은 양상을 띠고 있다.",
+        "모든 사전에서 외래어로 음역된 서구어는 ‘opium’으로 ‘아편연’ 또는 ‘아편’으로 음역되었다.",
+        "전자에 해당하는 단어들은 모두 한자로 음역되었으며, ‘Jesus’, ‘Judea’는 대부분의 사전에서 한자 음역어와 한글 음역어가 함께 등장한다.",
+    ];
+
+    /// So many words of the quoted sentences, over and over, each with a space after it.
+    pub fn prose(words: usize) -> String {
+        let quoted = QUOTED.iter().flat_map(|sentence| sentence.split(' '));
+        let words = quoted.cycle().take(words);
+        words.flat_map(|word| [word, " "]).collect()
+    }
+
     /// Opens the changes of the work tree at `path` and waits for Git.
     fn open_changes(path: &Path) -> (Runtime<App>, Receiver<()>) {
         let (tx, rx) = channel();
-        let mut app = App::new(None, vec![Location::Local(path.to_owned())]);
+        let mut app = App::new(None, None, vec![Location::Local(path.to_owned())]);
         app.begin(Arc::new(move || tx.send(()).unwrap_or_default()));
         let env = Env {
             system_dark: true,
@@ -2816,11 +3332,59 @@ mod tests {
     }
 
     #[test]
+    fn the_changes_stay_in_place_when_their_lines_wrap_or_not() {
+        let dir = TempDir::new("wrapped diff");
+        git(&dir.0, &["init", "-q"]);
+        let body = |mark: &str| -> String {
+            let line = |i: usize| match i % 20 {
+                10 => format!("{mark} {i} {}\n", prose(100)),
+                _ => format!("줄 {i} {}\n", prose(100)),
+            };
+            (0..1000).map(line).collect()
+        };
+        std::fs::write(dir.0.join("a.txt"), body("옛")).unwrap();
+        git(&dir.0, &["add", "-A"]);
+        git(&dir.0, &["commit", "-qm", "a"]);
+        std::fs::write(dir.0.join("a.txt"), body("새")).unwrap();
+        let (mut rt, _rx) = open_changes(&dir.0);
+        for _ in 0..20 {
+            rt.click_by_role("button", "다음 변경");
+            rt.frame(0.1);
+            rt.frame(0.1);
+        }
+        let seen = |rt: &mut Runtime<App>| {
+            let mut line = (0, String::new());
+            let mut top = None;
+            rt.update(|s, _| {
+                let changes = s.changes_mut().unwrap();
+                line = changes.stepped().unwrap();
+                top = changes.top_line();
+            });
+            let (rect, _) = rt.presented(&line.1).expect("the line on screen");
+            (line.0, top.expect("a line"), rect[3])
+        };
+        let wrap = |rt: &mut Runtime<App>, on: bool| {
+            rt.update(|s, tx| assert!(s.change(|settings| settings.word_wrap = on, tx)));
+            for _ in 0..4 {
+                rt.frame(0.1);
+            }
+        };
+        let wrapped = seen(&mut rt);
+        assert_eq!(wrapped.0, 391);
+        wrap(&mut rt, false);
+        let single = seen(&mut rt);
+        assert_eq!((single.0, &single.1), (wrapped.0, &wrapped.1));
+        assert!(wrapped.2 > 1.9 * single.2, "{wrapped:?} {single:?}");
+        wrap(&mut rt, true);
+        assert_eq!(seen(&mut rt), wrapped);
+    }
+
+    #[test]
     fn steps_to_each_change_among_long_lines() {
         let dir = TempDir::new("steps");
         git(&dir.0, &["init", "-q"]);
         // Each line fills about a third of the window.
-        let long = "긴 문장 ".repeat(250);
+        let long = prose(300);
         let body = |mark: &str| -> String {
             let line = |i: usize| match i % 20 {
                 10 => format!("{mark} {i} {long}\n"),

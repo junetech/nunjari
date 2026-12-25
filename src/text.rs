@@ -5,8 +5,10 @@ use std::cell::RefCell;
 use std::ops::Range;
 use std::sync::Arc;
 
+use rune::text::{font_epoch, measure};
 use rune::{
-    El, GrowthSpec, Key, KeyEvent, Mods, ScrollSpec, TextEdit, TextHighlight, Tx, col, row, text,
+    El, GrowthSpec, Key, KeyEvent, Mods, ScrollSpec, TextEdit, TextHighlight, TextStyle, Tx, col,
+    row, text,
 };
 use rune_kit::search::Fold;
 use rune_kit::syntax::{Highlight, SyntaxTheme};
@@ -16,16 +18,25 @@ use crate::app::{
     App, BAR, SIZE, Wake, bar, button, document_key, field, note, search_field, search_items,
     search_key, sizes,
 };
-use crate::document::{Event, Loader, Text};
-use crate::look::{Settings, scroll_bar, sized};
+use crate::document::{Event, Loader, Text, without_tabs};
+use crate::look::{scroll_bar, scroll_bars, sized};
 use crate::markdown::Rendered;
 use crate::session::Place;
+use crate::settings::Settings;
 use crate::source::Location;
 use crate::synctex::{Origin, find_word};
 use crate::watch::Watch;
 
 /// The key of the list of lines.
 const LINES: &str = "lines";
+/// The keys of the match gone to last and of the word that a jump went to.
+const FOUND: &str = "found";
+const MARKED: &str = "marked";
+/// The room at both sides of a line, and between its number and its text, in points.
+const SIDE: f32 = 12.0;
+const GAP: f32 = 16.0;
+/// How many of the longest lines are measured to find the widest one.
+const MEASURED: usize = 8;
 /// How far below the top of the window to put a line that a jump goes to, in points.
 const CONTEXT: f32 = 160.0;
 
@@ -38,6 +49,17 @@ struct Search {
     matches: Vec<Range<usize>>,
     /// The match gone to last.
     current: Option<usize>,
+}
+
+/// The text when its lines do not wrap, in points.
+struct Wide {
+    /// The text, the size of its letters and the fonts that it was measured with.
+    of: (u64, u32, u64),
+    style: TextStyle,
+    /// Where the text of a line starts.
+    start: f32,
+    /// The width of the widest line, with its number and the room beside it.
+    width: f32,
 }
 
 pub struct TextView {
@@ -61,6 +83,12 @@ pub struct TextView {
     large: Option<u64>,
     /// The first line on screen.
     top: usize,
+    /// The width of the part of the window that shows the text. 0 before the first drawing.
+    room: f32,
+    /// The line and the part of it to scroll sideways to after the first drawing.
+    aside: Option<(usize, Range<usize>)>,
+    /// `None` while the lines wrap.
+    wide: RefCell<Option<Wide>>,
     query: TextEdit,
     search: RefCell<Search>,
     line: TextEdit,
@@ -114,6 +142,9 @@ impl TextView {
             message: Some(message),
             large: None,
             top: line.unwrap_or_default(),
+            room: 0.0,
+            aside: None,
+            wide: RefCell::default(),
             query: TextEdit::default(),
             search: RefCell::default(),
             line: TextEdit::default(),
@@ -295,10 +326,38 @@ impl TextView {
                 }
             }
         };
-        let id = self.ids[text.line_at(search.matches[next].start)];
+        let found = search.matches[next].clone();
         search.current = Some(next);
         drop(search);
-        tx.scroll_center_in_instant(self.key.as_str(), self.path_of(id));
+        let line = text.line_at(found.start);
+        // A line can be higher than the window.
+        let path = self.path_of(self.ids[line]);
+        tx.scroll_center_highlight_in_instant(self.key.as_str(), path, FOUND);
+        let start = text.range(line).start;
+        self.show_part(line, found.start - start..found.end - start, tx);
+    }
+
+    /// Scrolls sideways to a part of a line that does not wrap.
+    fn show_part(&mut self, line: usize, part: Range<usize>, tx: &mut Tx) {
+        if self.room == 0.0 {
+            self.aside = Some((line, part));
+            return;
+        }
+        let wide = self.wide.borrow();
+        let (Some(wide), Some(text)) = (wide.as_ref(), &self.text) else {
+            return;
+        };
+        let line = text.line(line);
+        let x = |end: usize| {
+            let before = without_tabs(&line[..end.min(line.len())]).into_owned();
+            wide.start + measure(&before, &[], wide.style, None).0
+        };
+        let (left, right) = (x(part.start), x(part.end));
+        let to = match right + SIDE <= self.room {
+            true => 0.0,
+            false => ((left + right - self.room) / 2.0).min(left - wide.start),
+        };
+        tx.scroll_to_x(self.key.as_str(), to);
     }
 
     /// Names a line for scrolling. Another text beside this one has lines with the same keys.
@@ -324,9 +383,14 @@ impl TextView {
         }
         let (line, word) = find_word(&origin, text.count(), |l| text.line(l));
         if let Some(&id) = self.ids.get(line) {
-            self.marked = Some((id, word));
+            self.marked = Some((id, word.clone()));
             // A request to centre the line would do nothing before the first drawing.
-            tx.scroll_key_to(self.path_of(id), CONTEXT);
+            let mut path = self.path_of(id);
+            if let Some(word) = word {
+                path = format!("{path}/{MARKED}");
+                self.show_part(line, word, tx);
+            }
+            tx.scroll_key_to(path, CONTEXT);
         }
     }
 
@@ -418,8 +482,12 @@ impl TextView {
         let size = settings.code.now;
         let print = sized(k, k.ty.mono.size, size);
         let digits = document.count().to_string().len();
+        let wrap = settings.word_wrap;
+        let wide = (!wrap).then(|| self.measured(document, digits, size, &print));
+        let width = wide.as_ref().map(|w| w.width);
+        self.wide.replace(wide);
         let copy = document.clone();
-        let lines = col()
+        let mut lines = col()
             .key(LINES)
             .w_full()
             .selection_group(true)
@@ -432,11 +500,11 @@ impl TextView {
                     Cow::Owned(line.map_or_else(|| format!("none{i}"), |&l| line_key(l)))
                 },
                 move |s: &App, i| match s.shown_text(id) {
-                    Some(t) => t.line_view(i, digits, &print),
+                    Some(t) => t.line_view(i, digits, wrap, &print),
                     None => row(),
                 },
             )
-            .virtual_rows_version((&self.key, self.revision, dark, size.to_bits()))
+            .virtual_rows_version((&self.key, self.revision, dark, size.to_bits(), wrap))
             .on_visible_rows(move |s: &mut App, rows| {
                 if let Some(t) = s.text_in(id) {
                     t.top = rows.start;
@@ -448,7 +516,7 @@ impl TextView {
                 copy.slice(at(range.start()), at(range.end()))
                     .map(str::to_owned)
             });
-        let viewport = col()
+        let mut viewport = col()
             .key(self.key.as_str())
             .w_full()
             .grow(1.0)
@@ -456,11 +524,47 @@ impl TextView {
             .scroll(ScrollSpec {
                 stick_bottom: false,
             })
-            .child(lines);
-        root.child(self.bar(k, size)).child(scroll_bar(viewport, k))
+            .on_layout_tx(move |s: &mut App, [_, _, width, _], tx: &mut Tx| {
+                if let Some(t) = s.text_in(id) {
+                    t.room = width;
+                    if let Some((line, part)) = t.aside.take() {
+                        t.show_part(line, part, tx);
+                    }
+                }
+            });
+        if let Some(width) = width {
+            lines = lines.min_w(width);
+            viewport = viewport.scroll_xy();
+        }
+        let viewport = viewport.child(lines);
+        let viewport = match wrap {
+            true => scroll_bar(viewport, k),
+            false => scroll_bars(viewport, k),
+        };
+        root.child(self.bar(k, size)).child(viewport)
     }
 
-    fn line_view(&self, i: usize, digits: usize, k: &Kit) -> El {
+    /// Measures the text again only after it, its size or the fonts have changed.
+    fn measured(&self, document: &Text, digits: usize, size: f32, k: &Kit) -> Wide {
+        let of = (self.revision, size.to_bits(), font_epoch());
+        if let Some(wide) = self.wide.take().filter(|w| w.of == of) {
+            return wide;
+        }
+        let style = k.ty.mono;
+        let width = |text: &str| measure(text, &[], style, None).0;
+        let start = SIDE + width(&"0".repeat(digits)) + GAP;
+        let widest = (document.longest(MEASURED).into_iter())
+            .map(|i| width(&without_tabs(document.line(i))))
+            .fold(0.0, f32::max);
+        Wide {
+            of,
+            style,
+            start,
+            width: start + widest + SIDE,
+        }
+    }
+
+    fn line_view(&self, i: usize, digits: usize, wrap: bool, k: &Kit) -> El {
         let Some(document) = self.text.as_ref().filter(|t| i < t.count()) else {
             return row();
         };
@@ -470,7 +574,8 @@ impl TextView {
             .line_numbers(false)
             .plain()
             .padding(0.0, 0.0)
-            .wrap_anywhere(true);
+            .internal_scroll(false)
+            .wrap_anywhere(wrap);
         if let Some(colours) = self.colours.get(i).filter(|c| !c.is_empty()) {
             code = code.spans(SyntaxTheme::from_kit(k).spans(colours, 0));
         }
@@ -481,34 +586,43 @@ impl TextView {
             if m.start >= range.end {
                 break;
             }
-            let bg = if search.current == Some(n) {
-                colours.current_bg
-            } else {
-                colours.bg
-            };
             let at = m.start.max(range.start) - range.start..m.end.min(range.end) - range.start;
-            code = code.text_highlight(TextHighlight::new(at, bg));
+            code = code.text_highlight(if search.current == Some(n) {
+                TextHighlight::new(at, colours.current_bg).key(FOUND)
+            } else {
+                TextHighlight::new(at, colours.bg)
+            });
         }
         let id = self.id;
         let marked = self.marked.as_ref().filter(|m| self.ids[i] == m.0);
         if let Some((_, word)) = marked {
             let at = word.clone().unwrap_or(0..range.len());
-            code = code.text_highlight(TextHighlight::new(at, colours.current_bg));
+            let mark = TextHighlight::new(at, colours.current_bg).key(MARKED);
+            code = code.text_highlight(mark);
         }
         // Padded with spaces: every line number is as wide as the largest one.
         let number = text(format!("{:>digits$}", i + 1))
             .font(mono)
             .color(k.c.text_muted)
             .nowrap();
-        row()
-            .w_full()
-            .px(12.0)
-            .gap(16.0)
-            .on_press_with(Mods::CTRL, move |s: &mut App, tx: &mut Tx| {
+        let row = row().w_full();
+        let (row, text) = match wrap {
+            true => {
+                let text = col().grow(1.0).min_w(0.0);
+                (row.px(SIDE).gap(GAP).child(number), text)
+            }
+            // The number stays in sight, and the text goes on below it.
+            false => {
+                let number = col().pl(SIDE).pr(GAP).fill(k.c.bg_base).child(number);
+                (row.pr(SIDE).child(number.sticky_left(0.0)), col().grow(1.0))
+            }
+        };
+        row.child(text.child(code.build(k))).on_press_with(
+            Mods::CTRL,
+            move |s: &mut App, tx: &mut Tx| {
                 s.go_to_page(id, i, tx);
-            })
-            .child(number)
-            .child(col().grow(1.0).min_w(0.0).child(code.build(k)))
+            },
+        )
     }
 
     fn source_button(&self, k: &Kit) -> El {

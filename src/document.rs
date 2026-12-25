@@ -1,6 +1,7 @@
 //! Loads a text file and finds its syntax colours on one background thread, which sleeps while
 //! it has nothing to do.
 
+use std::borrow::Cow;
 use std::ops::ControlFlow;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
@@ -46,6 +47,19 @@ impl Text {
         &self.body[self.range(line)]
     }
 
+    /// The lines that take the most columns, at most `most` of them. A character that is not in ASCII
+    /// counts as two, which Korean ones take at most.
+    pub fn longest(&self, most: usize) -> Vec<usize> {
+        let mut lines: Vec<(usize, usize)> = (0..self.count())
+            .map(|i| (columns(self.line(i)), i))
+            .collect();
+        let most = most.min(lines.len());
+        if most < lines.len() {
+            lines.select_nth_unstable_by(most, |a, b| b.cmp(a));
+        }
+        lines[..most].iter().map(|l| l.1).collect()
+    }
+
     pub fn line_at(&self, byte: usize) -> usize {
         self.starts.partition_point(|&s| s <= byte) - 1
     }
@@ -72,6 +86,42 @@ impl Text {
         };
         self.body.get(at(from)?..at(to)?)
     }
+}
+
+/// The distance between tab stops in columns, as `CodeView` draws them.
+const TAB: usize = 4;
+
+fn columns(line: &str) -> usize {
+    if line.is_ascii() && !line.contains('\t') {
+        return line.len();
+    }
+    line.chars().fold(0, |at, c| match c {
+        '\t' => (at / TAB + 1) * TAB,
+        c => at + if c.is_ascii() { 1 } else { 2 },
+    })
+}
+
+/// `line` with spaces in place of its tabs, to be measured.
+pub fn without_tabs(line: &str) -> Cow<'_, str> {
+    if !line.contains('\t') {
+        return Cow::Borrowed(line);
+    }
+    let mut text = String::with_capacity(line.len() + 16);
+    let mut at = 0;
+    for c in line.chars() {
+        match c {
+            '\t' => {
+                let next = (at / TAB + 1) * TAB;
+                text.extend(std::iter::repeat_n(' ', next - at));
+                at = next;
+            }
+            c => {
+                text.push(c);
+                at += if c.is_ascii() { 1 } else { 2 };
+            }
+        }
+    }
+    Cow::Owned(text)
 }
 
 pub enum Event {
@@ -250,6 +300,18 @@ mod tests {
 
     use super::*;
     use crate::render::tests::TempDir;
+
+    #[test]
+    fn finds_the_longest_lines() {
+        let text = Text::new("abc\n한글\n\ta\n\nabcdefg".to_owned());
+        assert_eq!(text.longest(1), [4]);
+        let mut two = text.longest(3);
+        two.sort_unstable();
+        assert_eq!(two, [1, 2, 4]);
+        assert_eq!(text.longest(9).len(), 5);
+        assert_eq!(without_tabs("a\t한\tb"), "a   한  b");
+        assert_eq!(without_tabs("ab"), "ab");
+    }
 
     #[test]
     fn splits_lines_and_slices_across_them() {
