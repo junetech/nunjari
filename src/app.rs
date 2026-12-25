@@ -1,4 +1,6 @@
-//! The window: a folder's file list, tabs, and the viewer of the tab on screen.
+//! The window: a folder's file list, tabs in one or two halves, and the viewers on screen.
+
+mod halves;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -14,14 +16,15 @@ use crate::changes::{Changes, Item, Other, status_name};
 use crate::files::Files;
 use crate::folder::Folder;
 use crate::look::{SIZES, Settings, Size, Step, Theme, scroll_bar};
-use crate::markdown::{Rendered, Target};
+use crate::markdown::Target;
 use crate::pdf::Pdf;
 use crate::servers::Servers;
-use crate::session::{Place, Saved, Session};
+use crate::session::{Place, Saved, Session, Tabs};
 use crate::source::Location;
 use crate::synctex::{Around, Links};
 use crate::text::TextView;
 use crate::watch;
+use halves::{Dragged, Half, beside, takes_tabs};
 
 pub type Wake = Arc<dyn Fn() + Send + Sync>;
 
@@ -36,8 +39,8 @@ const SERVER: &str = "서버 폴더 열기";
 const THEME: &str = "테마";
 /// The button that shows the size of the text and offers others.
 pub const SIZE: &str = "글꼴 크기";
-/// The key of the search field.
-pub const SEARCH: &str = "search";
+const SPLIT: &str = "좌우로 나누기";
+const JOIN: &str = "하나로 합치기";
 /// In its menu, the choice that is not a size.
 const AS_DEFAULT: &str = "default";
 
@@ -46,6 +49,18 @@ enum Viewer {
     Text(Box<TextView>),
     Changes(Box<Changes>),
     Servers(Box<Servers>),
+}
+
+impl Viewer {
+    /// Whether its text has the size of documents, or that of code. The pages of a PDF have a zoom
+    /// instead.
+    fn is_document(&self) -> Option<bool> {
+        match self {
+            Viewer::Text(t) => Some(t.is_rendered()),
+            Viewer::Changes(_) => Some(false),
+            Viewer::Pdf(_) | Viewer::Servers(_) => None,
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -67,21 +82,34 @@ struct Tab {
     viewer: Option<Viewer>,
 }
 
+impl Tab {
+    /// Where the reader is.
+    fn place(&self) -> Place {
+        match &self.viewer {
+            Some(Viewer::Pdf(p)) => p.place(),
+            Some(Viewer::Text(t)) => t.place(),
+            Some(Viewer::Changes(_) | Viewer::Servers(_)) => Place::Start,
+            None => self.place.clone(),
+        }
+    }
+}
+
 /// A jump between a PDF and its source, which waits for files to be read.
-enum Jump {
-    /// To what made a point of a page, in points of the page, and the words there.
+struct Jump {
+    /// The tab where it started.
+    from: u64,
+    to: Aim,
+}
+
+enum Aim {
+    /// What made a point of a page, in points of the page, and the words there.
     Source {
-        pdf: Location,
         page: usize,
         at: (f32, f32),
         words: Around,
     },
-    /// To what a line of a source became, counted from 0, in `pdf` once it has been found.
-    Page {
-        source: Location,
-        line: usize,
-        pdf: Option<Location>,
-    },
+    /// What a line of a source became, counted from 0, in the tab `pdf` once it has been found.
+    Page { line: usize, pdf: Option<u64> },
 }
 
 pub struct App {
@@ -102,9 +130,14 @@ pub struct App {
     list_changes: bool,
     /// Stands in for the changes after their tab has closed.
     no_diff: DiffState,
-    tabs: Vec<Tab>,
-    /// The tab on screen.
-    active: usize,
+    /// One, or two beside each other, of which none is empty.
+    halves: Vec<Half>,
+    /// The half that the keys go to.
+    half: usize,
+    /// The part of the width that the left one of two halves has.
+    ratio: f32,
+    /// The half where a tab that is being dragged would go.
+    over: Option<usize>,
     /// What the title bar shows.
     title: String,
     next_id: u64,
@@ -132,8 +165,10 @@ impl App {
             files: None,
             list_changes: false,
             no_diff: DiffState::new(Vec::new()),
-            tabs: Vec::new(),
-            active: 0,
+            halves: vec![Half::default()],
+            half: 0,
+            ratio: 0.5,
+            over: None,
             title: String::new(),
             next_id: 0,
             server: None,
@@ -161,44 +196,53 @@ impl App {
         self.write_settings();
     }
 
-    /// The size of the text on screen. The pages of a PDF have a zoom instead.
-    fn size(&mut self) -> Option<&mut Size> {
-        match self.viewer()? {
-            Viewer::Text(t) if t.is_rendered() => Some(&mut self.settings.document),
-            Viewer::Text(_) | Viewer::Changes(_) => Some(&mut self.settings.code),
-            Viewer::Pdf(_) | Viewer::Servers(_) => None,
+    fn size(&mut self, document: bool) -> &mut Size {
+        match document {
+            true => &mut self.settings.document,
+            false => &mut self.settings.code,
         }
     }
 
-    /// Changes the size of what is on screen. The point `at` of a PDF stays in place.
-    pub fn step(&mut self, by: Step, at: Option<(f32, f32)>, tx: &mut Tx) {
-        match self.pdf() {
+    /// Changes the size of what is in a tab. The point `at` of a PDF stays in place.
+    pub fn step(&mut self, id: u64, by: Step, at: Option<(f32, f32)>, tx: &mut Tx) {
+        match self.pdf_in(id) {
             Some(pdf) => pdf.step(by, at, tx),
-            None => self.resize(|size| size.step(by), tx),
+            None => self.resize(id, |size| size.step(by), tx),
         }
     }
 
-    fn resize(&mut self, change: impl FnOnce(&mut Size), tx: &mut Tx) {
-        let Some(size) = self.size() else { return };
+    /// Changes the size of the text in a tab, and with it that of all text of its kind.
+    fn resize(&mut self, id: u64, change: impl FnOnce(&mut Size), tx: &mut Tx) {
+        let viewer = self.tab(id).and_then(|t| t.viewer.as_ref());
+        let Some(document) = viewer.and_then(Viewer::is_document) else {
+            return;
+        };
+        let size = self.size(document);
         let old = *size;
         change(size);
         let new = *size;
         if new == old {
             return;
         }
-        match self.viewer_mut() {
-            Some(Viewer::Text(t)) => t.resized(new.now / old.now, tx),
-            Some(Viewer::Changes(c)) => c.resized(tx),
-            _ => {}
+        for viewer in self.viewers() {
+            if viewer.is_document() != Some(document) {
+                continue;
+            }
+            match viewer {
+                Viewer::Text(t) => t.resized(new.now / old.now, tx),
+                Viewer::Changes(c) => c.resized(tx),
+                Viewer::Pdf(_) | Viewer::Servers(_) => {}
+            }
         }
         self.write_settings();
     }
 
-    fn size_menu(&mut self) -> Option<PopupMenu> {
-        if let Some(pdf) = self.pdf() {
+    fn size_menu(&mut self, id: u64) -> Option<PopupMenu> {
+        if let Some(pdf) = self.pdf_in(id) {
             return Some(pdf.menu());
         }
-        let Size { now, default } = *self.size()?;
+        let document = self.tab(id)?.viewer.as_ref()?.is_document()?;
+        let Size { now, default } = *self.size(document);
         let sizes = SIZES.map(|s| {
             let note = if s == default { " (기본)" } else { "" };
             (s.to_string(), format!("{s} pt{note}"))
@@ -208,18 +252,18 @@ impl App {
         Some(menu.separator().item(keep.enabled(now != default)))
     }
 
-    fn choose_size(&mut self, chosen: &str, tx: &mut Tx) {
-        if let Some(pdf) = self.pdf() {
+    fn choose_size(&mut self, id: u64, chosen: &str, tx: &mut Tx) {
+        if let Some(pdf) = self.pdf_in(id) {
             pdf.choose(chosen, tx);
         } else if chosen == AS_DEFAULT {
-            self.resize(|size| size.default = size.now, tx);
+            self.resize(id, |size| size.default = size.now, tx);
         } else if let Ok(points) = chosen.parse() {
-            self.resize(|size| size.now = points, tx);
+            self.resize(id, |size| size.now = points, tx);
         }
     }
 
     /// Ctrl and the wheel change the size by a step for each notch. A touchpad sends parts of one.
-    fn wheel(&mut self, turn: WheelEvent, tx: &mut Tx) -> bool {
+    fn wheel(&mut self, id: u64, turn: WheelEvent, tx: &mut Tx) -> bool {
         if !turn.mods.ctrl {
             return false;
         }
@@ -238,38 +282,53 @@ impl App {
         // The document is below the bar of the viewer.
         let at = (turn.x, (turn.y - BAR).max(0.0));
         for _ in 0..steps.abs() as usize {
-            self.step(by, Some(at), tx);
+            self.step(id, by, Some(at), tx);
         }
         tx.instant();
         true
     }
 
+    fn tab(&self, id: u64) -> Option<&Tab> {
+        self.tabs().find(|t| t.id == id)
+    }
+
     fn viewer(&self) -> Option<&Viewer> {
-        self.tabs.get(self.active)?.viewer.as_ref()
+        self.here().shown()?.viewer.as_ref()
     }
 
     fn viewer_mut(&mut self) -> Option<&mut Viewer> {
-        self.tabs.get_mut(self.active)?.viewer.as_mut()
+        self.halves[self.half].shown_mut()?.viewer.as_mut()
     }
 
-    /// The PDF on screen.
-    pub fn pdf(&mut self) -> Option<&mut Pdf> {
-        match self.viewer_mut() {
+    fn viewer_in(&mut self, id: u64) -> Option<&mut Viewer> {
+        self.tabs_mut().find(|t| t.id == id)?.viewer.as_mut()
+    }
+
+    /// The PDF in a tab.
+    pub fn pdf_in(&mut self, id: u64) -> Option<&mut Pdf> {
+        match self.viewer_in(id) {
             Some(Viewer::Pdf(p)) => Some(p),
             _ => None,
         }
     }
 
-    pub fn text(&mut self) -> Option<&mut TextView> {
-        match self.viewer_mut() {
+    pub fn text_in(&mut self, id: u64) -> Option<&mut TextView> {
+        match self.viewer_in(id) {
             Some(Viewer::Text(t)) => Some(t),
             _ => None,
         }
     }
 
-    /// What to search for in the document on screen.
-    fn query(&mut self) -> Option<&mut TextEdit> {
-        match self.viewer_mut()? {
+    pub fn shown_text(&self, id: u64) -> Option<&TextView> {
+        match self.tab(id)?.viewer.as_ref() {
+            Some(Viewer::Text(t)) => Some(t),
+            _ => None,
+        }
+    }
+
+    /// What to search for in the document of a tab.
+    fn query(&mut self, id: u64) -> Option<&mut TextEdit> {
+        match self.viewer_in(id)? {
             Viewer::Pdf(p) => Some(p.query()),
             Viewer::Text(t) => Some(t.query()),
             Viewer::Changes(_) | Viewer::Servers(_) => None,
@@ -280,47 +339,36 @@ impl App {
     fn typed(&mut self) {
         if let Some(files) = &mut self.files {
             files.query_changed(self.folder.as_ref());
-        } else if let Some(pdf) = self.pdf() {
-            pdf.query_changed();
+            return;
+        }
+        for viewer in self.viewers() {
+            if let Viewer::Pdf(p) = viewer {
+                p.typed();
+            }
         }
     }
 
-    /// Shows the next or the previous match of the search.
-    fn find(&mut self, forward: bool, tx: &mut Tx) {
-        match self.viewer_mut() {
+    /// Shows the next or the previous match of the search in a tab.
+    fn find(&mut self, id: u64, forward: bool, tx: &mut Tx) {
+        match self.viewer_in(id) {
             Some(Viewer::Pdf(p)) => p.find(forward, tx),
             Some(Viewer::Text(t)) => t.find(forward, tx),
             Some(Viewer::Changes(_) | Viewer::Servers(_)) | None => {}
         }
     }
 
-    /// The Markdown document whose element has `key`, also in a tab that is not on screen.
-    pub fn find_rendered(&mut self, key: &str) -> Option<&mut Rendered> {
-        self.tabs.iter_mut().find_map(|t| match &mut t.viewer {
-            Some(Viewer::Text(t)) => t.find_rendered(key),
+    pub fn servers(&mut self) -> Option<&mut Servers> {
+        self.tabs_mut().find_map(|t| match &mut t.viewer {
+            Some(Viewer::Servers(s)) => Some(&mut **s),
             _ => None,
         })
     }
 
-    pub fn shown_text(&self) -> Option<&TextView> {
-        match self.viewer() {
-            Some(Viewer::Text(t)) => Some(t),
-            _ => None,
-        }
-    }
-
-    pub fn servers(&mut self) -> Option<&mut Servers> {
-        match self.viewer_mut() {
-            Some(Viewer::Servers(s)) => Some(s),
-            _ => None,
-        }
-    }
-
     pub fn shown_servers(&self) -> Option<&Servers> {
-        match self.viewer() {
-            Some(Viewer::Servers(s)) => Some(s),
+        self.tabs().find_map(|t| match &t.viewer {
+            Some(Viewer::Servers(s)) => Some(&**s),
             _ => None,
-        }
+        })
     }
 
     pub fn files(&mut self) -> Option<&mut Files> {
@@ -365,14 +413,14 @@ impl App {
 
     /// The changes, also while another tab is on screen.
     pub fn changes(&self) -> Option<&Changes> {
-        self.tabs.iter().find_map(|t| match &t.viewer {
+        self.tabs().find_map(|t| match &t.viewer {
             Some(Viewer::Changes(c)) => Some(&**c),
             _ => None,
         })
     }
 
     pub fn changes_mut(&mut self) -> Option<&mut Changes> {
-        self.tabs.iter_mut().find_map(|t| match &mut t.viewer {
+        self.tabs_mut().find_map(|t| match &mut t.viewer {
             Some(Viewer::Changes(c)) => Some(&mut **c),
             _ => None,
         })
@@ -383,7 +431,8 @@ impl App {
     }
 
     pub fn diff_mut(&mut self) -> &mut DiffState {
-        let changes = self.tabs.iter_mut().find_map(|t| match &mut t.viewer {
+        let tabs = self.halves.iter_mut().flat_map(|h| &mut h.tabs);
+        let changes = tabs.into_iter().find_map(|t| match &mut t.viewer {
             Some(Viewer::Changes(c)) => Some(c),
             _ => None,
         });
@@ -393,28 +442,29 @@ impl App {
         }
     }
 
-    fn tab_of(&self, kind: Kind) -> Option<usize> {
-        self.tabs.iter().position(|t| t.kind == kind)
+    /// The half of the only tab of its kind, and its place there.
+    fn tab_of(&self, kind: Kind) -> Option<(usize, usize)> {
+        self.find_tab(|t| t.kind == kind)
     }
 
     fn show_changes(&mut self, tx: &mut Tx) {
-        let index = match (self.tab_of(Kind::Changes), &self.folder) {
-            (Some(i), _) => i,
+        let (half, index) = match (self.tab_of(Kind::Changes), &self.folder) {
+            (Some(at), _) => at,
             (None, Some(folder)) => {
                 let path = folder.root().to_owned();
-                self.push(Kind::Changes, path, Place::Start)
+                (self.half, self.push(Kind::Changes, path, Place::Start))
             }
             _ => return,
         };
-        self.open_tab(index, tx);
+        self.activate(half, index, tx);
         self.list_changes = true;
         self.save();
     }
 
-    /// Adds a tab for the file at `path`, or finds the one that has it. Returns its index.
+    /// Adds a tab for the file at `path` to the half that has the keys, or finds the one there that
+    /// has it. Returns its place.
     fn add(&mut self, path: Location) -> usize {
-        let is = |t: &Tab| t.kind == Kind::File && t.path.same(&path);
-        match self.tabs.iter().position(is) {
+        match self.here().find(&path) {
             Some(i) => i,
             None => self.push(Kind::File, path, Place::Start),
         }
@@ -423,33 +473,33 @@ impl App {
     fn push(&mut self, kind: Kind, path: Location, place: Place) -> usize {
         let id = self.next_id;
         self.next_id += 1;
-        self.tabs.push(Tab {
+        let tabs = &mut self.halves[self.half].tabs;
+        tabs.push(Tab {
             id,
             kind,
             path,
             place,
             viewer: None,
         });
-        self.tabs.len() - 1
+        tabs.len() - 1
     }
 
-    /// Starts the viewer of the tab on screen, which reads the file and watches it.
-    fn start_viewer(&mut self) {
-        let (Some(tab), Some(wake)) = (self.tabs.get_mut(self.active), &self.wake) else {
+    /// Starts the viewer of the tab on screen in a half, which reads the file and watches it.
+    fn start_viewer(&mut self, half: usize) {
+        let (Some(tab), Some(wake)) = (self.halves[half].shown_mut(), &self.wake) else {
             return;
         };
         if tab.viewer.is_some() {
             return;
         }
-        let (path, wake) = (tab.path.clone(), wake.clone());
-        let key = format!("document{}", tab.id);
+        let (id, path, wake) = (tab.id, tab.path.clone(), wake.clone());
         tab.viewer = Some(match tab.kind {
             Kind::Changes => Viewer::Changes(Box::new(Changes::open(path, wake))),
             Kind::Servers => Viewer::Servers(Box::new(Servers::open(self.server.clone(), wake))),
             Kind::File if path.has_extension(&["pdf"]) => {
-                Viewer::Pdf(Box::new(Pdf::open(path, key, wake, &tab.place)))
+                Viewer::Pdf(Box::new(Pdf::open(path, id, wake, &tab.place)))
             }
-            Kind::File => Viewer::Text(Box::new(TextView::open(path, key, wake, &tab.place))),
+            Kind::File => Viewer::Text(Box::new(TextView::open(path, id, wake, &tab.place))),
         });
     }
 
@@ -464,7 +514,7 @@ impl App {
             }
         }
         if let Some(i) = last {
-            self.open_tab(i, tx);
+            self.activate(self.half, i, tx);
         }
         self.save();
     }
@@ -472,8 +522,19 @@ impl App {
     /// Opens one file. A file from a list has been seen to be one, whatever its name.
     pub fn open_file(&mut self, path: Location, tx: &mut Tx) {
         let i = self.add(path);
-        self.open_tab(i, tx);
+        self.activate(self.half, i, tx);
         self.save();
+    }
+
+    /// Opens a file that belongs to the document in the tab `from`: in the other half, if there is
+    /// one, unless only this half has it already.
+    fn open_beside(&mut self, from: u64, path: Location, tx: &mut Tx) {
+        if let Some((half, _)) = self.find_tab(|t| t.id == from) {
+            let has = |h: usize| self.halves.get(h).is_some_and(|h| h.find(&path).is_some());
+            let here = has(half) && !has(1 - half);
+            self.go_to_half(if here { half } else { 1 - half });
+        }
+        self.open_file(path, tx);
     }
 
     fn open_folder(&mut self, path: Location, tx: &mut Tx) {
@@ -481,10 +542,10 @@ impl App {
             return;
         };
         // The changes belong to the folder.
-        if let Some(i) = self.tab_of(Kind::Changes)
-            && self.tabs[i].path != path
+        if let Some((half, i)) = self.tab_of(Kind::Changes)
+            && self.halves[half].tabs[i].path != path
         {
-            self.close(i, tx);
+            self.close(half, i, tx);
         }
         self.folder = Some(Folder::open(path, wake));
         self.save();
@@ -492,8 +553,8 @@ impl App {
 
     fn close_folder(&mut self, tx: &mut Tx) {
         self.folder = None;
-        if let Some(i) = self.tab_of(Kind::Changes) {
-            self.close(i, tx);
+        if let Some((half, i)) = self.tab_of(Kind::Changes) {
+            self.close(half, i, tx);
         }
         self.save();
     }
@@ -502,25 +563,14 @@ impl App {
     pub fn open_server_folder(&mut self, path: Location, tx: &mut Tx) {
         self.server = self.servers().and_then(|s| s.place());
         self.open_folder(path, tx);
-        if let Some(i) = self.tab_of(Kind::Servers) {
-            self.close(i, tx);
+        if let Some((half, i)) = self.tab_of(Kind::Servers) {
+            self.close(half, i, tx);
         }
     }
 
-    /// Shows a tab that may be new.
-    fn open_tab(&mut self, index: usize, tx: &mut Tx) {
-        if self.viewer().is_none() {
-            // The active tab has not been shown, as when there was none before.
-            self.active = index;
-            self.show(tx);
-        } else {
-            self.activate(index, tx);
-        }
-    }
-
-    /// Opens a link of the document on screen.
-    pub fn follow(&mut self, link: &str, tx: &mut Tx) {
-        let Some(document) = self.text().and_then(|t| t.rendered()) else {
+    /// Opens a link of the document in a tab.
+    pub fn follow(&mut self, id: u64, link: &str, tx: &mut Tx) {
+        let Some(document) = self.text_in(id).and_then(|t| t.rendered()) else {
             return;
         };
         match document.target(link) {
@@ -535,79 +585,65 @@ impl App {
         }
     }
 
-    /// Goes to what made the text at a point of the PDF on screen.
-    pub fn go_to_source(&mut self, x: f32, y: f32, tx: &mut Tx) {
-        let Some(tab) = self.tabs.get(self.active) else {
-            return;
-        };
-        let pdf = tab.path.clone();
-        if let Some((page, at, words)) = self.pdf().and_then(|p| p.point(x, y)) {
-            let jump = Jump::Source {
-                pdf,
-                page,
-                at,
-                words,
-            };
-            self.start_jump(jump, tx);
+    /// Goes to what made the text at a point of the PDF in a tab.
+    pub fn go_to_source(&mut self, id: u64, (x, y): (f32, f32), tx: &mut Tx) {
+        if let Some((page, at, words)) = self.pdf_in(id).and_then(|p| p.point(x, y)) {
+            self.start_jump(id, Aim::Source { page, at, words }, tx);
         }
     }
 
-    /// Goes to what a line of the text on screen, counted from 0, became in a PDF.
-    pub fn go_to_page(&mut self, line: usize, tx: &mut Tx) {
-        let Some(tab) = self.tabs.get(self.active) else {
-            return;
-        };
-        let source = tab.path.clone();
+    /// Goes to what a line of the text in a tab, counted from 0, became in a PDF.
+    pub fn go_to_page(&mut self, id: u64, line: usize, tx: &mut Tx) {
         // A PDF that changed while it was not on screen has not been read again.
-        for tab in &self.tabs {
+        for tab in self.halves.iter().flat_map(|h| &h.tabs) {
             if matches!(&tab.viewer, Some(Viewer::Pdf(p)) if p.may_have_changed()) {
                 self.links.forget(&tab.path);
             }
         }
-        let pdf = None;
-        self.start_jump(Jump::Page { source, line, pdf }, tx);
+        self.start_jump(id, Aim::Page { line, pdf: None }, tx);
     }
 
-    fn start_jump(&mut self, jump: Jump, tx: &mut Tx) {
+    fn start_jump(&mut self, from: u64, to: Aim, tx: &mut Tx) {
         self.links.forget_errors();
-        let (Jump::Source { pdf: from, .. } | Jump::Page { source: from, .. }) = &jump;
         // A file on this computer is read before anyone could read the message.
-        let slow = from.server().is_some();
+        let slow = self.tab(from).is_some_and(|t| t.path.server().is_some());
         self.notice = slow.then(|| "SyncTeX 파일을 읽는 중입니다.".to_owned());
-        self.jump = Some(jump);
+        self.jump = Some(Jump { from, to });
         self.go_on(tx);
     }
 
     /// Goes as far as the files read so far allow. Returns whether the jump has ended.
     fn go_on(&mut self, tx: &mut Tx) -> bool {
-        let Some(jump) = self.jump.take() else {
+        let Some(mut jump) = self.jump.take() else {
             return false;
         };
-        let ended = match &jump {
-            Jump::Source {
-                pdf,
-                page,
-                at,
-                words,
-            } => self.reach_source(pdf, *page, *at, words, tx),
-            Jump::Page {
-                source,
-                line,
-                pdf: Some(pdf),
-            } => self.reach_page(source, *line, pdf, tx),
-            Jump::Page { source, line, .. } => match self.pdf_of(source) {
-                Some(Ok(pdf)) => {
-                    self.open_file(pdf.clone(), tx);
-                    self.jump = Some(Jump::Page {
-                        source: source.clone(),
-                        line: *line,
-                        pdf: Some(pdf),
-                    });
-                    return self.go_on(tx);
+        let Some(path) = self.tab(jump.from).map(|t| t.path.clone()) else {
+            return true;
+        };
+        if let Aim::Page { pdf, .. } = &mut jump.to
+            && pdf.is_none()
+        {
+            match self.pdf_of(&path) {
+                Some(Ok(found)) => {
+                    self.open_beside(jump.from, found, tx);
+                    *pdf = self.here().shown().map(|t| t.id);
                 }
-                Some(Err(e)) => Some(Err(e)),
-                None => None,
-            },
+                Some(Err(e)) => {
+                    self.notice = Some(e);
+                    return true;
+                }
+                None => {
+                    self.jump = Some(jump);
+                    return false;
+                }
+            }
+        }
+        let ended = match &jump.to {
+            Aim::Source { page, at, words } => {
+                let around = (*at, words.clone());
+                self.reach_source(jump.from, &path, *page, around, tx)
+            }
+            Aim::Page { line, pdf } => pdf.and_then(|pdf| self.reach_page(&path, *line, pdf, tx)),
         };
         match ended {
             Some(result) => self.notice = result.err(),
@@ -619,50 +655,50 @@ impl App {
     /// `None` while the file beside the PDF is being read.
     fn reach_source(
         &mut self,
+        from: u64,
         pdf: &Location,
         page: usize,
-        at: (f32, f32),
-        words: &Around,
+        (at, words): ((f32, f32), Around),
         tx: &mut Tx,
     ) -> Option<Result<(), String>> {
         let origin = match self.links.get(pdf, self.wake.as_ref()?)? {
-            Ok(sync) => sync.origin(page, at, words.clone()),
+            Ok(sync) => sync.origin(page, at, words),
             Err(e) => return Some(Err(e.clone())),
         };
         let Some(origin) = origin else {
             return Some(Err("이 위치의 소스를 찾지 못했습니다.".to_owned()));
         };
-        self.open_file(origin.file.clone(), tx);
-        if let Some(text) = self.text() {
+        self.open_beside(from, origin.file.clone(), tx);
+        if let Some(Viewer::Text(text)) = self.viewer_mut() {
             text.go_to(origin, tx);
         }
         Some(Ok(()))
     }
 
-    /// `None` while the PDF on screen or the file beside it is being read.
+    /// `None` while the PDF in the tab `id` or the file beside it is being read.
     fn reach_page(
         &mut self,
         source: &Location,
         line: usize,
-        pdf: &Location,
+        id: u64,
         tx: &mut Tx,
     ) -> Option<Result<(), String>> {
-        let shown = self.tabs.get(self.active);
-        if shown.is_none_or(|t| t.path != *pdf) {
+        let mut shown = self.halves.iter().filter_map(Half::shown);
+        let Some(pdf) = shown.find(|t| t.id == id).map(|t| t.path.clone()) else {
             // The user has gone elsewhere in the meantime.
             return Some(Ok(()));
-        }
-        if self.pdf()?.is_reading() {
+        };
+        if self.pdf_in(id)?.is_reading() {
             return None;
         }
-        let areas = match self.links.get(pdf, self.wake.as_ref()?)? {
+        let areas = match self.links.get(&pdf, self.wake.as_ref()?)? {
             Ok(sync) => sync.areas(source, line),
             Err(e) => return Some(Err(e.clone())),
         };
         if areas.is_empty() {
             return Some(Err("이 줄에서 나온 내용이 PDF에 없습니다.".to_owned()));
         }
-        self.pdf()?.mark(areas, tx);
+        self.pdf_in(id)?.mark(areas, tx);
         Some(Ok(()))
     }
 
@@ -670,7 +706,7 @@ impl App {
     /// while the files beside them are being read.
     fn pdf_of(&mut self, source: &Location) -> Option<Result<Location, String>> {
         let is_pdf = |t: &&Tab| t.kind == Kind::File && t.path.has_extension(&["pdf"]);
-        let open = self.tabs.iter().filter(is_pdf).map(|t| t.path.clone());
+        let open = self.tabs().filter(is_pdf).map(|t| t.path.clone());
         let mut pdfs: Vec<Location> = open.filter(|p| p.server() == source.server()).collect();
         let name = source.name();
         let stem = name.rsplit_once('.').map_or(name.as_str(), |n| n.0);
@@ -691,23 +727,33 @@ impl App {
         Some(Err(error.unwrap_or_else(none)))
     }
 
-    fn activate(&mut self, index: usize, tx: &mut Tx) {
-        if index == self.active {
+    /// Shows a tab, which may be new, and lets its half have the keys.
+    fn activate(&mut self, half: usize, index: usize, tx: &mut Tx) {
+        self.go_to_half(half);
+        let here = self.here();
+        if index == here.active && here.shown().is_some_and(|t| t.viewer.is_some()) {
             return;
         }
         self.notice = None;
-        match self.viewer_mut() {
+        self.hide(half, tx);
+        self.halves[half].active = index;
+        self.show(half, tx);
+        self.list_changes |= matches!(self.viewer(), Some(Viewer::Changes(_)));
+    }
+
+    /// The document on screen in a half is about to leave it.
+    fn hide(&mut self, half: usize, tx: &mut Tx) {
+        let shown = self.halves[half].shown_mut();
+        match shown.and_then(|t| t.viewer.as_mut()) {
             Some(Viewer::Pdf(p)) => p.hide(),
             Some(Viewer::Text(t)) => t.hide(tx),
             Some(Viewer::Changes(_) | Viewer::Servers(_)) | None => {}
         }
-        self.active = index;
-        self.show(tx);
     }
 
-    fn show(&mut self, tx: &mut Tx) {
-        self.start_viewer();
-        let Some(tab) = self.tabs.get_mut(self.active) else {
+    fn show(&mut self, half: usize, tx: &mut Tx) {
+        self.start_viewer(half);
+        let Some(tab) = self.halves[half].shown_mut() else {
             return;
         };
         tx.scroll_into_view(format!("tab{}", tab.id));
@@ -720,31 +766,41 @@ impl App {
                 t.show(tx);
                 t.poll(tx);
             }
-            Some(Viewer::Changes(c)) => {
-                c.show(tx);
-                self.list_changes = true;
-            }
+            Some(Viewer::Changes(c)) => c.show(tx),
             // Its answers are taken at the next drawing.
             Some(Viewer::Servers(_)) => tx.request_poll(),
             None => {}
         }
     }
 
-    fn close(&mut self, index: usize, tx: &mut Tx) {
-        if index >= self.tabs.len() {
+    fn close_tab(&mut self, id: u64, tx: &mut Tx) {
+        if let Some((half, index)) = self.find_tab(|t| t.id == id) {
+            self.close(half, index, tx);
+        }
+    }
+
+    /// Closes a tab, and its half if there is another one and nothing is left in it.
+    fn close(&mut self, half: usize, index: usize, tx: &mut Tx) {
+        let here = &mut self.halves[half];
+        if index >= here.tabs.len() {
             return;
         }
-        if let Some(Viewer::Servers(s)) = &self.tabs[index].viewer {
+        let shown = index == here.active;
+        let closed = here.take(index);
+        let empty = here.tabs.is_empty();
+        if let Some(Viewer::Servers(s)) = &closed.viewer {
             self.server = s.place().or(self.server.take());
         }
-        let closed = self.tabs.remove(index);
         self.links.forget(&closed.path);
         self.list_changes &= self.tab_of(Kind::Changes).is_some();
-        if index < self.active {
-            self.active -= 1;
-        } else if index == self.active {
-            self.active = index.min(self.tabs.len().saturating_sub(1));
-            self.show(tx);
+        if empty && self.halves.len() == 2 {
+            self.halves.remove(half);
+            self.half = 0;
+            self.rearranged(tx);
+        } else if shown {
+            self.show(half, tx);
+            let shown = self.halves[half].shown();
+            self.list_changes |= shown.is_some_and(|t| t.kind == Kind::Changes);
         }
         self.save();
     }
@@ -769,10 +825,11 @@ impl App {
                 }
             }),
             SERVER => {
-                let i = self.tab_of(Kind::Servers).unwrap_or_else(|| {
-                    self.push(Kind::Servers, Location::Local(PathBuf::new()), Place::Start)
+                let (half, i) = self.tab_of(Kind::Servers).unwrap_or_else(|| {
+                    let none = Location::Local(PathBuf::new());
+                    (self.half, self.push(Kind::Servers, none, Place::Start))
                 });
-                self.open_tab(i, tx);
+                self.activate(half, i, tx);
             }
             _ => {}
         }
@@ -781,25 +838,32 @@ impl App {
     fn session(&self) -> Session {
         let mut session = Session {
             folder: self.folder.as_ref().map(|f| f.root().to_owned()),
-            ..Session::default()
+            halves: Vec::new(),
+            half: 0,
+            ratio: self.ratio,
         };
-        for (i, tab) in self.tabs.iter().enumerate() {
-            if tab.kind == Kind::Servers {
+        for (n, half) in self.halves.iter().enumerate() {
+            let mut saved = Tabs::default();
+            for (i, tab) in half.tabs.iter().enumerate() {
+                if tab.kind == Kind::Servers {
+                    continue;
+                }
+                if i <= half.active {
+                    saved.active = saved.tabs.len();
+                }
+                saved.tabs.push(Saved {
+                    at: tab.path.clone(),
+                    changes: tab.kind == Kind::Changes,
+                    place: tab.place(),
+                });
+            }
+            if saved.tabs.is_empty() {
                 continue;
             }
-            if i <= self.active {
-                session.active = session.tabs.len();
+            if n == self.half {
+                session.half = session.halves.len();
             }
-            session.tabs.push(Saved {
-                at: tab.path.clone(),
-                changes: tab.kind == Kind::Changes,
-                place: match &tab.viewer {
-                    Some(Viewer::Pdf(p)) => p.place(),
-                    Some(Viewer::Text(t)) => t.place(),
-                    Some(Viewer::Changes(_) | Viewer::Servers(_)) => Place::Start,
-                    None => tab.place.clone(),
-                },
-            });
+            session.halves.push(saved);
         }
         session
     }
@@ -821,15 +885,23 @@ impl App {
         if let (Some(path), Some(wake)) = (session.folder, &self.wake) {
             self.folder = Some(Folder::open(path, wake.clone()));
         }
-        for tab in session.tabs {
-            let kind = if tab.changes {
-                Kind::Changes
-            } else {
-                Kind::File
-            };
-            self.push(kind, tab.at, tab.place);
+        for (n, half) in session.halves.into_iter().enumerate() {
+            if n > 0 {
+                self.halves.push(Half::default());
+            }
+            self.half = n;
+            for tab in half.tabs {
+                let kind = if tab.changes {
+                    Kind::Changes
+                } else {
+                    Kind::File
+                };
+                self.push(kind, tab.at, tab.place);
+            }
+            self.halves[n].active = half.active;
         }
-        self.active = session.active;
+        self.half = session.half;
+        self.ratio = session.ratio;
     }
 }
 
@@ -844,8 +916,8 @@ pub fn setup(s: &mut App, wake: Waker) {
 }
 
 impl App {
-    /// Opens the tabs of the last session and what the command line names. Only the tab on screen
-    /// is read.
+    /// Opens the tabs of the last session and what the command line names. Only the tabs on screen
+    /// are read.
     fn begin(&mut self, wake: Wake) {
         self.wake = Some(wake.clone());
         if let Some(file) = &self.store {
@@ -854,19 +926,24 @@ impl App {
         }
         for path in std::mem::take(&mut self.start) {
             if path.is_folder() {
-                if let Some(i) = self.tab_of(Kind::Changes)
-                    && self.tabs[i].path != path
+                if let Some((half, i)) = self.tab_of(Kind::Changes)
+                    && self.halves[half].tabs[i].path != path
                 {
-                    self.tabs.remove(i);
-                    self.active -= usize::from(i < self.active);
-                    self.active = self.active.min(self.tabs.len().saturating_sub(1));
+                    self.halves[half].take(i);
+                    if self.halves[half].tabs.is_empty() && self.halves.len() == 2 {
+                        self.halves.remove(half);
+                        self.half = 0;
+                    }
                 }
                 self.folder = Some(Folder::open(path, wake.clone()));
             } else {
-                self.active = self.add(path);
+                let i = self.add(path);
+                self.halves[self.half].active = i;
             }
         }
-        self.start_viewer();
+        for half in 0..self.halves.len() {
+            self.start_viewer(half);
+        }
         self.list_changes = matches!(self.viewer(), Some(Viewer::Changes(_)));
         self.save();
     }
@@ -893,23 +970,26 @@ pub fn poll(s: &mut App, _: f64, tx: &mut Tx) -> bool {
     if let Some(files) = s.files.as_mut().filter(|_| listed) {
         files.update(s.folder.as_ref());
     }
-    let shown = match s.viewer_mut() {
-        Some(Viewer::Pdf(p)) => p.poll(tx),
-        Some(Viewer::Text(t)) => t.poll(tx),
-        Some(Viewer::Servers(v)) => v.poll(),
-        Some(Viewer::Changes(_)) | None => false,
-    };
-    if let Some(tab) = s.tabs.get_mut(s.active)
-        && let Some(Viewer::Pdf(p)) = &mut tab.viewer
-        && p.take_replaced()
-    {
-        s.links.forget(&tab.path);
+    let mut shown = false;
+    for tab in s.halves.iter_mut().filter_map(Half::shown_mut) {
+        shown |= match &mut tab.viewer {
+            Some(Viewer::Pdf(p)) => {
+                let changed = p.poll(tx);
+                if p.take_replaced() {
+                    s.links.forget(&tab.path);
+                }
+                changed
+            }
+            Some(Viewer::Text(t)) => t.poll(tx),
+            Some(Viewer::Servers(v)) => v.poll(),
+            Some(Viewer::Changes(_)) | None => false,
+        };
     }
     let jumped = s.go_on(tx);
     // The list on the left can show them while another tab is active.
     let compared = s.changes_mut().is_some_and(|c| c.poll(tx));
     let drawn = s.math.changed();
-    let title = match s.tabs.get(s.active) {
+    let title = match s.here().shown() {
         Some(tab) => format!("{} - Natjang", title(tab)),
         None => "Natjang".to_owned(),
     };
@@ -926,17 +1006,27 @@ pub fn on_key(s: &mut App, key: &KeyEvent, tx: &mut Tx) -> bool {
         return false;
     }
     let escaped = key.key == Key::Escape && (s.jump.take().is_some() | s.notice.take().is_some());
+    let id = s.here().shown().map(|t| t.id);
+    let mut step = |by| {
+        if let Some(id) = id {
+            s.step(id, by, None, tx);
+        }
+    };
     match key.key {
+        Key::Command('+' | '=') => step(Step::Larger),
+        Key::Command('-') => step(Step::Smaller),
+        Key::Command('0') => step(Step::Reset),
         Key::Command('p') => s.find_file(),
-        Key::Command('w') => s.close(s.active, tx),
+        Key::Command('w') => s.close(s.half, s.here().active, tx),
         Key::Command('o') => s.choose(FILES, tx),
-        Key::Command('+' | '=') => s.step(Step::Larger, None, tx),
-        Key::Command('-') => s.step(Step::Smaller, None, tx),
-        Key::Command('0') => s.step(Step::Reset, None, tx),
+        Key::Command('1') => s.go_to_half(0),
+        Key::Command('2') => s.go_to_half(1),
+        // The key of the backslash has the sign of the won on a Korean keyboard.
+        Key::Command('\\' | '₩') => s.split(tx),
         Key::Tab if key.mods.cmd || key.mods.ctrl => {
-            let count = s.tabs.len().max(1);
+            let count = s.here().tabs.len().max(1);
             let step = if key.mods.shift { count - 1 } else { 1 };
-            s.activate((s.active + step) % count, tx);
+            s.activate(s.half, (s.here().active + step) % count, tx);
         }
         _ => {
             return match s.viewer_mut() {
@@ -948,6 +1038,16 @@ pub fn on_key(s: &mut App, key: &KeyEvent, tx: &mut Tx) -> bool {
         }
     }
     true
+}
+
+/// The key of the scrolled element of a document. The number is that of its tab, or a later one.
+pub fn document_key(id: u64) -> String {
+    format!("document{id}")
+}
+
+/// The key of the field that searches the document in a tab.
+pub fn search_key(id: u64) -> String {
+    format!("search{id}")
 }
 
 /// Text in place of a document. A long one continues on the next line.
@@ -968,12 +1068,12 @@ pub fn button(k: &Kit, help: &'static str, label: impl Into<String>) -> El {
 /// A field for one line of text, on `fill`. `submit` runs when the user presses Enter.
 pub fn field(
     k: &Kit,
-    key: &'static str,
+    key: String,
     help: &'static str,
     fill: Color,
     value: &TextEdit,
-    edit: fn(&mut App) -> Option<&mut TextEdit>,
-    submit: fn(&mut App, &mut Tx),
+    edit: impl for<'a> Fn(&'a mut App) -> Option<&'a mut TextEdit> + 'static,
+    submit: impl Fn(&mut App, &mut Tx) + 'static,
 ) -> El {
     let input = text_input(value, k.ty.ui)
         .key(key)
@@ -989,26 +1089,41 @@ pub fn field(
     row().px(8.0).py(4.0).radius(4.0).fill(fill).child(input)
 }
 
-/// The parts of the bar that search the document. `count` says what was found.
-pub fn search_items(k: &Kit, query: &TextEdit, count: String) -> [El; 4] {
+/// The field in the bar that searches the document in a tab. It becomes narrower before anything
+/// after it is out of sight.
+pub fn search_field(k: &Kit, id: u64, query: &TextEdit) -> El {
+    field(
+        k,
+        search_key(id),
+        "검색",
+        k.c.bg_base,
+        query,
+        move |s| s.query(id),
+        move |s, tx| s.find(id, true, tx),
+    )
+    .w(160.0)
+    .shrink_by(1000.0)
+    .min_w(64.0)
+}
+
+/// What follows the search field. `count` says what was found.
+pub fn search_items(k: &Kit, id: u64, count: String) -> [El; 3] {
     let step = |label, help, forward| {
-        button(k, help, label).on_press(move |s: &mut App, tx: &mut Tx| s.find(forward, tx))
+        button(k, help, label).on_press(move |s: &mut App, tx: &mut Tx| s.find(id, forward, tx))
     };
-    let submit = |s: &mut App, tx: &mut Tx| s.find(true, tx);
     [
-        field(k, SEARCH, "검색", k.c.bg_base, query, App::query, submit).w(160.0),
         // Beside the field: in a narrow window, half a number would be a wrong one. The width keeps
         // what follows in place.
         col()
-            .min_w(68.0)
+            .min_w(56.0)
             .child(text(count).nowrap().color(k.c.text_muted)),
         step("이전", "이전 결과", false),
         step("다음", "다음 결과", true),
     ]
 }
 
-/// The bar above a document. The buttons in `sizes` stay in sight when `items` do not fit.
-pub fn bar(k: &Kit, items: El, sizes: El) -> El {
+/// The bar above a document. What is in `first` and `sizes` stays in sight when `items` do not fit.
+pub fn bar(k: &Kit, first: Vec<El>, items: El, sizes: El) -> El {
     let items = items
         .key("bar")
         .h(BAR)
@@ -1024,25 +1139,31 @@ pub fn bar(k: &Kit, items: El, sizes: El) -> El {
         .gap(12.0)
         .items_center()
         .fill(k.c.page)
+        .children(first)
         .child(items)
         .child(sizes)
 }
 
-/// The buttons for the size of what is on screen. The middle one, named `help`, shows the size and
+/// The buttons for the size of what is in a tab. The middle one, named `help`, shows the size and
 /// offers others.
-pub fn sizes(k: &Kit, help: &'static str, shown: String) -> El {
+pub fn sizes(k: &Kit, id: u64, help: &'static str, shown: String) -> El {
     let step = |label: &str, help, by| {
-        button(k, help, label).on_press(move |s: &mut App, tx: &mut Tx| s.step(by, None, tx))
+        button(k, help, label).on_press(move |s: &mut App, tx: &mut Tx| s.step(id, by, None, tx))
     };
-    let choose = button(k, help, shown).on_press(move |s: &mut App, tx: &mut Tx| {
-        if let Some(menu) = s.size_menu() {
-            tx.popup_menu(menu, help, |s: &mut App, chosen, tx| {
-                if let Some(chosen) = chosen {
-                    s.choose_size(chosen, tx);
+    // The menu opens at the button of this tab.
+    let key = format!("sizes{id}");
+    let choose =
+        button(k, help, shown)
+            .key(key.as_str())
+            .on_press(move |s: &mut App, tx: &mut Tx| {
+                if let Some(menu) = s.size_menu(id) {
+                    tx.popup_menu(menu, &key, move |s: &mut App, chosen, tx| {
+                        if let Some(chosen) = chosen {
+                            s.choose_size(id, chosen, tx);
+                        }
+                    });
                 }
             });
-        }
-    });
     row()
         .gap(6.0)
         .items_center()
@@ -1062,56 +1183,17 @@ fn title(tab: &Tab) -> String {
 pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     let dark = s.settings.theme.is_dark(cx.system_dark());
     let k = Kit::neutral(dark);
-    let document = match s.viewer() {
-        Some(Viewer::Pdf(p)) => p.view(&k),
-        Some(Viewer::Text(t)) => t.view(&k, dark, &s.settings),
-        Some(Viewer::Changes(c)) => c.view(s, &k),
-        Some(Viewer::Servers(v)) => v.view(&k, dark),
-        None => {
-            let message = match s.folder {
-                Some(_) => "왼쪽 목록에서 파일을 고르면 여기에 표시합니다.",
-                None => "파일이나 폴더를 이 창에 끌어다 놓아도 열립니다.",
-            };
-            let choice = |what: &'static str| {
-                button(&k, what, what)
-                    .fill(k.c.bg_base)
-                    .radius(4.0)
-                    .on_press(move |s: &mut App, tx: &mut Tx| s.choose(what, tx))
-            };
-            let choices = row()
-                .gap(12.0)
-                .child(choice(FILES))
-                .child(choice(FOLDER))
-                .child(choice(SERVER));
-            col()
-                .w_full()
-                .h_full()
-                .center()
-                .gap(16.0)
-                .child(choices)
-                .child(text(message).color(k.c.text_muted))
-        }
+    let main = match s.halves.len() {
+        2 => beside(s.ratio, half(s, 0, &k, dark), half(s, 1, &k, dark), &k),
+        _ => half(s, 0, &k, dark),
     };
-    let main = col()
-        .grow(1.0)
-        .min_w(0.0)
-        .h_full()
-        .child(tabs(s, &k))
-        .child(
-            col()
-                .w_full()
-                .grow(1.0)
-                .min_h(0.0)
-                .on_wheel(|s: &mut App, turn, tx| s.wheel(turn, tx))
-                .child(document)
-                .children(s.notice.as_deref().map(|n| notice(&k, n))),
-        );
     let mut root = row().w_full().h_full().fill(k.c.bg_deep);
     if let Some(folder) = &s.folder {
         root = root.child(side(s, folder, &k, dark));
     }
     root.on_window_focus(|s: &mut App, focused, _| {
-        let shown = s.list_changes || s.tab_of(Kind::Changes) == Some(s.active);
+        let mut shown = s.halves.iter().filter_map(Half::shown);
+        let shown = s.list_changes || shown.any(|t| t.kind == Kind::Changes);
         if let Some(c) = s.changes_mut().filter(|_| focused && shown) {
             c.refresh();
         }
@@ -1119,7 +1201,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     .on_drop_files(|s: &mut App, paths, tx| {
         s.open(paths.iter().cloned().map(Location::Local).collect(), tx);
     })
-    .child(main)
+    .child(col().grow(1.0).min_w(0.0).h_full().child(main))
     .children(
         s.files
             .as_ref()
@@ -1127,12 +1209,89 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     )
 }
 
-fn tabs(s: &App, k: &Kit) -> El {
+/// The tabs of a half, and the document on screen below them.
+fn half(s: &App, half: usize, k: &Kit, dark: bool) -> El {
+    let shown = s.halves[half].shown();
+    let viewer = shown.and_then(|t| Some((t.id, t.viewer.as_ref()?)));
+    let document = match viewer {
+        Some((_, Viewer::Pdf(p))) => p.view(k),
+        Some((_, Viewer::Text(t))) => t.view(k, dark, &s.settings),
+        Some((id, Viewer::Changes(c))) => c.view(id, s, k),
+        Some((_, Viewer::Servers(v))) => v.view(k, dark),
+        None => start(s, k),
+    };
+    let two = s.halves.len() == 2;
+    let notice = s.notice.as_deref().filter(|_| half == s.half);
+    let mut area = col().w_full().grow(1.0).min_h(0.0).child(document);
+    if let Some((id, _)) = viewer {
+        area = area.on_wheel(move |s: &mut App, turn, tx| s.wheel(id, turn, tx));
+    }
+    area = area.children(notice.map(|n| self::notice(k, n)));
+    if !two {
+        area = takes_tabs(area, None, s.over, k);
+    }
+    let all = col()
+        .key(format!("half{half}"))
+        .w_full()
+        .h_full()
+        .min_w(0.0)
+        .child(tabs(s, half, k))
+        .child(area);
+    if !two {
+        return all;
+    }
+    let all = all
+        .on_any_press(move |s: &mut App, _, at, _| {
+            if (0.0..at.w).contains(&at.x) && (0.0..at.h).contains(&at.y) {
+                s.go_to_half(half);
+            }
+        })
+        .on_focus_within_change(move |s: &mut App, within, _: &mut Tx| {
+            if within {
+                s.go_to_half(half);
+            }
+        })
+        .on_drop_files(move |s: &mut App, paths, tx| {
+            s.go_to_half(half);
+            s.open(paths.iter().cloned().map(Location::Local).collect(), tx);
+        });
+    takes_tabs(all, Some(half), s.over.filter(|&o| o == half), k)
+}
+
+/// What there is to do without a document.
+fn start(s: &App, k: &Kit) -> El {
+    let message = match s.folder {
+        Some(_) => "왼쪽 목록에서 파일을 고르면 여기에 표시합니다.",
+        None => "파일이나 폴더를 이 창에 끌어다 놓아도 열립니다.",
+    };
+    let choice = |what: &'static str| {
+        button(k, what, what)
+            .fill(k.c.bg_base)
+            .radius(4.0)
+            .on_press(move |s: &mut App, tx: &mut Tx| s.choose(what, tx))
+    };
+    let choices = row()
+        .gap(12.0)
+        .child(choice(FILES))
+        .child(choice(FOLDER))
+        .child(choice(SERVER));
+    col()
+        .w_full()
+        .h_full()
+        .center()
+        .gap(16.0)
+        .child(choices)
+        .child(text(message).color(k.c.text_muted))
+}
+
+fn tabs(s: &App, half: usize, k: &Kit) -> El {
     let mut strip = row().key("tabs").shrink().min_w(0.0).h(BAR).scroll_x();
-    for (i, tab) in s.tabs.iter().enumerate() {
+    let here = &s.halves[half];
+    for (i, tab) in here.tabs.iter().enumerate() {
         let (id, title) = (tab.id, title(tab));
-        let on = i == s.active;
-        let index = move |s: &App| s.tabs.iter().position(|t| t.id == id);
+        let on = i == here.active;
+        // The tab that the keys go to stands out from the one on screen in the other half.
+        let bright = on && half == s.half;
         let label = col()
             .key("open")
             .role("tab")
@@ -1140,30 +1299,26 @@ fn tabs(s: &App, k: &Kit) -> El {
             .focusable(true)
             .padding(6.0)
             .on_press(move |s: &mut App, tx: &mut Tx| {
-                if let Some(i) = index(s) {
-                    s.activate(i, tx);
+                if let Some((half, i)) = s.find_tab(|t| t.id == id) {
+                    s.activate(half, i, tx);
                 }
             })
-            .child(
-                text(title)
-                    .nowrap()
-                    .color(if on { k.c.text_base } else { k.c.text_muted }),
-            );
-        let close = button(k, "탭 닫기", "×").on_press(move |s: &mut App, tx: &mut Tx| {
-            if let Some(i) = index(s) {
-                s.close(i, tx);
-            }
-        });
+            .drag_payload(Dragged(id))
+            .on_payload_drag_end(|s: &mut App, _, _| s.over = None)
+            .child(text(title).nowrap().color(if bright {
+                k.c.text_base
+            } else {
+                k.c.text_muted
+            }));
+        let close =
+            button(k, "탭 닫기", "×").on_press(move |s: &mut App, tx: &mut Tx| s.close_tab(id, tx));
         let mut tab = row()
             .key(format!("tab{id}"))
             .h_full()
             .px(6.0)
             .items_center()
-            .on_middle_press(move |s: &mut App, tx: &mut Tx| {
-                if let Some(i) = index(s) {
-                    s.close(i, tx);
-                }
-            })
+            .on_middle_press(move |s: &mut App, tx: &mut Tx| s.close_tab(id, tx))
+            .on_secondary_press(move |s: &mut App, _, tx| s.tab_menu(id, tx))
             .child(label)
             .child(close);
         if on {
@@ -1171,15 +1326,35 @@ fn tabs(s: &App, k: &Kit) -> El {
         }
         strip = strip.child(tab);
     }
-    let add = button(k, ADD, "+").on_press(|_: &mut App, tx: &mut Tx| {
-        let item = |what: &str| PopupItem::new(what, what);
-        let menu = PopupMenu::new().items([FILES, FOLDER, SERVER].map(item));
-        tx.popup_menu(menu, ADD, |s: &mut App, what, tx| {
-            if let Some(what) = what {
-                s.choose(what, tx);
-            }
+    // The menu opens at the button of this half.
+    let key = format!("add{half}");
+    let add = button(k, ADD, "+")
+        .key(key.as_str())
+        .on_press(move |_: &mut App, tx: &mut Tx| {
+            let item = |what: &str| PopupItem::new(what, what);
+            let menu = PopupMenu::new().items([FILES, FOLDER, SERVER].map(item));
+            tx.popup_menu(menu, &key, |s: &mut App, what, tx| {
+                if let Some(what) = what {
+                    s.choose(what, tx);
+                }
+            });
         });
-    });
+    // Beside the tabs, so that it stays in sight when they do not fit.
+    let bar = row()
+        .w_full()
+        .h(BAR)
+        .items_center()
+        .fill(k.c.page)
+        .child(strip)
+        .child(add)
+        .child(el().grow(1.0));
+    if half + 1 < s.halves.len() {
+        return bar;
+    }
+    let split = match s.halves.len() {
+        2 => Some(button(k, JOIN, "합치기")),
+        _ => here.shown().map(|_| button(k, SPLIT, "나누기")),
+    };
     let theme = button(k, THEME, THEME).on_press(|s: &mut App, tx: &mut Tx| {
         let menu = PopupMenu::picker(
             Theme::ALL.map(|t| (t.id(), t.label())),
@@ -1191,15 +1366,7 @@ fn tabs(s: &App, k: &Kit) -> El {
             }
         });
     });
-    // Beside the tabs, so that it stays in sight when they do not fit.
-    row()
-        .w_full()
-        .h(BAR)
-        .items_center()
-        .fill(k.c.page)
-        .child(strip)
-        .child(add)
-        .child(el().grow(1.0))
+    bar.children(split.map(|b| b.on_press(|s: &mut App, tx: &mut Tx| s.split(tx))))
         .child(theme)
 }
 
@@ -1311,7 +1478,7 @@ fn file(s: &App, i: usize, k: &Kit) -> El {
     else {
         return el();
     };
-    let shown = s.tabs.get(s.active).map(|t| &t.path);
+    let shown = s.here().shown().map(|t| &t.path);
     let selected = !r.dir && shown == Some(&folder.full_path(&r.path));
     let mark = match (r.dir, r.open) {
         (false, _) => "",
@@ -1566,8 +1733,13 @@ mod tests {
         assert!(before[1] < 400.0, "{before:?}");
         rt.click_by_role("link", "다음 문서");
         rt.frame(0.1);
-        rt.update(|s, _| assert_eq!(s.tabs[s.active].path, Location::Local(next.clone())));
-        rt.update(|s, tx| s.activate(0, tx));
+        rt.update(|s, _| {
+            assert_eq!(
+                s.halves[0].tabs[s.halves[0].active].path,
+                Location::Local(next.clone())
+            )
+        });
+        rt.update(|s, tx| s.activate(0, 0, tx));
         rt.frame(0.1);
         rt.frame(0.1);
         let before = before[1];
@@ -1598,7 +1770,7 @@ mod tests {
     }
 
     /// Starts Natjang with the session in `store`, as `main` does.
-    fn begin(store: &Path, start: Vec<Location>) -> (Runtime<App>, Receiver<()>) {
+    pub(super) fn begin(store: &Path, start: Vec<Location>) -> (Runtime<App>, Receiver<()>) {
         let (tx, rx) = channel();
         let mut app = App::new(Some(store.to_owned()), start);
         app.begin(Arc::new(move || tx.send(()).unwrap_or_default()));
@@ -1612,7 +1784,7 @@ mod tests {
     }
 
     /// Handles wake-ups until `done`.
-    fn until(rt: &mut Runtime<App>, rx: &Receiver<()>, done: impl Fn(&App) -> bool) {
+    pub(super) fn until(rt: &mut Runtime<App>, rx: &Receiver<()>, done: impl Fn(&App) -> bool) {
         while !done(&rt.state) {
             rx.recv_timeout(Duration::from_secs(20)).expect("a wake-up");
             rt.update(|s, tx| {
@@ -1624,12 +1796,36 @@ mod tests {
         }
     }
 
-    fn names(s: &App) -> Vec<String> {
-        s.tabs.iter().map(title).collect()
+    pub(super) fn names(s: &App) -> Vec<String> {
+        s.halves[0].tabs.iter().map(title).collect()
+    }
+
+    impl App {
+        /// The PDF that has the keys.
+        fn pdf(&mut self) -> Option<&mut Pdf> {
+            self.pdf_in(self.here().shown()?.id)
+        }
+
+        fn text(&mut self) -> Option<&mut TextView> {
+            self.text_in(self.here().shown()?.id)
+        }
+    }
+
+    fn shown_text(rt: &Runtime<App>) -> Option<&TextView> {
+        rt.state.shown_text(rt.state.here().shown()?.id)
+    }
+
+    fn resize(s: &mut App, change: impl FnOnce(&mut Size), tx: &mut Tx) {
+        s.resize(s.here().shown().unwrap().id, change, tx);
+    }
+
+    /// Goes from a line of the text that has the keys to what it became.
+    fn go_to_page(s: &mut App, line: usize, tx: &mut Tx) {
+        s.go_to_page(s.here().shown().unwrap().id, line, tx);
     }
 
     /// Whether the document on screen has been read.
-    fn loaded(s: &App) -> bool {
+    pub(super) fn loaded(s: &App) -> bool {
         match s.viewer() {
             Some(Viewer::Pdf(p)) => p.pages() > 0,
             Some(Viewer::Text(t)) => !t.top_line().is_empty(),
@@ -1664,11 +1860,11 @@ mod tests {
             on_key(s, &KeyEvent::from(Key::Command('+')), tx);
         });
         rt.frame(0.1);
-        rt.update(|s, tx| s.activate(0, tx));
+        rt.update(|s, tx| s.activate(0, 0, tx));
         until(&mut rt, &rx, loaded);
         rt.update(|s, tx| s.text().unwrap().scroll_to(1500, tx));
         rt.frame(0.1);
-        rt.update(|s, tx| s.activate(1, tx));
+        rt.update(|s, tx| s.activate(0, 1, tx));
         until(&mut rt, &rx, loaded);
         for _ in 0..80 {
             rt.wheel(400.0, 300.0, -300.0);
@@ -1692,7 +1888,8 @@ mod tests {
         let (mut rt, rx) = begin(&store, Vec::new());
         assert_eq!(names(&rt.state), ["가 나.txt", "b.md", "c.pdf"]);
         let read = |s: &App| {
-            s.tabs
+            s.halves[0]
+                .tabs
                 .iter()
                 .map(|t| t.viewer.is_some())
                 .collect::<Vec<_>>()
@@ -1709,10 +1906,10 @@ mod tests {
             (after[0].1 - before[0].1).abs() < 2.0,
             "{before:?} {after:?}"
         );
-        rt.update(|s, tx| s.activate(0, tx));
+        rt.update(|s, tx| s.activate(0, 0, tx));
         until(&mut rt, &rx, loaded);
-        assert_eq!(rt.state.shown_text().unwrap().top_line(), "line 1500");
-        rt.update(|s, tx| s.activate(2, tx));
+        assert_eq!(shown_text(&rt).unwrap().top_line(), "line 1500");
+        rt.update(|s, tx| s.activate(0, 2, tx));
         until(&mut rt, &rx, loaded);
         let place = |place: &Place| match place {
             Place::Page {
@@ -1722,8 +1919,8 @@ mod tests {
             } => (*page, *fraction, zoom.expect("a zoom")),
             other => panic!("{other:?}"),
         };
-        let was = place(&session.tabs[3].place);
-        let is = place(&rt.state.session().tabs[2].place);
+        let was = place(&session.halves[0].tabs[3].place);
+        let is = place(&rt.state.session().halves[0].tabs[2].place);
         assert!(
             was.0 > 0 && was.0 == is.0 && was.2 == is.2,
             "{was:?} {is:?}"
@@ -1741,13 +1938,13 @@ mod tests {
         }
         let (mut rt, _rx) = begin(&store, Vec::new());
         rt.update(|s, tx| s.open(paths.iter().cloned().map(Location::Local).collect(), tx));
-        rt.update(|s, tx| s.close(1, tx));
+        rt.update(|s, tx| s.close(0, 1, tx));
         rt.update(|s, tx| s.open(vec![Location::Local(dir.0.clone())], tx));
         // Without `on_quit`.
         drop(rt);
         let (rt, _rx) = begin(&store, vec![Location::Local(paths[0].clone())]);
         assert_eq!(names(&rt.state), ["a.txt", "c.txt"]);
-        assert_eq!(rt.state.active, 0, "the file of the command line");
+        assert_eq!(rt.state.halves[0].active, 0, "the file of the command line");
         let folder = rt.state.folder.as_ref().unwrap().root();
         assert_eq!(*folder, Location::Local(dir.0.clone()));
     }
@@ -1761,7 +1958,7 @@ mod tests {
             std::fs::write(path, "글").unwrap();
         }
         let (mut rt, _rx) = begin(&store, paths.map(Location::Local).to_vec());
-        rt.update(|s, tx| s.activate(1, tx));
+        rt.update(|s, tx| s.activate(0, 1, tx));
         rt.frame(0.1);
         let mut press = |name: &str| {
             let tab = rt.find_by_role("tab", name).unwrap().rect;
@@ -1769,7 +1966,7 @@ mod tests {
             rt.button_down(x, y, rune::PointerButton::Middle);
             rt.button_up(x, y, rune::PointerButton::Middle);
             rt.frame(0.1);
-            (names(&rt.state), rt.state.active)
+            (names(&rt.state), rt.state.halves[0].active)
         };
         assert_eq!(press("a.txt"), (vec!["b.txt".into(), "c.txt".into()], 0));
         assert_eq!(press("c.txt"), (vec!["b.txt".into()], 0));
@@ -1800,7 +1997,7 @@ mod tests {
         rt.drop_files(dropped, Some((400.0, 300.0)));
         rt.frame(0.1);
         assert_eq!(names(&rt.state), ["가 1.txt", "b.md"]);
-        assert_eq!(rt.state.active, 0);
+        assert_eq!(rt.state.halves[0].active, 0);
         assert_eq!(
             *rt.state.folder.as_ref().unwrap().root(),
             Location::Local(folder)
@@ -1815,7 +2012,7 @@ mod tests {
         rt.resolve_file_dialog_files(Some(chosen)).unwrap();
         rt.frame(0.1);
         assert_eq!(names(&rt.state), ["가 1.txt", "b.md", "c.txt", "d.txt"]);
-        assert_eq!(rt.state.active, 3);
+        assert_eq!(rt.state.halves[0].active, 3);
         // A dialog that is cancelled.
         rt.update(|s, tx| {
             on_key(s, &KeyEvent::from(Key::Command('o')), tx);
@@ -1827,12 +2024,15 @@ mod tests {
         let launch = LaunchArgs::new(vec!["e 1.txt".into()], Some(dir.0.clone()));
         rt.update(|s, tx| on_open_args(s, launch, tx));
         assert_eq!(names(&rt.state)[4..], ["e 1.txt"]);
-        assert_eq!(rt.state.active, 4);
+        assert_eq!(rt.state.halves[0].active, 4);
         // The servers, which the session leaves out.
         rt.update(|s, tx| s.choose(SERVER, tx));
         assert_eq!(names(&rt.state)[5..], [SERVER]);
         let session = Session::read(&store);
-        assert_eq!((session.tabs.len(), session.active), (5, 4));
+        assert_eq!(
+            (session.halves[0].tabs.len(), session.halves[0].active),
+            (5, 4)
+        );
     }
 
     #[test]
@@ -1874,21 +2074,21 @@ mod tests {
     }
 
     /// Sends a key as the window does.
-    fn press(rt: &mut Runtime<App>, key: impl Into<KeyEvent>) {
+    pub(super) fn press(rt: &mut Runtime<App>, key: impl Into<KeyEvent>) {
         rt.on_key = Some(on_key);
         rt.key(key.into());
         rt.frame(0.1);
         rt.frame(0.1);
     }
 
-    fn type_text(rt: &mut Runtime<App>, text: &str) {
+    pub(super) fn type_text(rt: &mut Runtime<App>, text: &str) {
         for c in text.chars() {
             press(rt, Key::Text(c.to_string()));
         }
     }
 
     /// What was copied last.
-    fn copied(rt: &mut Runtime<App>) -> Option<String> {
+    pub(super) fn copied(rt: &mut Runtime<App>) -> Option<String> {
         rt.take_copy_request()
             .map(|c| c.content().text().to_owned())
     }
@@ -1899,7 +2099,7 @@ mod tests {
     }
 
     /// A point of the window that shows a point of a page, in parts of it.
-    fn on_page(rt: &Runtime<App>, page: usize, x: f32, y: f32) -> (f32, f32) {
+    pub(super) fn on_page(rt: &Runtime<App>, page: usize, x: f32, y: f32) -> (f32, f32) {
         let name = format!("페이지 {page}");
         let r = rt.find_by_role("img", &name).expect("the page").rect;
         (r[0] + x * r[2], r[1] + y * r[3])
@@ -1998,7 +2198,7 @@ mod tests {
         type_text(&mut rt, "Optimal");
         until(&mut rt, &rx, |s| read_pages(s) == 4);
         assert!(shows(&rt, "3개"));
-        let page = |rt: &Runtime<App>| match rt.state.session().tabs[0].place {
+        let page = |rt: &Runtime<App>| match rt.state.session().halves[0].tabs[0].place {
             Place::Page { page, .. } => page,
             _ => 0,
         };
@@ -2017,7 +2217,7 @@ mod tests {
         // The next search replaces the last one.
         press(&mut rt, Key::Command('f'));
         type_text(&mut rt, "x");
-        assert_eq!(rt.state.query().unwrap().text, "x");
+        assert_eq!(rt.state.pdf().unwrap().query().text, "x");
         assert!(shows(&rt, "0개"));
         // The file changes: the search goes on in the new text.
         press(&mut rt, Key::Backspace);
@@ -2038,7 +2238,7 @@ mod tests {
         press(&mut rt, Key::Command('f'));
         let searching = |rt: &Runtime<App>| {
             let mut elements = rt.elements().into_iter();
-            elements.any(|e| e.focused && e.key.as_deref() == Some(SEARCH))
+            elements.any(|e| e.focused && e.key.as_deref().is_some_and(|k| k.starts_with("search")))
         };
         assert!(searching(&rt));
         let (x, y) = on_page(&rt, 2, 0.1, 0.18);
@@ -2065,7 +2265,7 @@ mod tests {
     }
 
     /// Presses and releases the button with Ctrl held.
-    fn ctrl_click(rt: &mut Runtime<App>, (x, y): (f32, f32)) {
+    pub(super) fn ctrl_click(rt: &mut Runtime<App>, (x, y): (f32, f32)) {
         let hold = |rt: &mut Runtime<App>, mods| {
             rt.physical_input(rune::PhysicalInput::Modifiers(mods));
         };
@@ -2080,7 +2280,7 @@ mod tests {
         rt.frame(0.1);
     }
 
-    fn copy_samples(dir: &TempDir, names: &[&str]) {
+    pub(super) fn copy_samples(dir: &TempDir, names: &[&str]) {
         for name in names {
             let from = crate::synctex::tests::sample(name);
             std::fs::copy(from, dir.0.join(name)).unwrap();
@@ -2088,7 +2288,7 @@ mod tests {
     }
 
     /// Where the line that `text` starts is in the window.
-    fn line_at(rt: &Runtime<App>, text: &str) -> Option<[f32; 4]> {
+    pub(super) fn line_at(rt: &Runtime<App>, text: &str) -> Option<[f32; 4]> {
         let found = rt.elements().into_iter().find(|e| {
             let line = e.text.as_deref();
             line.is_some_and(|t| t.starts_with(text))
@@ -2125,32 +2325,35 @@ mod tests {
         until(&mut rt, &rx, |s| s.jump.is_none() && loaded(s));
         assert_eq!(names(&rt.state), ["paper.pdf", "paper.tex"]);
         assert_eq!(rt.state.notice, None);
-        assert_eq!(rt.state.shown_text().unwrap().marked(), Some((31, "Nulla")));
+        assert_eq!(shown_text(&rt).unwrap().marked(), Some((31, "Nulla")));
         let line = "laudantium tempor consequat sufficit. Nulla";
         let rect = line_at(&rt, line).expect("the line on screen");
         assert!((TOP..600.0).contains(&rect[1]), "{rect:?}");
 
         // And back to the page, from another place of the PDF.
-        rt.update(|s, tx| s.activate(0, tx));
+        rt.update(|s, tx| s.activate(0, 0, tx));
         rt.frame(0.1);
         rt.wheel(400.0, 300.0, -4000.0);
         rt.frame(1.0);
         rt.frame(1.0);
-        rt.update(|s, tx| s.activate(1, tx));
+        rt.update(|s, tx| s.activate(0, 1, tx));
         rt.frame(0.1);
         rt.frame(0.1);
         let rect = line_at(&rt, line).expect("the line is still on screen");
         ctrl_click(&mut rt, (rect[0] + 5.0, rect[1] + 5.0));
         until(&mut rt, &rx, |s| s.jump.is_none() && loaded(s));
-        assert_eq!((rt.state.active, rt.state.notice.clone()), (0, None));
+        assert_eq!(
+            (rt.state.halves[0].active, rt.state.notice.clone()),
+            (0, None)
+        );
         let (_, y) = nulla(&mut rt);
         assert!((TOP..600.0).contains(&y), "the word is on screen: {y}");
         assert!(rt.state.pdf().unwrap().is_marked(0));
 
         // A line that nothing on the pages comes from.
-        rt.update(|s, tx| s.activate(1, tx));
+        rt.update(|s, tx| s.activate(0, 1, tx));
         rt.frame(0.1);
-        rt.update(|s, tx| s.go_to_page(0, tx));
+        rt.update(|s, tx| go_to_page(s, 0, tx));
         until(&mut rt, &rx, |s| s.jump.is_none());
         assert!(
             rt.state
@@ -2172,7 +2375,7 @@ mod tests {
         let (mut rt, rx) = begin(&dir.0.join("session.json"), vec![source]);
         until(&mut rt, &rx, loaded);
         // Line 128 is on the second page.
-        rt.update(|s, tx| s.go_to_page(127, tx));
+        rt.update(|s, tx| go_to_page(s, 127, tx));
         until(&mut rt, &rx, |s| s.jump.is_none() && loaded(s));
         assert_eq!(names(&rt.state), ["korean.tex", "korean.pdf"]);
         assert_eq!(rt.state.notice, None);
@@ -2184,8 +2387,8 @@ mod tests {
         assert!((TOP..600.0).contains(&y), "on screen: {y}");
         // Without the file of SyncTeX, a message says how to get one.
         std::fs::remove_file(dir.0.join("korean.synctex.gz")).unwrap();
-        rt.update(|s, tx| s.close(1, tx));
-        rt.update(|s, tx| s.go_to_page(127, tx));
+        rt.update(|s, tx| s.close(0, 1, tx));
+        rt.update(|s, tx| go_to_page(s, 127, tx));
         until(&mut rt, &rx, |s| s.jump.is_none());
         assert_eq!(names(&rt.state), ["korean.tex"]);
         assert!(rt.state.notice.as_deref().unwrap().contains("-synctex=1"));
@@ -2206,7 +2409,7 @@ mod tests {
         let mut rt = Runtime::new(app, view, (320.0, 400.0), env);
         rt.frame(0.0);
         rt.frame(0.1);
-        assert_eq!(rt.state.tabs.len(), names.len());
+        assert_eq!(rt.state.halves[0].tabs.len(), names.len());
         let r = rt.find_by_role("status", message).expect("it").rect;
         assert!(r[0] >= 0.0 && r[0] + r[2] <= 320.0, "{r:?}");
         assert!(r[1] > 300.0 && r[1] + r[3] <= 400.0, "{r:?}");
@@ -2223,11 +2426,11 @@ mod tests {
         let start = files.iter().cloned().map(Location::Local).collect();
         let (mut rt, rx) = begin(&dir.0.join("session.json"), start);
         until(&mut rt, &rx, loaded);
-        rt.update(|s, tx| s.go_to_page(32, tx));
+        rt.update(|s, tx| go_to_page(s, 32, tx));
         until(&mut rt, &rx, |s| s.jump.is_none() && loaded(s));
         assert!(rt.state.pdf().unwrap().is_marked(0));
         // Another document takes its place while the source is on screen.
-        rt.update(|s, tx| s.activate(1, tx));
+        rt.update(|s, tx| s.activate(0, 1, tx));
         rt.frame(0.1);
         for extension in ["tex", "synctex.gz", "pdf"] {
             let from = crate::synctex::tests::sample(&format!("korean.{extension}"));
@@ -2242,12 +2445,12 @@ mod tests {
         let mut pack = flate2::write::GzEncoder::new(file, flate2::Compression::fast());
         std::io::Write::write_all(&mut pack, text.as_bytes()).unwrap();
         pack.finish().unwrap();
-        let changed = |s: &App| match &s.tabs[0].viewer {
+        let changed = |s: &App| match &s.halves[0].tabs[0].viewer {
             Some(Viewer::Pdf(p)) => p.may_have_changed(),
             _ => false,
         };
         until(&mut rt, &rx, changed);
-        rt.update(|s, tx| s.go_to_page(127, tx));
+        rt.update(|s, tx| go_to_page(s, 127, tx));
         until(&mut rt, &rx, |s| s.jump.is_none() && loaded(s));
         assert_eq!(rt.state.notice, None);
         let pdf = rt.state.pdf().unwrap();
@@ -2306,7 +2509,7 @@ mod tests {
         let store = dir.0.join("session.json");
         let (mut rt, rx) = begin(&store, vec![Location::Local(path)]);
         until(&mut rt, &rx, loaded);
-        let zoom = |rt: &Runtime<App>| match rt.state.session().tabs[0].place {
+        let zoom = |rt: &Runtime<App>| match rt.state.session().halves[0].tabs[0].place {
             Place::Page { zoom, .. } => zoom,
             ref other => panic!("{other:?}"),
         };
@@ -2333,7 +2536,7 @@ mod tests {
     }
 
     /// Turns the wheel at the point `(x, y)` with Ctrl held.
-    fn ctrl_wheel(rt: &mut Runtime<App>, x: f32, y: f32, notches: f32) {
+    pub(super) fn ctrl_wheel(rt: &mut Runtime<App>, x: f32, y: f32, notches: f32) {
         let mods = rune::Mods {
             ctrl: true,
             cmd: true,
@@ -2414,7 +2617,7 @@ mod tests {
         until(&mut rt, &rx, loaded);
         rt.update(|s, tx| s.text().unwrap().scroll_to(1500, tx));
         rt.frame(0.1);
-        let place = |rt: &Runtime<App>| rt.state.shown_text().unwrap().top_line().to_owned();
+        let place = |rt: &Runtime<App>| shown_text(rt).unwrap().top_line().to_owned();
         let press = |rt: &mut Runtime<App>, key| {
             rt.update(|s, tx| {
                 on_key(s, &KeyEvent::from(Key::Command(key)), tx);
@@ -2428,12 +2631,12 @@ mod tests {
         }
         assert_eq!(rt.state.settings.code.now, 8.0);
         for points in SIZES {
-            rt.update(|s, tx| s.resize(|size| size.now = points, tx));
+            rt.update(|s, tx| resize(s, |size| size.now = points, tx));
             rt.frame(0.1);
             rt.frame(0.1);
             assert_eq!(place(&rt), "line 1500", "{points}");
         }
-        rt.update(|s, tx| s.resize(|size| size.now = 8.0, tx));
+        rt.update(|s, tx| resize(s, |size| size.now = 8.0, tx));
         rt.frame(0.1);
         ctrl_wheel(&mut rt, 400.0, 300.0, 2.0);
         assert_eq!(rt.state.settings.code.now, 10.5);
@@ -2444,7 +2647,7 @@ mod tests {
         assert_eq!(rt.state.settings.code.now, 10.5);
         assert_ne!(place(&rt), "line 1500");
 
-        rt.update(|s, tx| s.activate(0, tx));
+        rt.update(|s, tx| s.activate(0, 0, tx));
         until(&mut rt, &rx, loaded);
         for _ in 0..80 {
             rt.wheel(400.0, 300.0, -300.0);
@@ -2588,7 +2791,7 @@ mod tests {
 
         // So it does at every size of text.
         for points in SIZES {
-            rt.update(|s, tx| s.resize(|size| size.now = points, tx));
+            rt.update(|s, tx| resize(s, |size| size.now = points, tx));
             rt.frame(0.1);
             rt.frame(0.1);
             assert_eq!(place(&mut rt), before, "{points}");
@@ -2599,7 +2802,7 @@ mod tests {
         rt.frame(0.1);
         rt.update(|s, _| {
             assert_eq!(
-                s.tabs[s.active].path,
+                s.halves[0].tabs[s.halves[0].active].path,
                 Location::Local(dir.0.join("추가.txt"))
             );
             assert!(s.list_changes);

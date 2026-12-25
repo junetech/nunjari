@@ -10,7 +10,9 @@ use rune::{
 };
 use rune_kit::{Kit, ScrollBar};
 
-use crate::app::{App, SEARCH, Wake, bar, button, note, search_items, sizes};
+use crate::app::{
+    App, Wake, bar, button, document_key, note, search_field, search_items, search_key, sizes,
+};
 use crate::layout::{Anchor, Layout, ZOOMS, Zoom, step};
 use crate::look::{Step, scroll_style};
 use crate::render::{Event, Job, Renderer};
@@ -60,6 +62,8 @@ impl Selection {
 type Match = (usize, usize);
 
 pub struct Pdf {
+    /// The tab it is in.
+    id: u64,
     /// The key of the scrolled element.
     key: String,
     renderer: Option<Renderer>,
@@ -97,6 +101,8 @@ pub struct Pdf {
     /// The pointer in the window while it is past the edge during a drag.
     pull: Option<(f32, f32)>,
     query: TextEdit,
+    /// The query searched for last.
+    searched: String,
     /// Where the query is on each page, in bytes of its text.
     found: Vec<Vec<Range<usize>>>,
     /// The match gone to last.
@@ -112,7 +118,7 @@ pub struct Pdf {
 }
 
 impl Pdf {
-    pub fn open(at: Location, key: String, wake: Wake, place: &Place) -> Self {
+    pub fn open(at: Location, id: u64, wake: Wake, place: &Place) -> Self {
         // Watch first, so that no change after the first read is missed.
         let watch = Watch::start(&at, {
             let wake = wake.clone();
@@ -131,7 +137,8 @@ impl Pdf {
             _ => (None, None),
         };
         Pdf {
-            key,
+            id,
+            key: document_key(id),
             watch: watch.ok(),
             reading: renderer.is_some(),
             renderer,
@@ -158,6 +165,7 @@ impl Pdf {
             copying: false,
             pull: None,
             query: TextEdit::default(),
+            searched: String::new(),
             found: Vec::new(),
             current: None,
             marked: Vec::new(),
@@ -301,8 +309,16 @@ impl Pdf {
         &mut self.query
     }
 
+    /// Searches again if the query has changed.
+    pub fn typed(&mut self) {
+        if self.searched != self.query.text {
+            self.search();
+        }
+    }
+
     /// Searches the text read so far. Pages read later are searched as they arrive.
-    pub fn query_changed(&mut self) {
+    fn search(&mut self) {
+        self.searched.clone_from(&self.query.text);
         let find = |w: &Option<Words>| w.as_ref().map_or(Vec::new(), |w| w.find(&self.query.text));
         self.found = self.words.iter().map(find).collect();
         self.current = None;
@@ -567,7 +583,7 @@ impl Pdf {
             Key::Command('f') => {
                 // What is typed next replaces the last query.
                 self.query.set_selection(0, self.query.text.len());
-                tx.focus(SEARCH, true);
+                tx.focus(search_key(self.id), true);
             }
             Key::Function(3) => self.find(!key.mods.shift, tx),
             Key::Command('c') if self.has_selection() => self.copy(tx),
@@ -576,7 +592,7 @@ impl Pdf {
             Key::Escape if self.has_selection() => self.selection = None,
             Key::Escape if !self.query.text.is_empty() => {
                 self.query = TextEdit::default();
-                self.query_changed();
+                self.search();
             }
             _ => return false,
         }
@@ -682,7 +698,7 @@ impl Pdf {
                     self.words = vec![None; sizes.len()];
                     self.asked.clear();
                     self.selection = None;
-                    self.query_changed();
+                    self.search();
                     self.sizes = sizes;
                     self.relayout(tx);
                 }
@@ -731,6 +747,11 @@ impl Pdf {
         }
     }
 
+    /// Names the elements of the PDF anew.
+    pub fn rename(&mut self, key: String) {
+        self.key = key;
+    }
+
     /// Goes back to the position from before [`Self::hide`].
     pub fn show(&mut self, tx: &mut Tx) {
         tx.scroll_to_instant(self.key.as_str(), self.across, self.scroll);
@@ -742,6 +763,7 @@ impl Pdf {
             let message = self.message.clone().unwrap_or_default();
             return root.center().child(note(k, message));
         }
+        let id = self.id;
         let pt = |px: u32| px as f32 / self.layout.scale;
         let mut pages = el()
             .w(pt(self.layout.width))
@@ -751,15 +773,15 @@ impl Pdf {
             } else {
                 Cursor::Default
             })
-            .on_pointer_move_local(|s: &mut App, at, tx| {
-                if let Some(pdf) = s.pdf() {
+            .on_pointer_move_local(move |s: &mut App, at, tx| {
+                if let Some(pdf) = s.pdf_in(id) {
                     pdf.pointed(at.x, at.y, tx);
                 }
             })
-            .on_drag(|s: &mut App, drag, tx| {
+            .on_drag(move |s: &mut App, drag, tx| {
                 if drag.phase == Phase::Down && tx.mods().ctrl {
-                    s.go_to_source(drag.x, drag.y, tx);
-                } else if let Some(pdf) = s.pdf() {
+                    s.go_to_source(id, (drag.x, drag.y), tx);
+                } else if let Some(pdf) = s.pdf_in(id) {
                     pdf.dragged(drag, tx);
                 }
             });
@@ -786,8 +808,8 @@ impl Pdf {
             .grow(1.0)
             .min_h(0.0)
             .scroll_xy()
-            .on_scroll_offset_state(|s: &mut App, at, tx: &mut Tx| {
-                if let Some(pdf) = s.pdf() {
+            .on_scroll_offset_state(move |s: &mut App, at, tx: &mut Tx| {
+                if let Some(pdf) = s.pdf_in(id) {
                     pdf.scrolled(at, tx);
                 }
             })
@@ -870,25 +892,24 @@ impl Pdf {
         let status = |t: String| text(t).nowrap().color(k.c.text_muted);
         let pages = self.layout.pages.len();
         let page = status(format!("{} / {pages}", self.page + 1));
-        let mut items = row()
-            // As wide as the largest number: what follows stays in place.
-            .child(
-                col()
-                    .min_w(24.0 + 16.0 * pages.to_string().len() as f32)
-                    .child(page),
-            )
-            .children(search_items(k, &self.query, self.count()));
+        // As wide as the largest number: what follows stays in place.
+        let page = col()
+            .min_w(24.0 + 16.0 * pages.to_string().len() as f32)
+            .child(page);
+        let first = vec![page, search_field(k, self.id, &self.query)];
+        let mut items = row().children(search_items(k, self.id, self.count()));
         if let Some(message) = &self.message {
             items = items.child(status(format!("{message} 이전 내용을 표시합니다.")));
         }
-        let fit = button(k, "폭 맞춤", "폭 맞춤").on_press(|s: &mut App, tx: &mut Tx| {
-            s.step(Step::Reset, None, tx);
+        let id = self.id;
+        let fit = button(k, "폭 맞춤", "폭 맞춤").on_press(move |s: &mut App, tx: &mut Tx| {
+            s.step(id, Step::Reset, None, tx);
         });
         let sizes = row()
             .gap(12.0)
             .items_center()
-            .child(sizes(k, ZOOM, format!("{}%", self.percent())))
+            .child(sizes(k, id, ZOOM, format!("{}%", self.percent())))
             .child(fit);
-        bar(k, items, sizes)
+        bar(k, first, items, sizes)
     }
 }

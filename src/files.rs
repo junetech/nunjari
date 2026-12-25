@@ -145,7 +145,7 @@ impl Files {
     pub fn view(&self, folder: Option<&Folder>, k: &Kit, dark: bool) -> El {
         let query = field(
             k,
-            NAME,
+            NAME.to_owned(),
             "파일 이름",
             k.c.bg_deep,
             &self.query,

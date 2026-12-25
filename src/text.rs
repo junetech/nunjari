@@ -12,7 +12,10 @@ use rune_kit::search::Fold;
 use rune_kit::syntax::{Highlight, SyntaxTheme};
 use rune_kit::{CodeView, Kit};
 
-use crate::app::{App, BAR, SEARCH, SIZE, Wake, bar, button, field, note, search_items, sizes};
+use crate::app::{
+    App, BAR, SIZE, Wake, bar, button, document_key, field, note, search_field, search_items,
+    search_key, sizes,
+};
 use crate::document::{Event, Loader, Text};
 use crate::look::{Settings, scroll_bar, sized};
 use crate::markdown::Rendered;
@@ -21,7 +24,8 @@ use crate::source::Location;
 use crate::synctex::{Origin, find_word};
 use crate::watch::Watch;
 
-const GO_TO: &str = "goto";
+/// The key of the list of lines.
+const LINES: &str = "lines";
 /// How far below the top of the window to put a line that a jump goes to, in points.
 const CONTEXT: f32 = 160.0;
 
@@ -37,6 +41,8 @@ struct Search {
 }
 
 pub struct TextView {
+    /// The tab it is in.
+    id: u64,
     /// The key of the scrolled element.
     key: String,
     loader: Option<Loader>,
@@ -68,12 +74,17 @@ pub struct TextView {
     source: bool,
 }
 
-fn line_key(id: u32) -> String {
-    format!("line{id}")
+fn line_key(line: u32) -> String {
+    format!("line{line}")
+}
+
+/// The key of the field for the number of a line.
+fn go_to_key(id: u64) -> String {
+    format!("goto{id}")
 }
 
 impl TextView {
-    pub fn open(at: Location, key: String, wake: Wake, place: &Place) -> Self {
+    pub fn open(at: Location, id: u64, wake: Wake, place: &Place) -> Self {
         // Watch first, so that no change after the first read is missed.
         let watch = Watch::start(&at, {
             let wake = wake.clone();
@@ -81,7 +92,7 @@ impl TextView {
         });
         let markdown = at
             .has_extension(&["md", "markdown"])
-            .then(|| Rendered::new(&at, &key, wake.clone(), place));
+            .then(|| Rendered::new(&at, id, wake.clone(), place));
         let line = match *place {
             Place::Line(line) => Some(line),
             _ => None,
@@ -91,7 +102,8 @@ impl TextView {
             Err(e) => (None, format!("시작할 수 없습니다: {e}")),
         };
         TextView {
-            key,
+            id,
+            key: document_key(id),
             loader,
             watch: watch.ok(),
             text: None,
@@ -183,6 +195,14 @@ impl TextView {
         self.revision += 1;
     }
 
+    /// Names the elements of the text anew.
+    pub fn rename(&mut self, key: String) {
+        if let Some(r) = &mut self.markdown {
+            r.rename(&key);
+        }
+        self.key = key;
+    }
+
     /// Goes back to the first line that was on screen.
     pub fn show(&mut self, tx: &mut Tx) {
         match self.rendered() {
@@ -206,8 +226,9 @@ impl TextView {
         }
     }
 
-    pub fn find_rendered(&mut self, key: &str) -> Option<&mut Rendered> {
-        self.markdown.as_mut().filter(|r| r.has_key(key))
+    /// The Markdown document, also while its source is on screen.
+    pub fn markdown(&mut self) -> Option<&mut Rendered> {
+        self.markdown.as_mut()
     }
 
     /// The Markdown document, unless its source is on screen.
@@ -277,7 +298,12 @@ impl TextView {
         let id = self.ids[text.line_at(search.matches[next].start)];
         search.current = Some(next);
         drop(search);
-        tx.scroll_center_in_instant(self.key.as_str(), line_key(id));
+        tx.scroll_center_in_instant(self.key.as_str(), self.path_of(id));
+    }
+
+    /// Names a line for scrolling. Another text beside this one has lines with the same keys.
+    fn path_of(&self, line: u32) -> String {
+        format!("{}/{LINES}/{}", self.key, line_key(line))
     }
 
     /// Goes to what a point of a PDF comes from, and marks it.
@@ -300,7 +326,7 @@ impl TextView {
         if let Some(&id) = self.ids.get(line) {
             self.marked = Some((id, word));
             // A request to centre the line would do nothing before the first drawing.
-            tx.scroll_key_to(line_key(id), CONTEXT);
+            tx.scroll_key_to(self.path_of(id), CONTEXT);
         }
     }
 
@@ -314,7 +340,7 @@ impl TextView {
     pub fn scroll_to(&mut self, line: usize, tx: &mut Tx) {
         if let Some(&id) = self.ids.get(line).or(self.ids.last()) {
             // The height of a line can be a fraction. A point further, the line before is surely gone.
-            tx.scroll_key_to(line_key(id), -1.0);
+            tx.scroll_key_to(self.path_of(id), -1.0);
         }
     }
 
@@ -325,6 +351,11 @@ impl TextView {
         let line = self.ids.iter().position(|i| i == id)?;
         let text = self.text.as_ref()?.line(line);
         Some((line, word.clone().map_or("", |w| &text[w])))
+    }
+
+    #[cfg(test)]
+    pub fn lines(&self) -> usize {
+        self.ids.len()
     }
 
     #[cfg(test)]
@@ -349,9 +380,9 @@ impl TextView {
             Key::Command('f') => {
                 // What is typed next replaces the last query.
                 self.query.set_selection(0, self.query.text.len());
-                tx.focus(SEARCH, true);
+                tx.focus(search_key(self.id), true);
             }
-            Key::Command('g') => tx.focus(GO_TO, true),
+            Key::Command('g') => tx.focus(go_to_key(self.id), true),
             Key::Function(3) => self.find(!key.mods.shift, tx),
             Key::Escape if self.marked.is_some() => self.marked = None,
             Key::Escape if !self.query.text.is_empty() => {
@@ -363,13 +394,14 @@ impl TextView {
     }
 
     pub fn view(&self, k: &Kit, dark: bool, settings: &Settings) -> El {
+        let id = self.id;
         let root = col().w_full().h_full().fill(k.c.bg_base);
         let Some(document) = &self.text else {
             let message = self.message.clone().unwrap_or_default();
             let mut center = root.center().gap(12.0).child(note(k, message));
             if self.large.is_some() {
-                center = center.child(button(k, "열기", "열기").on_press(|s: &mut App| {
-                    if let Some(loader) = s.text().and_then(|t| t.loader.as_ref()) {
+                center = center.child(button(k, "열기", "열기").on_press(move |s: &mut App| {
+                    if let Some(loader) = s.text_in(id).and_then(|t| t.loader.as_ref()) {
                         loader.allow_large();
                     }
                 }));
@@ -388,25 +420,25 @@ impl TextView {
         let digits = document.count().to_string().len();
         let copy = document.clone();
         let lines = col()
-            .key("lines")
+            .key(LINES)
             .w_full()
             .selection_group(true)
             .growth(GrowthSpec::default())
             .virtual_rows(
                 document.count(),
                 print.ty.mono.line_px(),
-                |s: &App, i| {
-                    let id = s.shown_text().and_then(|t| t.ids.get(i));
-                    Cow::Owned(id.map_or_else(|| format!("none{i}"), |&id| line_key(id)))
+                move |s: &App, i| {
+                    let line = s.shown_text(id).and_then(|t| t.ids.get(i));
+                    Cow::Owned(line.map_or_else(|| format!("none{i}"), |&l| line_key(l)))
                 },
-                move |s: &App, i| match s.shown_text() {
+                move |s: &App, i| match s.shown_text(id) {
                     Some(t) => t.line_view(i, digits, &print),
                     None => row(),
                 },
             )
             .virtual_rows_version((&self.key, self.revision, dark, size.to_bits()))
-            .on_visible_rows(|s: &mut App, rows| {
-                if let Some(t) = s.text() {
+            .on_visible_rows(move |s: &mut App, rows| {
+                if let Some(t) = s.text_in(id) {
                     t.top = rows.start;
                 }
                 false
@@ -457,6 +489,7 @@ impl TextView {
             let at = m.start.max(range.start) - range.start..m.end.min(range.end) - range.start;
             code = code.text_highlight(TextHighlight::new(at, bg));
         }
+        let id = self.id;
         let marked = self.marked.as_ref().filter(|m| self.ids[i] == m.0);
         if let Some((_, word)) = marked {
             let at = word.clone().unwrap_or(0..range.len());
@@ -472,7 +505,7 @@ impl TextView {
             .px(12.0)
             .gap(16.0)
             .on_press_with(Mods::CTRL, move |s: &mut App, tx: &mut Tx| {
-                s.go_to_page(i, tx);
+                s.go_to_page(id, i, tx);
             })
             .child(number)
             .child(col().grow(1.0).min_w(0.0).child(code.build(k)))
@@ -484,9 +517,9 @@ impl TextView {
         } else {
             ("원문", "원문 보기")
         };
-        let source = !self.source;
+        let (id, source) = (self.id, !self.source);
         button(k, help, label).on_press(move |s: &mut App, tx: &mut Tx| {
-            if let Some(t) = s.text() {
+            if let Some(t) = s.text_in(id) {
                 t.show_source(source, tx);
             }
         })
@@ -501,7 +534,7 @@ impl TextView {
             .items_center()
             .fill(k.c.page)
             .child(self.source_button(k))
-            .child(sizes(k, SIZE, format!("{size} pt")));
+            .child(sizes(k, self.id, SIZE, format!("{size} pt")));
         if let Some(message) = &self.message {
             let message = format!("{message} 이전 내용을 표시합니다.");
             bar = bar.child(text(message).color(k.c.text_muted));
@@ -510,16 +543,17 @@ impl TextView {
     }
 
     fn bar(&self, k: &Kit, size: f32) -> El {
+        let id = self.id;
         let status = |t: String| text(t).color(k.c.text_muted);
         let line = field(
             k,
-            GO_TO,
+            go_to_key(id),
             "줄 번호",
             k.c.bg_base,
             &self.line,
-            |s| s.text().map(|t| &mut t.line),
-            |s, tx| {
-                if let Some(t) = s.text() {
+            move |s| s.text_in(id).map(|t| &mut t.line),
+            move |s, tx| {
+                if let Some(t) = s.text_in(id) {
                     t.go_to_line(tx);
                 }
             },
@@ -531,14 +565,16 @@ impl TextView {
             Some(c) if c < found => format!("{} / {found}", c + 1),
             _ => format!("{found}개"),
         };
+        let source = self.markdown.as_ref().map(|_| self.source_button(k));
+        let first = source.into_iter().chain([search_field(k, id, &self.query)]);
         let mut items = row()
-            .children(self.markdown.as_ref().map(|_| self.source_button(k)))
-            .children(search_items(k, &self.query, count))
+            .children(search_items(k, id, count))
             .child(line.w(90.0))
             .child(status(format!("{}줄", self.ids.len())));
         if let Some(message) = &self.message {
             items = items.child(status(format!("{message} 이전 내용을 표시합니다.")));
         }
-        bar(k, items, sizes(k, SIZE, format!("{size} pt")))
+        let sizes = sizes(k, self.id, SIZE, format!("{size} pt"));
+        bar(k, first.collect(), items, sizes)
     }
 }

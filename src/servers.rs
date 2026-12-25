@@ -222,7 +222,7 @@ impl Servers {
         };
         let path = field(
             k,
-            PATH,
+            PATH.to_owned(),
             "경로",
             k.c.bg_deep,
             &self.path,
@@ -298,7 +298,7 @@ impl Servers {
         };
         let name = field(
             k,
-            HOST,
+            HOST.to_owned(),
             "서버 이름",
             k.c.bg_deep,
             &self.name,

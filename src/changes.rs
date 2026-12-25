@@ -421,7 +421,7 @@ impl Changes {
         true
     }
 
-    pub fn view(&self, s: &App, k: &Kit) -> El {
+    pub fn view(&self, id: u64, s: &App, k: &Kit) -> El {
         let root = col()
             .key("changes")
             .w_full()
@@ -433,7 +433,7 @@ impl Changes {
                     c.arrange();
                 }
             })
-            .child(self.bar(k, s.settings().code.now));
+            .child(self.bar(k, id, s.settings().code.now));
         if self.state.files().is_empty() {
             let message = match &self.message {
                 Some(m) => m,
@@ -461,7 +461,7 @@ impl Changes {
         root.child(col().w_full().grow(1.0).min_h(0.0).child(diff))
     }
 
-    fn bar(&self, k: &Kit, size: f32) -> El {
+    fn bar(&self, k: &Kit, id: u64, size: f32) -> El {
         let scope = SCOPES.iter().position(|&s| s == self.scope);
         let scopes = SegmentedControl::new(&["전체", "스테이징함", "스테이징 안 함"], scope)
             .label("비교 범위")
@@ -502,7 +502,12 @@ impl Changes {
             }
             _ => items,
         };
-        bar(k, items, sizes(k, SIZE, format!("{size} pt")))
+        bar(
+            k,
+            Vec::new(),
+            items,
+            sizes(k, id, SIZE, format!("{size} pt")),
+        )
     }
 }
 

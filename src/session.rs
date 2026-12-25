@@ -43,11 +43,33 @@ pub struct Saved {
     pub place: Place,
 }
 
+/// The tabs of a half of the window, or of all of it.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct Session {
-    pub folder: Option<Location>,
+pub struct Tabs {
     pub tabs: Vec<Saved>,
     pub active: usize,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Session {
+    pub folder: Option<Location>,
+    /// At most two, of which none is empty.
+    pub halves: Vec<Tabs>,
+    /// The half that had the keys.
+    pub half: usize,
+    /// The part of the width that the left half has.
+    pub ratio: f32,
+}
+
+impl Default for Session {
+    fn default() -> Self {
+        Session {
+            folder: None,
+            halves: Vec::new(),
+            half: 0,
+            ratio: 0.5,
+        }
+    }
 }
 
 /// The file of the session. `None` when Windows does not name the folder.
@@ -68,37 +90,72 @@ impl Session {
     }
 
     fn text(&self) -> String {
-        let tabs: Vec<Value> = self.tabs.iter().filter_map(write_tab).collect();
+        let tabs = |half: usize| {
+            let tabs = self.halves.get(half).into_iter().flat_map(|h| &h.tabs);
+            tabs.filter_map(write_tab).collect::<Vec<Value>>()
+        };
+        let active = |half: usize| self.halves.get(half).map_or(0, |h| h.active) as u64;
         json!({
             "folder": self.folder.as_ref().and_then(write_location),
-            "active": self.active as u64,
-            "tabs": tabs,
+            // Before there were halves, the file held only these two.
+            "active": active(0),
+            "tabs": tabs(0),
+            "right": { "active": active(1), "tabs": tabs(1) },
+            "half": self.half as u64,
+            "ratio": self.ratio,
         })
         .to_string()
     }
 
     fn parse(text: &str) -> Option<Self> {
         let value = rune_json::parse_owned(text).ok()?;
-        let tabs = value.get("tabs")?.as_array()?;
-        Some(Session {
+        let half = |value: &Value| {
+            let tabs = value.get("tabs")?.as_array()?;
+            Some(Tabs {
+                tabs: tabs.iter().filter_map(read_tab).collect(),
+                active: number(value, "active").unwrap_or_default(),
+            })
+        };
+        let ratio = real(&value, "ratio").map(|r| r as f32);
+        let session = Session {
             folder: value.get("folder").and_then(read_location),
-            tabs: tabs.iter().filter_map(read_tab).collect(),
-            active: number(&value, "active").unwrap_or_default(),
-        })
+            halves: [Some(half(&value)?), value.get("right").and_then(half)]
+                .into_iter()
+                .flatten()
+                .collect(),
+            half: number(&value, "half").unwrap_or_default(),
+            ratio: ratio.filter(|r| (0.0..=1.0).contains(r)).unwrap_or(0.5),
+        };
+        Some(session.without_empty())
+    }
+
+    /// Leaves out a half without tabs.
+    fn without_empty(mut self) -> Self {
+        if self.halves.first().is_some_and(|h| h.tabs.is_empty()) {
+            self.half = 0;
+        }
+        self.halves.retain(|h| !h.tabs.is_empty());
+        self.half = self.half.min(self.halves.len().saturating_sub(1));
+        for half in &mut self.halves {
+            half.active = half.active.min(half.tabs.len() - 1);
+        }
+        self
     }
 
     /// Leaves out the files of this computer that no longer exist. A file on a drive that is not
     /// there or does not answer stays, and so does every file on a server.
     pub fn without_missing(mut self) -> Self {
         let (tx, rx) = channel();
-        let mut paths: Vec<(usize, PathBuf)> = Vec::new();
-        for (i, tab) in self.tabs.iter().enumerate() {
-            if let Location::Local(path) = &tab.at {
-                paths.push((i, path.clone()));
+        let mut paths: Vec<(Option<(usize, usize)>, PathBuf)> = Vec::new();
+        for (n, half) in self.halves.iter().enumerate() {
+            for (i, tab) in half.tabs.iter().enumerate() {
+                if let Location::Local(path) = &tab.at {
+                    paths.push((Some((n, i)), path.clone()));
+                }
             }
         }
         if let Some(Location::Local(path)) = &self.folder {
-            paths.push((usize::MAX, path.clone()));
+            paths.push((None, path.clone()));
         }
         let mut waiting = 0;
         for (i, path) in paths {
@@ -119,18 +176,20 @@ impl Session {
                 Err(_) => break,
             }
         }
-        if missing.contains(&usize::MAX) {
+        if missing.contains(&None) {
             self.folder = None;
         }
-        let before = missing.iter().filter(|&&i| i < self.active).count();
-        self.active -= before.min(self.active);
-        let mut i = 0;
-        self.tabs.retain(|_| {
-            i += 1;
-            !missing.contains(&(i - 1))
-        });
-        self.active = self.active.min(self.tabs.len().saturating_sub(1));
-        self
+        for (n, half) in self.halves.iter_mut().enumerate() {
+            let is_missing = |i: usize| missing.contains(&Some((n, i)));
+            let before = (0..half.active).filter(|&i| is_missing(i)).count();
+            half.active -= before;
+            let mut i = 0;
+            half.tabs.retain(|_| {
+                i += 1;
+                !is_missing(i - 1)
+            });
+        }
+        self.without_empty()
     }
 }
 
@@ -266,15 +325,23 @@ mod tests {
         changes.changes = true;
         let session = Session {
             folder: Location::remote("server", "/논문"),
-            tabs: vec![
-                saved(local.clone(), page),
-                saved(local, fitted),
-                saved(remote.clone(), long),
-                saved(remote.clone(), short),
-                saved(remote, Place::Line(41)),
-                changes,
+            halves: vec![
+                Tabs {
+                    tabs: vec![
+                        saved(local.clone(), page),
+                        saved(local, fitted),
+                        saved(remote.clone(), long),
+                        saved(remote.clone(), short),
+                    ],
+                    active: 2,
+                },
+                Tabs {
+                    tabs: vec![saved(remote, Place::Line(41)), changes],
+                    active: 1,
+                },
             ],
-            active: 2,
+            half: 1,
+            ratio: 0.25,
         };
         // Twice: the second time there is a file to replace.
         for _ in 0..2 {
@@ -299,9 +366,25 @@ mod tests {
         let text = r#"{"tabs":[{"at":{}},{"at":{"host":"-oX","path":"/a"}},
             {"at":{"path":"C:\\a.txt"},"place":{"line":-1}}],"active":9}"#;
         std::fs::write(&file, text).unwrap();
-        let tabs = Session::read(&file).tabs;
-        let only = saved(Location::Local(r"C:\a.txt".into()), Place::Start);
-        assert_eq!(tabs, [only]);
+        let only = || {
+            let session = Session::read(&file);
+            assert_eq!((session.half, session.ratio), (0, 0.5));
+            let [half] = session.halves.try_into().expect("one half");
+            assert_eq!(half.active, 0);
+            let tab = saved(Location::Local(r"C:\a.txt".into()), Place::Start);
+            assert_eq!(half.tabs, [tab]);
+        };
+        only();
+        // Nor does a half without tabs.
+        let tab = r#"{"at":{"path":"C:\\a.txt"}}"#;
+        for text in [
+            format!(r#"{{"tabs":[],"right":{{"tabs":[{tab}]}},"half":1,"ratio":7}}"#),
+            format!(r#"{{"tabs":[{tab}],"right":{{"tabs":[]}},"half":1,"ratio":"a"}}"#),
+            format!(r#"{{"tabs":[{tab}],"right":3,"half":9}}"#),
+        ] {
+            std::fs::write(&file, text).unwrap();
+            only();
+        }
     }
 
     #[test]
@@ -324,11 +407,22 @@ mod tests {
         let server = saved(Location::remote("server", "/a").unwrap(), Place::Start);
         let session = Session {
             folder: Some(gone.at.clone()),
-            tabs: vec![gone, a.clone(), away.clone(), b.clone(), server.clone()],
-            active: 3,
+            halves: vec![
+                Tabs {
+                    tabs: vec![gone.clone()],
+                    active: 0,
+                },
+                Tabs {
+                    tabs: vec![gone, a.clone(), away.clone(), b.clone(), server.clone()],
+                    active: 3,
+                },
+            ],
+            half: 1,
+            ratio: 0.5,
         };
         let left = session.without_missing();
-        assert_eq!(left.folder, None);
+        assert_eq!((left.folder, left.half), (None, 0));
+        let [left] = left.halves.try_into().expect("one half");
         assert_eq!(left.tabs, [a, away, b.clone(), server]);
         assert_eq!(left.tabs[left.active], b);
     }

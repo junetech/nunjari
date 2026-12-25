@@ -12,13 +12,18 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use rune::{El, Image, ImageCache, ImageError, ImageId, ScrollAnchor, ScrollSpec, Tx, col};
 use rune_kit::{Kit, Markdown};
 
-use crate::app::{App, Wake};
+use crate::app::{App, Wake, document_key};
 use crate::document::Text;
 use crate::look::scroll_bar;
 use crate::session::Place;
 use crate::source::{self, Loaded, Location};
 
+/// The name that Rune gives the list of blocks. A short document has none.
+const BLOCKS: &str = "vblocks";
+
 pub struct Rendered {
+    /// The tab it is in.
+    id: u64,
     /// The key of the scrolled element.
     key: String,
     folder: Location,
@@ -45,7 +50,7 @@ pub enum Target {
 }
 
 impl Rendered {
-    pub fn new(at: &Location, key: &str, wake: Wake, place: &Place) -> Self {
+    pub fn new(at: &Location, id: u64, wake: Wake, place: &Place) -> Self {
         let image_ready = Arc::new(AtomicBool::new(false));
         let ready = image_ready.clone();
         let (scroll, top) = match place {
@@ -56,7 +61,8 @@ impl Rendered {
             _ => (0.0, None),
         };
         Rendered {
-            key: format!("{key}-rendered"),
+            id,
+            key: format!("{}-rendered", document_key(id)),
             folder: at.parent(),
             images: Rc::new(ImageCache::new(Arc::new(move || {
                 ready.store(true, Ordering::Release);
@@ -90,10 +96,9 @@ impl Rendered {
     }
 
     fn read_top(&self, tx: &mut Tx) {
-        let key = self.key.clone();
-        // The name that Rune gives the list of blocks. A short document has none.
-        tx.read_anchors("vblocks", 1, move |s: &mut App, anchors, tx| {
-            if let Some(r) = s.find_rendered(&key) {
+        let id = self.id;
+        tx.read_anchors(self.blocks(), 1, move |s: &mut App, anchors, tx| {
+            if let Some(r) = s.text_in(id).and_then(|t| t.markdown()) {
                 r.top = anchors.into_iter().next();
             }
             // Nothing drawn by the view changed.
@@ -101,8 +106,20 @@ impl Rendered {
         });
     }
 
-    pub fn has_key(&self, key: &str) -> bool {
-        self.key == key
+    /// Names the elements of the document in the tab anew.
+    pub fn rename(&mut self, document: &str) {
+        self.key = format!("{document}-rendered");
+    }
+
+    /// Names the list of blocks. Another document beside this one has one too.
+    fn blocks(&self) -> String {
+        format!("{}/{BLOCKS}", self.key)
+    }
+
+    /// Scrolls to a block, whose key another document may have too.
+    fn go_to(&self, block: &ScrollAnchor, tx: &mut Tx) {
+        let key = format!("{}/{}", self.blocks(), block.key);
+        tx.scroll_to_anchor(ScrollAnchor::new(key, block.local_offset));
     }
 
     pub fn show(&mut self, tx: &mut Tx) {
@@ -112,11 +129,11 @@ impl Rendered {
 
     /// Keeps the text at the top of the window there while all text gets `ratio` times as large.
     pub fn resized(&mut self, ratio: f32, tx: &mut Tx) {
-        match &mut self.top {
-            Some(top) => {
-                top.local_offset *= f64::from(ratio);
-                tx.scroll_to_anchor(top.clone());
-            }
+        if let Some(top) = &mut self.top {
+            top.local_offset *= f64::from(ratio);
+        }
+        match &self.top {
+            Some(top) => self.go_to(top, tx),
             None => tx.scroll_to_y(self.key.as_str(), self.scroll * ratio),
         }
     }
@@ -124,9 +141,9 @@ impl Rendered {
     fn scrolled(&mut self, y: f32, tx: &mut Tx) {
         self.scroll = y;
         if std::mem::take(&mut self.returning)
-            && let Some(top) = self.top.clone()
+            && let Some(top) = &self.top
         {
-            tx.scroll_to_anchor(top);
+            self.go_to(top, tx);
             return;
         }
         self.read_top(tx);
@@ -139,6 +156,7 @@ impl Rendered {
     }
 
     pub fn view(&self, text: &Text, k: &Kit) -> El {
+        let id = self.id;
         let (images, held) = (self.images.clone(), self.held.clone());
         let folder = self.folder.clone();
         let document = Markdown::new(text.body.as_str())
@@ -152,7 +170,7 @@ impl Rendered {
                 // Images from the web are not fetched.
                 _ => None,
             })
-            .on_link_tx(|s: &mut App, link, tx| s.follow(link, tx))
+            .on_link_tx(move |s: &mut App, link, tx| s.follow(id, link, tx))
             .build(k);
         let viewport = col()
             .key(self.key.as_str())
@@ -162,8 +180,8 @@ impl Rendered {
             .scroll(ScrollSpec {
                 stick_bottom: false,
             })
-            .on_scroll_offset_state(|s: &mut App, at, tx: &mut Tx| {
-                if let Some(r) = s.text().and_then(|t| t.rendered()) {
+            .on_scroll_offset_state(move |s: &mut App, at, tx: &mut Tx| {
+                if let Some(r) = s.text_in(id).and_then(|t| t.rendered()) {
                     r.scrolled(at.offset[1], tx);
                 }
             })
