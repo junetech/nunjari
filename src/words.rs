@@ -90,6 +90,29 @@ impl Words {
         Some(reader.finish())
     }
 
+    /// Adds the line whose text was read last.
+    fn add(&mut self, line: Line) {
+        let Some(last) = self.lines.last_mut().filter(|l| l.stacks_with(&line)) else {
+            self.lines.push(line);
+            return;
+        };
+        // The end of the line between the two goes.
+        self.text.remove(last.text.end);
+        for letter in &mut self.letters[line.letters.clone()] {
+            letter.start -= 1;
+        }
+        last.letters.end = line.letters.end;
+        last.text.end = line.text.end - 1;
+        let (a, b) = (last.area, line.area);
+        last.area = [
+            a[0].min(b[0]),
+            a[1].min(b[1]),
+            a[2].max(b[2]),
+            a[3].max(b[3]),
+        ];
+        (last.base, last.em) = (line.base, line.em);
+    }
+
     /// The position that `x`, `y` (parts of the page) is closest to, and whether it is on text.
     pub fn position(&self, x: f32, y: f32) -> Option<(usize, bool)> {
         let away = |from: f32, to: f32, at: f32| (from - at).max(at - to).max(0.0);
@@ -242,7 +265,8 @@ impl Words {
     }
 
     /// Where `query` is. The end of a line matches a space, a word divided over two lines is found
-    /// with and without its hyphen, and the letters of formulas match those of the keyboard.
+    /// with and without its hyphen, and the letters of formulas match those of the keyboard. In Korean
+    /// a line can end inside a word without a hyphen, so there its end matches nothing as well.
     pub fn find(&self, query: &str) -> Vec<Range<usize>> {
         let query: String = query.chars().map(typed).collect();
         let mut found = Vec::new();
@@ -257,7 +281,8 @@ impl Words {
                 let end = place(m.end - 1) + 1;
                 place(m.start)..self.text.ceil_char_boundary(end)
             }));
-            if !self.lines.iter().any(|l| self.divided(l).is_some()) {
+            let divided = |i| self.divided(&self.lines[i]).is_some() || self.runs_on(i);
+            if !(0..self.lines.len()).any(divided) {
                 break;
             }
         }
@@ -271,12 +296,23 @@ impl Words {
         self.text[line.text.clone()].strip_suffix(['-', '\u{2010}', '\u{ad}'])
     }
 
+    /// Whether line `i` may end inside a word that has no hyphen: it ends with a letter of a script
+    /// that is broken at any syllable, and the next line starts with one.
+    fn runs_on(&self, i: usize) -> bool {
+        let text = |i: usize| self.lines.get(i).map(|l| &self.text[l.text.clone()]);
+        let last = text(i).and_then(|t| t.chars().next_back());
+        let next = text(i + 1).and_then(|t| t.chars().next());
+        let breaks =
+            |c| matches!(c, '가'..='힣' | '\u{3040}'..='\u{30ff}' | '\u{4e00}'..='\u{9fff}');
+        last.is_some_and(breaks) && next.is_some_and(breaks)
+    }
+
     /// The text with its lines joined, and its pieces: where each starts there, and in the text of
-    /// the page. `join` drops the hyphens at the ends of lines.
+    /// the page. `join` joins the words that are divided between lines.
     fn flowing(&self, join: bool) -> (String, Vec<(usize, usize)>) {
         let mut text = String::with_capacity(self.text.len());
         let mut map = vec![(0, 0)];
-        for line in &self.lines {
+        for (i, line) in self.lines.iter().enumerate() {
             let start = line.text.start;
             map.push((text.len(), start));
             let divided = self.divided(line);
@@ -290,11 +326,26 @@ impl Words {
                 }
                 text.push(typed);
             }
-            if divided.is_none() {
+            if divided.is_none() && !(join && self.runs_on(i)) {
                 text.push(' ');
             }
         }
         (text, map)
+    }
+}
+
+impl Line {
+    /// Whether `self` is the upper or lower part of what `next` starts with, as in a fraction: it is
+    /// smaller, and closer than lines of text are.
+    fn stacks_with(&self, next: &Line) -> bool {
+        let em = next.em.1;
+        let starts = self.area[0] - next.em.0 < next.area[0] && next.area[0] < self.area[2];
+        self.level
+            && next.level
+            && self.em.1 < 0.85 * em
+            && (next.base - self.base).abs() < LEAVES_LINE as f32 * em
+            && starts
+            && self.area[2] < next.area[2]
     }
 }
 
@@ -367,7 +418,7 @@ impl Reader {
         let end = self.words.text.trim_end_matches(' ').len().max(line.start);
         self.words.text.truncate(end);
         let area = self.part(line.area);
-        self.words.lines.push(Line {
+        let line = Line {
             letters: line.first..self.words.letters.len(),
             text: line.start..end,
             area,
@@ -377,7 +428,8 @@ impl Reader {
                 (line.size / self.width) as f32,
                 (line.size / self.height) as f32,
             ),
-        });
+        };
+        self.words.add(line);
         self.words.text.push('\n');
     }
 
@@ -601,6 +653,33 @@ mod tests {
     }
 
     #[test]
+    fn finds_korean_words_across_lines() {
+        let words = placed(&[
+            (0.1, 0.10, "낡은 글자의 부"),
+            (0.1, 0.12, "호의 새 문단"),
+            (0.1, 0.14, "끝"),
+        ]);
+        for (query, found) in [("부호의", "부\n호의"), ("새 문단 끝", "새 문단\n끝")]
+        {
+            let at = words.find(query);
+            assert_eq!(at.len(), 1, "{query}");
+            assert_eq!(&words.text[at[0].clone()], found);
+        }
+        assert_eq!(words.find("문").len(), 1);
+    }
+
+    /// The line after it is one of its own.
+    #[test]
+    fn a_line_can_start_with_a_fraction() {
+        let page = "BT /F 7 Tf 20 64 Td (1) Tj 0 -7.3 Td (2) Tj /F 10 Tf 5 3.4 Td (sint) Tj \
+                    -5 -12 Td (labore) Tj ET";
+        let words = &read(&[page])[0];
+        assert_eq!(words.text, "12sint\nlabore");
+        assert_eq!(words.find("labore")[0], 7..13);
+        assert_eq!(words.areas(0..words.text.len()).len(), 2);
+    }
+
+    #[test]
     fn letters_of_formulas_match_the_keyboard() {
         let words = placed(&[(0.1, 0.1, "a 𝐶max ≥ 𝜏𝑖𝑗 + ℎ𝟎𝐀𝑧 b")]);
         for (query, found) in [
@@ -722,7 +801,7 @@ mod tests {
             .filter_map(|i| Words::of(&pdf, i, &cache))
             .collect();
         let read = start.elapsed();
-        let query = std::env::var("NATJANG_QUERY").unwrap_or("scheduling".to_owned());
+        let query = std::env::var("NATJANG_QUERY").unwrap_or("dolor".to_owned());
         let start = std::time::Instant::now();
         let found: usize = pages.iter().map(|p| p.find(&query).len()).sum();
         let searched = start.elapsed();
