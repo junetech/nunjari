@@ -2909,8 +2909,8 @@ pub mod tests {
         let source = Location::Local(dir.0.join("korean.tex"));
         let (mut rt, rx) = begin(&dir.0.join("session.json"), vec![source]);
         until(&mut rt, &rx, loaded);
-        // Line 128 is on the second page.
-        rt.update(|s, tx| go_to_page(s, 127, tx));
+        // Line 118 is on the second page.
+        rt.update(|s, tx| go_to_page(s, 117, tx));
         until(&mut rt, &rx, |s| s.jump.is_none() && loaded(s));
         assert_eq!(names(&rt.state), ["korean.tex", "korean.pdf"]);
         assert_eq!(rt.state.notice, None);
@@ -2918,12 +2918,12 @@ pub mod tests {
             rt.frame(0.1);
         }
         assert!(rt.state.pdf().unwrap().is_marked(1));
-        let (_, y) = on_page(&rt, 2, 0.6, 0.156);
+        let (_, y) = on_page(&rt, 2, 0.6, 0.128);
         assert!((TOP..600.0).contains(&y), "on screen: {y}");
         // If the SyncTeX file is missing, show how to generate it.
         std::fs::remove_file(dir.0.join("korean.synctex.gz")).unwrap();
         rt.update(|s, tx| s.close(0, 1, tx));
-        rt.update(|s, tx| go_to_page(s, 127, tx));
+        rt.update(|s, tx| go_to_page(s, 117, tx));
         until(&mut rt, &rx, |s| s.jump.is_none());
         assert_eq!(names(&rt.state), ["korean.tex"]);
         assert!(rt.state.notice.as_deref().unwrap().contains("-synctex=1"));
@@ -2988,7 +2988,7 @@ pub mod tests {
             _ => false,
         };
         until(&mut rt, &rx, changed);
-        rt.update(|s, tx| go_to_page(s, 127, tx));
+        rt.update(|s, tx| go_to_page(s, 117, tx));
         until(&mut rt, &rx, |s| s.jump.is_none() && loaded(s));
         assert_eq!(rt.state.notice, None);
         let pdf = rt.state.pdf().unwrap();

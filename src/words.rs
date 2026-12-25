@@ -656,17 +656,19 @@ mod tests {
     #[test]
     fn finds_korean_words_across_lines() {
         let words = placed(&[
-            (0.1, 0.10, "낡은 글자의 부"),
-            (0.1, 0.12, "호의 새 문단"),
-            (0.1, 0.14, "끝"),
+            (0.1, 0.10, "가장 먼저 시"),
+            (0.1, 0.12, "작할 작업을"),
+            (0.1, 0.14, "고른다"),
         ]);
-        for (query, found) in [("부호의", "부\n호의"), ("새 문단 끝", "새 문단\n끝")]
-        {
+        for (query, found) in [
+            ("시작할", "시\n작할"),
+            ("작할 작업을 고른다", "작할 작업을\n고른다"),
+        ] {
             let at = words.find(query);
             assert_eq!(at.len(), 1, "{query}");
             assert_eq!(&words.text[at[0].clone()], found);
         }
-        assert_eq!(words.find("문").len(), 1);
+        assert_eq!(words.find("업").len(), 1);
     }
 
     /// The line after it is one of its own.
