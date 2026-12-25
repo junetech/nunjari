@@ -15,8 +15,9 @@ use rune_kit::search::Fold;
 use rune_kit::syntax::{Highlight, SyntaxTheme};
 use rune_kit::{CodeView, Kit};
 
-use crate::app::{App, BAR, SIZE, Wake, bar, button, document_key, field, note, sizes};
+use crate::app::{App, BAR, Wake, bar, button, document_key, field, note, sizes};
 use crate::document::{Event, Loader, Text, without_tabs};
+use crate::language;
 use crate::look::{scroll_bar, scroll_bars, sized};
 use crate::markdown::Rendered;
 use crate::search::{SearchBar, search_button};
@@ -127,8 +128,8 @@ impl TextView {
             _ => None,
         };
         let (loader, message) = match Loader::start(at, move || wake()) {
-            Ok(l) => (Some(l), "여는 중입니다.".to_owned()),
-            Err(e) => (None, format!("텍스트를 불러오지 못했습니다: {e}")),
+            Ok(l) => (Some(l), language::opening().to_owned()),
+            Err(e) => (None, language::text_not_loaded(&e.to_string())),
         };
         TextView {
             id,
@@ -181,13 +182,9 @@ impl TextView {
                 }
                 Event::Colours(colours) => self.colours = colours,
                 Event::Notice(message) => self.set_message(message.to_owned(), None),
-                Event::Large(bytes) => self.set_message(
-                    format!(
-                        "파일 크기가 {:.1} MB입니다. 이 파일을 열까요?",
-                        bytes as f64 / 1e6
-                    ),
-                    Some(bytes),
-                ),
+                Event::Large(bytes) => {
+                    self.set_message(language::large_file(bytes as f64 / 1e6), Some(bytes));
+                }
                 Event::Failed(message) => self.message = Some(message),
             }
         }
@@ -522,11 +519,13 @@ impl TextView {
             let message = self.message.clone().unwrap_or_default();
             let mut center = root.center().gap(12.0).child(note(k, message));
             if self.large.is_some() {
-                center = center.child(button(k, "열기", "열기").on_press(move |s: &mut App| {
-                    if let Some(loader) = s.text_in(id).and_then(|t| t.loader.as_ref()) {
-                        loader.allow_large();
-                    }
-                }));
+                center = center.child(button(k, language::open(), language::open()).on_press(
+                    move |s: &mut App| {
+                        if let Some(loader) = s.text_in(id).and_then(|t| t.loader.as_ref()) {
+                            loader.allow_large();
+                        }
+                    },
+                ));
             }
             return center;
         };
@@ -695,9 +694,9 @@ impl TextView {
 
     fn source_button(&self, k: &Kit) -> El {
         let (label, help) = if self.source {
-            ("문서", "렌더링한 문서 보기")
+            (language::document(), language::show_document())
         } else {
-            ("원문", "원문 보기")
+            (language::source(), language::show_source())
         };
         let (id, source) = (self.id, !self.source);
         button(k, help, label).on_press(move |s: &mut App, tx: &mut Tx| {
@@ -716,9 +715,14 @@ impl TextView {
             .items_center()
             .fill(k.c.page)
             .child(self.source_button(k))
-            .child(sizes(k, self.id, SIZE, format!("{size} pt")));
+            .child(sizes(
+                k,
+                self.id,
+                language::font_size(),
+                format!("{size} pt"),
+            ));
         if let Some(message) = &self.message {
-            let message = format!("{message} 이전 내용을 표시합니다.");
+            let message = language::old_contents(message);
             bar = bar.child(text(message).color(k.c.text_muted));
         }
         bar
@@ -733,7 +737,7 @@ impl TextView {
         let count = found.matches.len();
         match found.current {
             Some(c) if c < count => format!("{} / {count}", c + 1),
-            _ => format!("{count}개"),
+            _ => language::matches(count),
         }
     }
 
@@ -743,7 +747,7 @@ impl TextView {
         let line = field(
             k,
             go_to_key(id),
-            "줄 번호",
+            language::line_number(),
             k.c.bg_base,
             &self.line,
             move |s| s.text_in(id).map(|t| &mut t.line),
@@ -757,11 +761,11 @@ impl TextView {
         let first = source.into_iter().chain([search_button(k, id)]);
         let mut items = row()
             .child(line.w(90.0))
-            .child(status(format!("{}줄", self.ids.len())));
+            .child(status(language::lines(self.ids.len())));
         if let Some(message) = &self.message {
-            items = items.child(status(format!("{message} 이전 내용을 표시합니다.")));
+            items = items.child(status(language::old_contents(message)));
         }
-        let sizes = sizes(k, self.id, SIZE, format!("{size} pt"));
+        let sizes = sizes(k, self.id, language::font_size(), format!("{size} pt"));
         bar(k, first.collect(), items, sizes)
     }
 }

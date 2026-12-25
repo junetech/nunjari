@@ -16,12 +16,13 @@ use rune::{
 use rune_kit::diff::DiffState;
 use rune_kit::{Kit, math};
 
-use crate::changes::{Changes, Item, Other, status_name};
+use crate::changes::{Changes, Item, Other};
 use crate::choice::Choice;
 use crate::editor;
 use crate::files::Files;
 use crate::folder::Folder;
 use crate::fonts::{self, Fonts};
+use crate::language::{self, Language};
 use crate::look::{Break, SIZES, Size, Step, Theme, scroll_bar};
 use crate::markdown::Target;
 use crate::pdf::Pdf;
@@ -40,19 +41,16 @@ pub const BAR: f32 = 40.0;
 const SIDE: f32 = 260.0;
 pub const ROW: f32 = 26.0;
 
-const ADD: &str = "탭 추가";
-const FILES: &str = "파일 열기";
-const FOLDER: &str = "폴더 열기";
-const SERVER: &str = "서버 폴더 열기";
-const LOOK: &str = "보기";
+/// What the user can open.
+const FILES: &str = "files";
+const FOLDER: &str = "folder";
+const SERVER: &str = "server";
+/// Items of the view menu. The languages are named after this one.
+const LANGUAGE: &str = "language ";
 const TEXT_FONT: &str = "text font";
 const CODE_FONT: &str = "code font";
 const WRAP: &str = "wrap";
 const EDIT: &str = "edit settings";
-/// The font size button shows the current size and opens the size menu.
-pub const SIZE: &str = "글꼴 크기";
-const SPLIT: &str = "좌우로 나누기";
-const JOIN: &str = "하나로 합치기";
 /// The menu item that saves the current font size as the default.
 const AS_DEFAULT: &str = "default";
 
@@ -175,8 +173,13 @@ pub struct App {
     opening: Option<Receiver<String>>,
 }
 
-fn not_opened(problem: &str) -> String {
-    format!("설정 파일을 열지 못했습니다. {problem}")
+/// The name of something that the user can open.
+fn action(what: &str) -> &'static str {
+    match what {
+        FILES => language::open_file(),
+        FOLDER => language::open_folder(),
+        _ => language::open_server_folder(),
+    }
 }
 
 impl App {
@@ -186,9 +189,13 @@ impl App {
         start: Vec<Location>,
     ) -> Self {
         let read = kept.as_mut().and_then(settings::Store::read);
-        let (settings, notice) = read.map_or((None, None), |r| (r.settings, r.problem));
+        let (settings, problem) = read.map_or((None, None), |r| (r.settings, r.problem));
         let settings = settings.unwrap_or_default();
-        set_whole_hangul_words(settings.korean_break == Break::Word);
+        settings.language.apply();
+        if let Some(kept) = &kept {
+            kept.write_schema();
+        }
+        set_whole_hangul_words(settings.line_break() == Break::Word);
         App {
             start,
             settings,
@@ -210,7 +217,7 @@ impl App {
             server: None,
             links: Links::default(),
             jump: None,
-            notice,
+            notice: problem.map(|p| p.text()),
             math: math::Client::default(),
             opening: None,
         }
@@ -223,7 +230,7 @@ impl App {
     fn write_settings(&mut self) {
         if let Some(Err(e)) = self.kept.as_mut().map(|k| k.write(&self.settings)) {
             // Keep the new settings in memory even if the save fails.
-            self.notice = Some(format!("설정을 저장하지 못했습니다. {e}"));
+            self.notice = Some(language::settings_not_saved(&e.to_string()));
         }
     }
 
@@ -238,7 +245,7 @@ impl App {
         if let Some(settings) = read.settings {
             self.change(|s| *s = settings, tx);
         }
-        self.notice = read.problem;
+        self.notice = read.problem.map(|p| p.text());
     }
 
     /// Apply the settings and preserve the reading position. Return `true` if any setting
@@ -255,8 +262,14 @@ impl App {
         if other {
             tx.set_font_families(fonts.0, fonts.1);
         }
-        if new.korean_break != old.korean_break {
-            set_whole_hangul_words(new.korean_break == Break::Word);
+        if new.language != old.language {
+            new.language.apply();
+            if let Some(kept) = &self.kept {
+                kept.write_schema();
+            }
+        }
+        if new.line_break() != old.line_break() {
+            set_whole_hangul_words(new.line_break() == Break::Word);
             other = true;
         }
         if new.word_wrap != old.word_wrap {
@@ -290,19 +303,28 @@ impl App {
         let font = |id, what: &str, font: &Option<String>| {
             PopupItem::new(id, format!("{what}: {}", fonts::shown(font.as_deref())))
         };
+        let chosen = self.settings.language;
+        let languages = Language::ALL.map(|l| (format!("{LANGUAGE}{}", l.id()), l.label()));
+        let languages = PopupMenu::picker(languages, &format!("{LANGUAGE}{}", chosen.id()));
         let theme = self.settings.theme;
         let themes = PopupMenu::picker(Theme::ALL.map(|t| (t.id(), t.label())), theme.id());
         let at = self.settings.korean_break;
         let breaks = PopupMenu::picker(Break::ALL.map(|b| (b.id(), b.label())), at.id());
-        PopupMenu::new()
-            .submenu(format!("테마: {}", theme.label()), themes)
-            .item(font(TEXT_FONT, "본문 글꼴", &self.settings.text_font))
-            .item(font(CODE_FONT, "코드 글꼴", &self.settings.code_font))
+        let (body, code) = (language::text_font(), language::code_font());
+        let wrap = PopupItem::new(WRAP, language::word_wrap());
+        let edit = PopupItem::new(EDIT, language::edit_settings());
+        let menu = PopupMenu::new()
+            .submenu(language::language(chosen.label()), languages)
+            .submenu(language::theme(theme.label()), themes)
+            .item(font(TEXT_FONT, body, &self.settings.text_font))
+            .item(font(CODE_FONT, code, &self.settings.code_font))
             .separator()
-            .item(PopupItem::new(WRAP, "자동 줄바꿈").checked(self.settings.word_wrap))
-            .submenu(format!("줄 나눔 기준: {}", at.label()), breaks)
-            .separator()
-            .item(PopupItem::new(EDIT, "설정 파일 열기").enabled(self.kept.is_some()))
+            .item(wrap.checked(self.settings.word_wrap));
+        let menu = match language::is_korean() {
+            true => menu.submenu(language::korean_break(at.label()), breaks),
+            false => menu,
+        };
+        menu.separator().item(edit.enabled(self.kept.is_some()))
     }
 
     fn change_look(&mut self, chosen: &str, tx: &mut Tx) {
@@ -316,7 +338,11 @@ impl App {
             WRAP => self.change_and_write(|s| s.word_wrap = !s.word_wrap, tx),
             EDIT => self.edit_settings(),
             chosen => {
-                if let Some(theme) = Theme::from_id(chosen) {
+                if let Some(id) = chosen.strip_prefix(LANGUAGE) {
+                    if let Some(language) = Language::from_id(id) {
+                        self.change_and_write(|s| s.language = language, tx);
+                    }
+                } else if let Some(theme) = Theme::from_id(chosen) {
                     self.change_and_write(|s| s.theme = theme, tx);
                 } else if let Some(at) = Break::from_id(chosen) {
                     self.change_and_write(|s| s.korean_break = at, tx);
@@ -334,7 +360,7 @@ impl App {
             .and_then(|file| editor::start(file, wake.clone()))
             .map(|opening| self.opening = Some(opening));
         if let Err(e) = started {
-            self.notice = Some(not_opened(&e.to_string()));
+            self.notice = Some(language::settings_not_opened(&e.to_string()));
         }
     }
 
@@ -344,7 +370,7 @@ impl App {
             return false;
         };
         self.opening = None;
-        self.notice = Some(not_opened(&problem));
+        self.notice = Some(language::settings_not_opened(&problem));
         true
     }
 
@@ -372,10 +398,14 @@ impl App {
         let document = self.tab(id)?.viewer.as_ref()?.is_document()?;
         let Size { now, default } = *self.settings.size(document);
         let sizes = SIZES.map(|s| {
-            let note = if s == default { " (기본)" } else { "" };
+            let note = if s == default {
+                language::default_size()
+            } else {
+                ""
+            };
             (s.to_string(), format!("{s} pt{note}"))
         });
-        let keep = PopupItem::new(AS_DEFAULT, "현재 크기를 기본값으로 설정");
+        let keep = PopupItem::new(AS_DEFAULT, language::keep_size());
         let menu = PopupMenu::picker(sizes, &now.to_string());
         Some(menu.separator().item(keep.enabled(now != default)))
     }
@@ -798,7 +828,7 @@ impl App {
         self.links.forget_errors();
         // Show the loading message only for remote SyncTeX files.
         let slow = self.tab(from).is_some_and(|t| t.path.server().is_some());
-        self.notice = slow.then(|| "SyncTeX 파일을 읽는 중입니다.".to_owned());
+        self.notice = slow.then(|| language::reading_synctex().to_owned());
         self.jump = Some(Jump { from, to });
         self.go_on(tx);
     }
@@ -857,9 +887,7 @@ impl App {
             Err(e) => return Some(Err(e.clone())),
         };
         let Some(origin) = origin else {
-            return Some(Err(
-                "클릭한 위치에 해당하는 소스 줄을 찾지 못했습니다.".to_owned()
-            ));
+            return Some(Err(language::no_source_line().to_owned()));
         };
         self.open_beside(from, origin.file.clone(), tx);
         if let Some(Viewer::Text(text)) = self.viewer_mut() {
@@ -889,9 +917,7 @@ impl App {
             Err(e) => return Some(Err(e.clone())),
         };
         if areas.is_empty() {
-            return Some(Err(
-                "이 줄에 해당하는 위치를 PDF에서 찾지 못했습니다.".to_owned()
-            ));
+            return Some(Err(language::no_place_in_pdf().to_owned()));
         }
         self.pdf_in(id)?.mark(areas, tx);
         Some(Ok(()))
@@ -918,7 +944,7 @@ impl App {
                 Err(e) => error = error.or(Some(e.clone())),
             }
         }
-        let none = || "이 소스 파일에 해당하는 PDF를 찾지 못했습니다.".to_owned();
+        let none = || language::no_pdf().to_owned();
         Some(Err(error.unwrap_or_else(none)))
     }
 
@@ -1002,19 +1028,19 @@ impl App {
 
     /// Open a Windows file or folder dialog, or show the server list.
     fn choose(&mut self, what: &str, tx: &mut Tx) {
-        let options = |title: &str| FileDialogOptions {
-            title: title.to_owned(),
+        let options = FileDialogOptions {
+            title: action(what).to_owned(),
             ..FileDialogOptions::default()
         };
         let local = |paths: Vec<PathBuf>| paths.into_iter().map(Location::Local).collect();
         // If the dialog fails to open, handle it like a cancellation.
         match what {
-            FILES => tx.open_files(options("파일 열기"), move |s: &mut App, chosen, tx| {
+            FILES => tx.open_files(options, move |s: &mut App, chosen, tx| {
                 if let Ok(Some(paths)) = chosen {
                     s.open(local(paths), tx);
                 }
             }),
-            FOLDER => tx.open_folder(options("폴더 열기"), move |s: &mut App, chosen, tx| {
+            FOLDER => tx.open_folder(options, move |s: &mut App, chosen, tx| {
                 if let Ok(Some(path)) = chosen {
                     s.open(local(vec![path]), tx);
                 }
@@ -1344,16 +1370,16 @@ pub fn sizes(k: &Kit, id: u64, help: &'static str, shown: String) -> El {
     row()
         .gap(6.0)
         .items_center()
-        .child(step("−", "축소", Step::Smaller))
+        .child(step("−", language::smaller(), Step::Smaller))
         .child(choose)
-        .child(step("+", "확대", Step::Larger))
+        .child(step("+", language::larger(), Step::Larger))
 }
 
 fn title(tab: &Tab) -> String {
     match tab.kind {
         Kind::File => tab.path.name(),
-        Kind::Changes => "변경 내용".to_owned(),
-        Kind::Servers => SERVER.to_owned(),
+        Kind::Changes => language::changes().to_owned(),
+        Kind::Servers => language::open_server_folder().to_owned(),
     }
 }
 
@@ -1440,11 +1466,11 @@ fn half(s: &App, half: usize, k: &Kit, dark: bool) -> El {
 /// Show the available actions when no document is open.
 fn start(s: &App, k: &Kit) -> El {
     let message = match s.folder {
-        Some(_) => "왼쪽 목록에서 파일을 선택하면 이곳에 내용이 표시됩니다.",
-        None => "파일이나 폴더를 이 창에 끌어다 놓으세요.",
+        Some(_) => language::choose_from_list(),
+        None => language::drop_here(),
     };
     let choice = |what: &'static str| {
-        button(k, what, what)
+        button(k, action(what), action(what))
             .fill(k.c.bg_base)
             .radius(4.0)
             .on_press(move |s: &mut App, tx: &mut Tx| s.choose(what, tx))
@@ -1489,8 +1515,8 @@ fn tabs(s: &App, half: usize, k: &Kit) -> El {
             } else {
                 k.c.text_muted
             }));
-        let close =
-            button(k, "탭 닫기", "×").on_press(move |s: &mut App, tx: &mut Tx| s.close_tab(id, tx));
+        let close = button(k, language::close_tab(), "×")
+            .on_press(move |s: &mut App, tx: &mut Tx| s.close_tab(id, tx));
         let mut tab = row()
             .key(format!("tab{id}"))
             .h_full()
@@ -1507,10 +1533,10 @@ fn tabs(s: &App, half: usize, k: &Kit) -> El {
     }
     // Anchor the menu to this pane's Add button.
     let key = format!("add{half}");
-    let add = button(k, ADD, "+")
+    let add = button(k, language::add_tab(), "+")
         .key(key.as_str())
         .on_press(move |_: &mut App, tx: &mut Tx| {
-            let item = |what: &str| PopupItem::new(what, what);
+            let item = |what: &str| PopupItem::new(what, action(what));
             let menu = PopupMenu::new().items([FILES, FOLDER, SERVER].map(item));
             tx.popup_menu(menu, &key, |s: &mut App, what, tx| {
                 if let Some(what) = what {
@@ -1531,16 +1557,23 @@ fn tabs(s: &App, half: usize, k: &Kit) -> El {
         return bar;
     }
     let split = match s.halves.len() {
-        2 => Some(button(k, JOIN, "합치기")),
-        _ => here.shown().map(|_| button(k, SPLIT, "나누기")),
+        2 => Some(button(k, language::join_panes(), language::join())),
+        _ => here
+            .shown()
+            .map(|_| button(k, language::split_panes(), language::split())),
     };
-    let look = button(k, LOOK, LOOK).on_press(|s: &mut App, tx: &mut Tx| {
-        tx.popup_menu(s.look_menu(), LOOK, |s: &mut App, chosen, tx| {
-            if let Some(chosen) = chosen {
-                s.change_look(chosen, tx);
-            }
+    // Opens the menu below itself.
+    const LOOK: &str = "look";
+    let name = language::view();
+    let look = button(k, name, name)
+        .key(LOOK)
+        .on_press(|s: &mut App, tx: &mut Tx| {
+            tx.popup_menu(s.look_menu(), LOOK, |s: &mut App, chosen, tx| {
+                if let Some(chosen) = chosen {
+                    s.change_look(chosen, tx);
+                }
+            });
         });
-    });
     bar.children(split.map(|b| b.on_press(|s: &mut App, tx: &mut Tx| s.split(tx))))
         .child(look)
 }
@@ -1568,21 +1601,24 @@ fn notice(k: &Kit, message: &str) -> El {
 
 fn side(s: &App, folder: &Folder, k: &Kit, dark: bool) -> El {
     let changes = s.changes().filter(|_| s.list_changes);
-    let refresh = button(k, "목록 새로 고침", "새로 고침").on_press(|s: &mut App| {
-        if s.list_changes {
-            if let Some(c) = s.changes_mut() {
-                c.refresh();
+    let refresh =
+        button(k, language::refresh_list(), language::refresh()).on_press(|s: &mut App| {
+            if s.list_changes {
+                if let Some(c) = s.changes_mut() {
+                    c.refresh();
+                }
+            } else if let Some(folder) = &mut s.folder {
+                folder.refresh();
             }
-        } else if let Some(folder) = &mut s.folder {
-            folder.refresh();
-        }
-    });
-    let find = button(k, "파일 찾기", "찾기").on_press(|s: &mut App| s.find_file());
+        });
+    let find =
+        button(k, language::find_file(), language::find()).on_press(|s: &mut App| s.find_file());
     let mut head = row().h(BAR).px(6.0).items_center();
     if folder.is_git() {
         let choice = |button: El, on| if on { button.fill(k.c.bg_base) } else { button };
-        let files = button(k, "파일 목록", "파일").on_press(|s: &mut App| s.list_changes = false);
-        let changed = button(k, "변경된 파일 목록", "변경")
+        let files = button(k, language::file_list(), language::files())
+            .on_press(|s: &mut App| s.list_changes = false);
+        let changed = button(k, language::changed_files(), language::changed())
             .on_press(|s: &mut App, tx: &mut Tx| s.show_changes(tx));
         head = head
             .child(choice(files, changes.is_none()))
@@ -1602,7 +1638,7 @@ fn side(s: &App, folder: &Folder, k: &Kit, dark: bool) -> El {
                 },
                 move |s: &App, i| changed_file(s, i, &Kit::neutral(dark)),
             )
-            .virtual_rows_version(("changed", c.revision(), dark)),
+            .virtual_rows_version(("changed", c.revision(), dark, language::is_korean())),
         None => rows
             .key("files")
             .virtual_rows(
@@ -1629,7 +1665,8 @@ fn side(s: &App, folder: &Folder, k: &Kit, dark: bool) -> El {
             stick_bottom: false,
         })
         .child(rows);
-    let close = button(k, "폴더 닫기", "×").on_press(|s: &mut App, tx: &mut Tx| s.close_folder(tx));
+    let close = button(k, language::close_folder(), "×")
+        .on_press(|s: &mut App, tx: &mut Tx| s.close_folder(tx));
     let mut side = col().w(SIDE).h_full().fill(k.c.page).child(
         head.child(find)
             .child(refresh)
@@ -1693,9 +1730,9 @@ fn changed_file(s: &App, i: usize, k: &Kit) -> El {
         return el();
     };
     let (mark, path, compared) = match item {
-        Item::File(f) => (status_name(f.status), f.path(), true),
-        Item::Other(Other::Untracked, path) => ("미추적", path, false),
-        Item::Other(Other::Conflict, path) => ("충돌", path, false),
+        Item::File(f) => (language::status(f.status), f.path(), true),
+        Item::Other(Other::Untracked, path) => (language::untracked(), path, false),
+        Item::Other(Other::Conflict, path) => (language::conflict(), path, false),
     };
     let (folder, name) = path.rsplit_once('/').unwrap_or(("", path));
     let target = path.to_owned();
@@ -2152,7 +2189,7 @@ pub mod tests {
         assert_eq!(press("c.txt"), (vec!["b.txt".into()], 0));
         assert_eq!(press("b.txt"), (vec![], 0));
         // The three ways to open something are offered again.
-        assert!(rt.find_by_role("button", SERVER).is_ok());
+        assert!(rt.find_by_role("button", action(SERVER)).is_ok());
     }
 
     #[test]
@@ -2183,7 +2220,7 @@ pub mod tests {
             Location::Local(folder)
         );
         // Select two files in the Windows file dialog.
-        rt.click_by_role("button", ADD);
+        rt.click_by_role("button", language::add_tab());
         rt.frame(0.1);
         rt.resolve_popup(Some(FILES)).unwrap();
         rt.frame(0.1);
@@ -2207,7 +2244,7 @@ pub mod tests {
         assert_eq!(rt.state.halves[0].active, 4);
         // The saved session excludes the server folder picker.
         rt.update(|s, tx| s.choose(SERVER, tx));
-        assert_eq!(names(&rt.state)[5..], [SERVER]);
+        assert_eq!(names(&rt.state)[5..], [action(SERVER)]);
         let session = Session::read(&store);
         assert_eq!(
             (session.halves[0].tabs.len(), session.halves[0].active),
@@ -2222,14 +2259,14 @@ pub mod tests {
         let (mut rt, _rx) = begin(&store, Vec::new());
         assert_eq!(rt.state.settings.theme, Theme::System);
         for theme in [Theme::Light, Theme::Dark] {
-            rt.click_by_role("button", LOOK);
+            rt.click_by_role("button", language::view());
             rt.frame(0.1);
             rt.resolve_popup(Some(theme.id())).unwrap();
             rt.frame(0.1);
             assert_eq!(rt.state.settings.theme, theme);
         }
         // A menu that is closed without a choice.
-        rt.click_by_role("button", LOOK);
+        rt.click_by_role("button", language::view());
         rt.frame(0.1);
         rt.resolve_popup(None).unwrap();
         drop(rt);
@@ -2258,7 +2295,7 @@ pub mod tests {
         let place = |rt: &Runtime<App>| rt.state.here().shown().unwrap().place();
         assert_eq!(place(&rt), Place::Line(300));
         let open = |rt: &mut Runtime<App>, what: &str| {
-            rt.click_by_role("button", LOOK);
+            rt.click_by_role("button", language::view());
             rt.frame(0.1);
             rt.resolve_popup(Some(what)).unwrap();
             frames(rt);
@@ -2326,12 +2363,81 @@ pub mod tests {
 
     /// Select an item from the View menu and let the window update.
     fn choose_look(rt: &mut Runtime<App>, what: &str) {
-        rt.click_by_role("button", LOOK);
+        rt.click_by_role("button", language::view());
         rt.frame(0.1);
         rt.resolve_popup(Some(what)).unwrap();
         for _ in 0..4 {
             rt.frame(0.1);
         }
+    }
+
+    #[test]
+    fn the_language_is_chosen_and_kept() {
+        let dir = TempDir::new("language");
+        let store = dir.0.join("session.json");
+        let path = dir.0.join("a.txt");
+        std::fs::write(&path, "one line\n".repeat(600)).unwrap();
+        let (mut rt, rx) = begin(&store, vec![Location::Local(path)]);
+        until(&mut rt, &rx, loaded);
+        let id = rt.state.here().shown().unwrap().id;
+        rt.update(|s, tx| s.text_in(id).unwrap().scroll_to(300, tx));
+        rt.frame(0.1);
+        rt.frame(0.1);
+        press(&mut rt, Key::Command('f'));
+        choose_look(&mut rt, Break::Word.id());
+        // All text on screen and in the view menu.
+        let texts = |rt: &mut Runtime<App>| {
+            let elements = rt.elements().into_iter();
+            let texts = elements.flat_map(|e| [e.text.map(|t| t.to_string()), e.label]);
+            let mut texts: Vec<String> = texts.flatten().collect();
+            rt.click_by_role("button", language::view());
+            rt.frame(0.1);
+            texts.push(format!("{:?}", rt.popup_menu().expect("the menu")));
+            rt.resolve_popup(None).unwrap();
+            texts
+        };
+        let hangul = |texts: &[String]| -> Vec<String> {
+            let is_hangul = |c| ('가'..='힣').contains(&c);
+            let with = texts.iter().filter(|t| t.contains(is_hangul));
+            with.cloned().collect()
+        };
+        let place = |rt: &Runtime<App>| rt.state.here().shown().unwrap().place();
+        let schema = || {
+            let schema = std::fs::read_to_string(dir.0.join("settings.schema.json"));
+            schema.unwrap().contains("Natjang 설정")
+        };
+        // The search bar covers the lines before this one.
+        let before = Place::Line(302);
+        let korean = texts(&mut rt);
+        assert!(hangul(&korean).len() > 5, "{korean:?}");
+        assert!(korean.last().unwrap().contains("줄 나눔 기준"));
+        assert_eq!(rt.state.settings.line_break(), Break::Word);
+        assert_eq!((place(&rt), schema()), (before.clone(), true));
+
+        choose_look(&mut rt, "language en");
+        assert_eq!(names(&rt.state), ["a.txt"]);
+        assert_eq!((place(&rt), schema()), (before.clone(), false));
+        let mut english = texts(&mut rt);
+        // The menu item for the language stays readable for everyone.
+        let menu = english.pop().unwrap();
+        let menu = menu.replace("언어 / Language", "").replace("한국어", "");
+        english.push(menu.clone());
+        assert_eq!(hangul(&english), [""; 0]);
+        assert!(menu.contains("Word wrap") && !menu.contains("Break Korean lines"));
+        assert!(rt.find_by_role("button", "Close search").is_ok());
+        // Rune's default applies to Korean text, and the setting is kept for later.
+        assert_eq!(rt.state.settings.line_break(), Break::Letter);
+        assert_eq!(rt.state.settings.korean_break, Break::Word);
+        drop(rt);
+
+        let (mut rt, rx) = begin(&store, Vec::new());
+        until(&mut rt, &rx, loaded);
+        assert_eq!(rt.state.settings.language, Language::English);
+        assert!(rt.find_by_role("button", "View").is_ok());
+        choose_look(&mut rt, "language ko");
+        assert_eq!(rt.state.settings.line_break(), Break::Word);
+        assert!(texts(&mut rt).last().unwrap().contains("줄 나눔 기준"));
+        choose_look(&mut rt, Break::Letter.id());
     }
 
     /// Collect the prefixes of the rendered paragraph containing `part` that end at a line break
@@ -3113,13 +3219,13 @@ pub mod tests {
         };
         assert_eq!(zoom(&rt), None, "the width of the window");
         for percent in crate::layout::ZOOMS {
-            rt.click_by_role("button", crate::pdf::ZOOM);
+            rt.click_by_role("button", language::zoom());
             rt.frame(0.1);
             rt.resolve_popup(Some(&percent.to_string())).unwrap();
             rt.frame(0.1);
             assert_eq!(zoom(&rt), Some(f32::from(percent) / 100.0));
         }
-        rt.click_by_role("button", crate::pdf::ZOOM);
+        rt.click_by_role("button", language::zoom());
         rt.frame(0.1);
         rt.resolve_popup(None).unwrap();
         assert_eq!(zoom(&rt), Some(5.0), "closed without a choice");
@@ -3309,7 +3415,7 @@ pub mod tests {
 
         // The menu, and a new default.
         let mut choose = |what: &str| {
-            rt.click_by_role("button", SIZE);
+            rt.click_by_role("button", language::font_size());
             rt.frame(0.1);
             rt.resolve_popup(Some(what)).unwrap();
             rt.frame(0.1);

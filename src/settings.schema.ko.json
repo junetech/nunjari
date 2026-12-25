@@ -8,6 +8,11 @@
       "description": "이 스키마 파일의 위치입니다.",
       "type": "string"
     },
+    "language": {
+      "description": "화면에 표시할 언어입니다. ko는 한국어, en은 영어입니다. system이면 Windows의 표시 언어가 한국어일 때 한국어로, 그 밖의 언어일 때 영어로 표시합니다.",
+      "enum": ["system", "ko", "en"],
+      "default": "system"
+    },
     "theme": {
       "description": "system은 Windows의 테마 설정을 따릅니다. light는 밝은 테마를, dark는 어두운 테마를 사용합니다.",
       "enum": ["system", "light", "dark"],
@@ -27,7 +32,7 @@
       "default": true
     },
     "koreanLineBreak": {
-      "description": "한글 줄바꿈 기준을 선택합니다. letter는 음절 사이에서도 줄을 바꿉니다. word는 어절 단위로 줄을 바꾸되, 한 줄보다 긴 어절은 나눌 수 있습니다. /와 - 뒤에서도 줄을 바꿀 수 있습니다. 중국어와 일본어에는 적용하지 않습니다.",
+      "description": "한글 줄바꿈 기준을 선택합니다. letter는 음절 사이에서도 줄을 바꿉니다. word는 어절 단위로 줄을 바꾸되, 한 줄보다 긴 어절은 나눌 수 있습니다. /와 - 뒤에서도 줄을 바꿀 수 있습니다. 중국어와 일본어에는 적용하지 않습니다. 화면을 영어로 표시하면 이 값과 관계없이 letter를 적용합니다.",
       "enum": ["word", "letter"],
       "default": "letter"
     },

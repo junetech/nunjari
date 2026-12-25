@@ -11,6 +11,7 @@ mod editor;
 mod files;
 mod folder;
 mod fonts;
+mod language;
 mod layout;
 mod look;
 mod markdown;

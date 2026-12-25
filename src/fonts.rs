@@ -7,6 +7,7 @@ use rune::text::{family_maps, installed_families};
 use rune_kit::Kit;
 
 use crate::choice::{About, Choice, find};
+use crate::language;
 
 /// An empty name selects the default font.
 const DEFAULT: &str = "";
@@ -26,14 +27,14 @@ const KOREAN: [(&str, &str); 9] = [
 ];
 
 static FOR_TEXT: About = About {
-    title: "본문 글꼴",
-    asks: "글꼴 이름",
+    title: language::text_font,
+    asks: language::font_name,
     rows: 8,
     label: |font| (name(font).into_owned(), beside(font, "Inter")),
 };
 static FOR_CODE: About = About {
-    title: "코드 글꼴",
-    asks: "글꼴 이름",
+    title: language::code_font,
+    asks: language::font_name,
     rows: 8,
     label: |font| {
         let installed = |name: &&str| installed_families().iter().any(|f| f.name() == *name);
@@ -44,7 +45,7 @@ static FOR_CODE: About = About {
 
 fn name(font: &str) -> Cow<'_, str> {
     if font == DEFAULT {
-        return "기본값".into();
+        return language::default_font().into();
     }
     match KOREAN.iter().find(|(name, _)| *name == font) {
         Some((_, korean)) => format!("{korean} ({font})").into(),
@@ -57,7 +58,7 @@ fn beside(font: &str, own: &str) -> String {
     match font {
         DEFAULT => own.to_owned(),
         // Rune uses a fallback font for missing glyphs.
-        _ if family_maps(font, '가') == Some(false) => "한글 없음".to_owned(),
+        _ if family_maps(font, '가') == Some(false) => language::no_hangul().to_owned(),
         _ => String::new(),
     }
 }
@@ -111,10 +112,8 @@ impl Fonts {
 
     pub fn view(&self, k: &Kit, dark: bool) -> El {
         let note = match self.list.is_empty() {
-            true => "검색어와 일치하는 글꼴이 없습니다.",
-            false => {
-                "선택한 글꼴을 바로 미리 볼 수 있습니다. Enter를 누르면 저장하고 Esc를 누르면 취소합니다."
-            }
+            true => language::no_such_font(),
+            false => language::font_preview(),
         };
         self.list.view(Some(note.to_owned()), k, dark)
     }

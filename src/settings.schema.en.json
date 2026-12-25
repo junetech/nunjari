@@ -1,0 +1,76 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Natjang settings",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "$schema": {
+      "description": "The location of this schema file.",
+      "type": "string"
+    },
+    "language": {
+      "description": "The language of the window. ko is Korean, and en is English. system shows Korean if Windows is displayed in Korean, and English otherwise.",
+      "enum": ["system", "ko", "en"],
+      "default": "system"
+    },
+    "theme": {
+      "description": "system follows the Windows theme. light and dark always use that theme.",
+      "enum": ["system", "light", "dark"],
+      "default": "system"
+    },
+    "textFont": {
+      "description": "The font for body text. Enter the English name of the font, such as Malgun Gothic. null uses the default font.",
+      "$ref": "#/definitions/font"
+    },
+    "codeFont": {
+      "description": "The font for code: text files, changes, Markdown source, and code in Markdown documents. Enter the English name of the font, such as D2Coding. null uses the default font.",
+      "$ref": "#/definitions/font"
+    },
+    "wordWrap": {
+      "description": "Word wrap in text files, Markdown source, and changes. true breaks long lines at the width of the window. false lets them scroll sideways. This does not apply to rendered Markdown.",
+      "type": "boolean",
+      "default": true
+    },
+    "koreanLineBreak": {
+      "description": "Where Korean text can break. letter allows breaks between syllables. word keeps words whole, but can break a word that is longer than a line, and breaks after / and -. This does not apply to Chinese and Japanese. If the window is in English, letter applies in any case.",
+      "enum": ["word", "letter"],
+      "default": "letter"
+    },
+    "document": {
+      "description": "The font size of rendered Markdown documents.",
+      "$ref": "#/definitions/size",
+      "default": { "now": 10.5, "default": 10.5 }
+    },
+    "code": {
+      "description": "The font size of text files, Markdown source, and changes.",
+      "$ref": "#/definitions/size",
+      "default": { "now": 9, "default": 9 }
+    }
+  },
+  "definitions": {
+    "font": {
+      "type": ["string", "null"],
+      "pattern": "^[^\"\\\\]*[^\"\\\\\\s][^\"\\\\]*$",
+      "default": null
+    },
+    "size": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "now": {
+          "description": "The current font size in points. If it is missing, default applies.",
+          "$ref": "#/definitions/points"
+        },
+        "default": {
+          "description": "Ctrl+0 returns to this font size. The unit is points.",
+          "$ref": "#/definitions/points"
+        }
+      }
+    },
+    "points": {
+      "type": "number",
+      "minimum": 8,
+      "maximum": 26
+    }
+  }
+}

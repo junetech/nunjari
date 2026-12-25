@@ -5,23 +5,26 @@ use std::path::PathBuf;
 
 use rune_json::{Value, json};
 
+use crate::language::{self, Language};
 use crate::look::{Break, FONTS, SIZES, Size, Theme};
 use crate::session::replace;
 
-/// Editors use this schema to validate `settings.json`. Natjang writes both files to the same
-/// directory.
-const SCHEMA: &str = include_str!("settings.schema.json");
+/// Editors use this schema to validate `settings.json`, and show its descriptions. Natjang writes both
+/// files to the same directory.
+const SCHEMA_IN_KOREAN: &str = include_str!("settings.schema.ko.json");
+const SCHEMA_IN_ENGLISH: &str = include_str!("settings.schema.en.json");
 const SCHEMA_FILE: &str = "settings.schema.json";
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Settings {
+    pub language: Language,
     pub theme: Theme,
     /// Body font. `None` selects the default font.
     pub text_font: Option<String>,
     pub code_font: Option<String>,
     /// Wrap long lines in text files, Markdown source, and Git diffs.
     pub word_wrap: bool,
-    /// Line break option for Korean text.
+    /// Line break option for Korean text. [`Settings::line_break`] tells which one applies.
     pub korean_break: Break,
     /// Font size for rendered Markdown.
     pub document: Size,
@@ -30,9 +33,10 @@ pub struct Settings {
 }
 
 impl Default for Settings {
-    /// Default theme, fonts, font sizes, and line break settings.
+    /// Default language, theme, fonts, font sizes, and line break settings.
     fn default() -> Self {
         Settings {
+            language: Language::System,
             theme: Theme::System,
             text_font: None,
             code_font: None,
@@ -59,6 +63,14 @@ impl Settings {
         }
     }
 
+    /// The menu has the line break option only in Korean. In other languages, the default applies.
+    pub fn line_break(&self) -> Break {
+        match self.language.is_korean() {
+            true => self.korean_break,
+            false => Settings::default().korean_break,
+        }
+    }
+
     /// Build the font family lists for Rune. Use the default fonts as fallbacks for missing
     /// glyphs.
     pub fn families(&self) -> (String, String) {
@@ -79,6 +91,7 @@ impl Settings {
         let size = |s: Size| json!({ "now": points(s.now), "default": points(s.default) });
         let value = json!({
             "$schema": format!("./{SCHEMA_FILE}"),
+            "language": self.language.id(),
             "theme": self.theme.id(),
             "textFont": self.text_font.as_deref(),
             "codeFont": self.code_font.as_deref(),
@@ -102,6 +115,10 @@ impl Settings {
         for (name, value) in value.as_object().ok_or(1_usize)? {
             let used = match name.as_str() {
                 "$schema" => true,
+                "language" => set(
+                    &mut settings.language,
+                    value.as_str().and_then(Language::from_id),
+                ),
                 "theme" => set(&mut settings.theme, value.as_str().and_then(Theme::from_id)),
                 "textFont" => set(&mut settings.text_font, read_font(value)),
                 "codeFont" => set(&mut settings.code_font, read_font(value)),
@@ -168,17 +185,37 @@ pub fn file() -> Option<PathBuf> {
     Some(folder.join("natjang").join("settings.json"))
 }
 
-/// Parsed settings and an optional diagnostic message.
+/// Parsed settings, and what is wrong with the file.
 pub struct Read {
     /// `None` if the file cannot be read or parsed.
     pub settings: Option<Settings>,
-    /// Message for the user about a problem with the file.
-    pub problem: Option<String>,
+    pub problem: Option<Problem>,
+}
+
+/// A problem with the settings file. The settings can change the language, so the message is written
+/// after they apply.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Problem {
+    NotRead(String),
+    /// The file cannot be parsed. This is the line with the error.
+    Broken(usize),
+    /// The names of unknown items and of those with invalid values.
+    Wrong(Vec<String>),
+}
+
+impl Problem {
+    /// The message for the user.
+    pub fn text(&self) -> String {
+        let problem = match self {
+            Problem::NotRead(e) => return language::settings_not_read(e),
+            Problem::Broken(line) => language::settings_broken(*line),
+            Problem::Wrong(names) => language::settings_wrong(&names.join(", ")),
+        };
+        format!("{problem} {}", language::settings_kept())
+    }
 }
 
 fn read(bytes: &[u8]) -> Read {
-    const KEPT: &str =
-        "앱에서 설정을 변경하면 기존 파일을 settings.json.bad로 복사한 뒤 새 설정을 저장합니다.";
     let parsed = match std::str::from_utf8(bytes) {
         Ok(text) => Settings::parse(text),
         Err(e) => {
@@ -188,25 +225,12 @@ fn read(bytes: &[u8]) -> Read {
     };
     let (settings, problem) = match parsed {
         Ok((settings, wrong)) => {
-            let problem = (!wrong.is_empty()).then(|| {
-                let wrong = wrong.join(", ");
-                format!(
-                    "settings.json에 알 수 없는 항목이나 잘못된 값이 있습니다({wrong}). 잘못된 값에는 기본값을 사용합니다."
-                )
-            });
+            let problem = (!wrong.is_empty()).then_some(Problem::Wrong(wrong));
             (Some(settings), problem)
         }
-        Err(line) => (
-            None,
-            Some(format!(
-                "settings.json의 {line}번째 줄 근처에 오류가 있습니다. 이 파일의 설정을 적용하지 않았습니다."
-            )),
-        ),
+        Err(line) => (None, Some(Problem::Broken(line))),
     };
-    Read {
-        settings,
-        problem: problem.map(|p| format!("{p} {KEPT}")),
-    }
+    Read { settings, problem }
 }
 
 /// The settings file on disk.
@@ -221,10 +245,7 @@ impl Store {
     pub fn open(file: PathBuf) -> Self {
         let held = Vec::new();
         let mut store = Store { file, held };
-        if store.file.exists() {
-            // Ignore errors because only editors use the schema.
-            let _ = store.write_schema();
-        } else {
+        if !store.file.exists() {
             // If the folder is not writable, keep the settings in memory only.
             let _ = store.write(&Settings::default());
             store.held.clear();
@@ -240,7 +261,7 @@ impl Store {
             Err(e) => {
                 return Some(Read {
                     settings: None,
-                    problem: Some(format!("settings.json을 읽지 못했습니다. {e}")),
+                    problem: Some(Problem::NotRead(e.to_string())),
                 });
             }
         };
@@ -272,15 +293,21 @@ impl Store {
         let text = settings.text();
         replace(&self.file, &text)?;
         self.held = text.into_bytes();
-        self.write_schema()
+        self.write_schema();
+        Ok(())
     }
 
-    fn write_schema(&self) -> Result<()> {
+    /// Write the schema in the language of the window. Ignore errors because only editors use it.
+    pub fn write_schema(&self) {
+        let schema = match language::is_korean() {
+            true => SCHEMA_IN_KOREAN,
+            false => SCHEMA_IN_ENGLISH,
+        };
         let file = self.file.with_file_name(SCHEMA_FILE);
-        if std::fs::read(&file).is_ok_and(|held| held == SCHEMA.as_bytes()) {
-            return Ok(());
+        if std::fs::read(&file).is_ok_and(|held| held == schema.as_bytes()) {
+            return;
         }
-        replace(&file, SCHEMA)
+        let _ = replace(&file, schema);
     }
 }
 
@@ -292,7 +319,7 @@ mod tests {
 
     fn settings(text: &str) -> (Option<Settings>, Option<String>) {
         let Read { settings, problem } = read(text.as_bytes());
-        (settings, problem)
+        (settings, problem.map(|p| p.text()))
     }
 
     #[test]
@@ -309,6 +336,7 @@ mod tests {
         assert!(store.read().is_none(), "nothing new");
         for theme in Theme::ALL {
             chosen.theme = theme;
+            chosen.language = Language::English;
             chosen.document.step(Step::Larger);
             chosen.code.default = 10.4;
             chosen.code_font = Some("Font 1".to_owned());
@@ -345,6 +373,7 @@ mod tests {
             ("{\"textFont\":\" \"}", "textFont"),
             ("{\"wordWrap\":\"false\"}", "wordWrap"),
             ("{\"koreanLineBreak\":\"line\"}", "koreanLineBreak"),
+            ("{\"language\":\"zh\"}", "language"),
             ("{\"fontSize\":9}", "fontSize"),
         ] {
             let (settings, problem) = settings(text);
@@ -370,7 +399,7 @@ mod tests {
         }
         let (settings, problem) = {
             let Read { settings, problem } = read(b"{\n\"theme\": \"\xff\"}");
-            (settings, problem.unwrap())
+            (settings, problem.unwrap().text())
         };
         assert!(
             settings.is_none() && problem.contains(" 2번째"),
@@ -395,7 +424,15 @@ mod tests {
     /// font size limits.
     #[test]
     fn the_schema_is_right() {
-        let schema = rune_json::parse_owned(SCHEMA).unwrap();
+        let schema = rune_json::parse_owned(SCHEMA_IN_KOREAN).unwrap();
+        // Both schemas differ only in what people read.
+        let rules = |schema: &str| -> Vec<String> {
+            let lines = schema.lines().map(str::trim);
+            let for_people = ["\"title\"", "\"description\""];
+            let rules = lines.filter(|l| !for_people.iter().any(|p| l.starts_with(p)));
+            rules.map(str::to_owned).collect()
+        };
+        assert_eq!(rules(SCHEMA_IN_KOREAN), rules(SCHEMA_IN_ENGLISH));
         let at = |path: &str| {
             let found = path.split('/').try_fold(&schema, |v, name| v.get(name));
             found.unwrap_or_else(|| panic!("{path}")).clone()
@@ -410,7 +447,14 @@ mod tests {
             names(&at("definitions/size/properties")),
             names(written.get("code").unwrap())
         );
-        for name in ["theme", "wordWrap", "koreanLineBreak", "document", "code"] {
+        for name in [
+            "language",
+            "theme",
+            "wordWrap",
+            "koreanLineBreak",
+            "document",
+            "code",
+        ] {
             let value = at(&format!("properties/{name}/default"));
             let text = format!("{{\"{name}\":{value}}}");
             assert_eq!(settings(&text), (Some(Settings::default()), None), "{name}");
@@ -421,6 +465,7 @@ mod tests {
             let ids = ids.as_array().unwrap().iter();
             ids.map(|id| id.as_str().unwrap().to_owned()).collect()
         };
+        assert_eq!(ids("language"), Language::ALL.map(Language::id));
         assert_eq!(ids("theme"), Theme::ALL.map(Theme::id));
         assert_eq!(ids("koreanLineBreak"), Break::ALL.map(Break::id));
         let limit = |name| at(&format!("definitions/points/{name}")).as_f64().unwrap() as f32;

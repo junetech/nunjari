@@ -3,6 +3,8 @@
 use rune::{ColorScheme, El, FontSmoothing};
 use rune_kit::{Kit, ScrollBar, ScrollBarStyle};
 
+use crate::language;
+
 /// Default font families for body text and code. Rune uses Malgun Gothic for Korean text by
 /// default.
 pub const FONTS: (&str, &str) = ("Inter", "ui-monospace");
@@ -33,9 +35,9 @@ impl Theme {
 
     pub fn label(self) -> &'static str {
         match self {
-            Theme::System => "시스템 설정 따르기",
-            Theme::Light => "밝게",
-            Theme::Dark => "어둡게",
+            Theme::System => language::follow_system(),
+            Theme::Light => language::light(),
+            Theme::Dark => language::dark(),
         }
     }
 
@@ -83,8 +85,8 @@ impl Break {
 
     pub fn label(self) -> &'static str {
         match self {
-            Break::Word => "어절",
-            Break::Letter => "글자",
+            Break::Word => language::break_words(),
+            Break::Letter => language::break_letters(),
         }
     }
 

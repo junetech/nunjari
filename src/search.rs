@@ -4,6 +4,7 @@ use rune::{El, Icon, Key, KeyEvent, TextEdit, Tx, row, text};
 use rune_kit::{ControlSize, IconButton, IconButtonVariant, Kit};
 
 use crate::app::{App, framed, input, search_key};
+use crate::language;
 
 /// The height of the bar in points.
 const HEIGHT: f32 = 36.0;
@@ -76,9 +77,13 @@ impl SearchBar {
             .nowrap()
             .color(k.c.text_muted)
             .on_press(move |_: &mut App, tx: &mut Tx| tx.focus(search_key(id), true));
-        let input = input(k, search_key(id), "검색", &self.query, move |s| {
-            s.query(id)
-        });
+        let input = input(
+            k,
+            search_key(id),
+            language::search(),
+            &self.query,
+            move |s| s.query(id),
+        );
         let input = input.on_input_key(move |s: &mut App, key: &KeyEvent, tx: &mut Tx| {
             let enter = key.key == Key::Enter;
             if enter {
@@ -100,11 +105,26 @@ impl SearchBar {
                 .items_center()
                 .fill(k.c.page)
                 .child(field.grow(1.0).shrink().min_w(0.0))
-                .child(icon(k, k.glyph.chevron_up, "이전 결과", find(false)))
-                .child(icon(k, k.glyph.chevron_down, "다음 결과", find(true)))
-                .child(icon(k, k.glyph.close, "검색 닫기", move |s, tx| {
-                    s.close_search(id, tx);
-                }))
+                .child(icon(
+                    k,
+                    k.glyph.chevron_up,
+                    language::previous_match(),
+                    find(false),
+                ))
+                .child(icon(
+                    k,
+                    k.glyph.chevron_down,
+                    language::next_match(),
+                    find(true),
+                ))
+                .child(icon(
+                    k,
+                    k.glyph.close,
+                    language::close_search(),
+                    move |s, tx| {
+                        s.close_search(id, tx);
+                    },
+                ))
                 // Rune skips this handler during text composition.
                 .on_key_preview(move |s: &mut App, key: &KeyEvent, tx: &mut Tx| {
                     let escape = key.key == Key::Escape;
@@ -119,7 +139,7 @@ impl SearchBar {
 
 /// The toolbar button that opens the bar.
 pub fn search_button(k: &Kit, id: u64) -> El {
-    icon(k, k.glyph.search, "검색", move |s, tx| {
+    icon(k, k.glyph.search, language::search(), move |s, tx| {
         s.open_search(id, tx);
     })
 }

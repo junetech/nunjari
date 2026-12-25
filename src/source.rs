@@ -5,6 +5,7 @@ use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
+use crate::language;
 use crate::ssh;
 
 /// Events that arrive within this time are handled together.
@@ -178,12 +179,10 @@ pub enum Loaded {
     Data(Stamp, Vec<u8>),
 }
 
-pub const MISSING: &str = "파일을 찾을 수 없습니다.";
-
 fn message(e: std::io::Error) -> String {
     match e.kind() {
-        std::io::ErrorKind::NotFound => MISSING.to_owned(),
-        _ => format!("파일을 읽을 수 없습니다: {e}"),
+        std::io::ErrorKind::NotFound => language::no_file().to_owned(),
+        _ => format!("{}: {e}", language::file_not_read()),
     }
 }
 
@@ -232,11 +231,11 @@ fn load_remote(
     let mut done = ssh::run(host, READ, &[path, &old, &most])?;
     match done.code {
         0 => {}
-        44 => return Err(MISSING.to_owned()),
-        45 => return Err("폴더를 열려면 경로 끝에 /를 붙이세요.".to_owned()),
-        _ => return Err(crate::command_error("파일을 읽을 수 없습니다", &done.error)),
+        44 => return Err(language::no_file().to_owned()),
+        45 => return Err(language::folder_needs_slash().to_owned()),
+        _ => return Err(crate::command_error(language::file_not_read(), &done.error)),
     }
-    let broken = || "서버의 응답을 읽을 수 없습니다.".to_owned();
+    let broken = || language::bad_answer().to_owned();
     let end = done.output.iter().position(|&b| b == b'\n');
     let end = end.ok_or_else(broken)?;
     let line = std::str::from_utf8(&done.output[..end]).map_err(|_| broken())?;

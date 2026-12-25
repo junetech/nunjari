@@ -7,13 +7,14 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 
 use rune::{El, Key, KeyEvent, Tx, col, row, text};
 use rune_kit::diff::{
-    DiffLabel, DiffLine, DiffMode, DiffRowKind, DiffState, DiffView, FileDiff, FileStatus,
-    LineKind, LineRef, Side, parse, parse_folded,
+    DiffLine, DiffMode, DiffRowKind, DiffState, DiffView, FileDiff, LineKind, LineRef, Side, parse,
+    parse_folded,
 };
 use rune_kit::headless::diff::word_diff_ranges;
 use rune_kit::{Kit, SegmentedControl};
 
-use crate::app::{App, SIZE, Wake, bar, button, sizes};
+use crate::app::{App, Wake, bar, button, sizes};
+use crate::language;
 use crate::look::{scroll_style, sized};
 use crate::source::Location;
 use crate::ssh::{self, CREATE_NO_WINDOW};
@@ -115,7 +116,7 @@ impl Changes {
             wide: false,
             state,
             others: Vec::new(),
-            message: Some("변경 내용을 읽는 중입니다.".to_owned()),
+            message: Some(language::reading_changes().to_owned()),
             loaded: false,
             stepped: None,
             request: 0,
@@ -170,9 +171,7 @@ impl Changes {
                 }
             });
         if let Err(e) = spawned {
-            self.message = Some(format!(
-                "변경 내용을 불러오는 작업을 시작하지 못했습니다: {e}"
-            ));
+            self.message = Some(language::changes_not_started(&e.to_string()));
         }
     }
 
@@ -444,8 +443,8 @@ impl Changes {
         if self.state.files().is_empty() {
             let message = match &self.message {
                 Some(m) => m,
-                None if self.others.is_empty() => "선택한 범위에 변경 내용이 없습니다.",
-                None => "선택한 범위에서 비교할 내용이 없습니다. 왼쪽 목록에서 파일을 선택하세요.",
+                None if self.others.is_empty() => language::no_changes(),
+                None => language::nothing_to_compare(),
             };
             return root.child(
                 col()
@@ -458,7 +457,7 @@ impl Changes {
         let print = sized(k, FONT, s.settings().code.now);
         let diff = DiffView::new(App::diff, App::diff_mut)
             .scroll_bar_styled(scroll_style(k))
-            .labels(label)
+            .labels(language::diff_label)
             .on_fetch_text(|s: &mut App, file, _| {
                 if let Some(c) = s.changes_mut() {
                     c.fetch(file);
@@ -470,8 +469,13 @@ impl Changes {
 
     fn bar(&self, k: &Kit, id: u64, size: f32) -> El {
         let scope = SCOPES.iter().position(|&s| s == self.scope);
-        let scopes = SegmentedControl::new(&["전체", "스테이징함", "스테이징 안 함"], scope)
-            .label("비교 범위")
+        let names = [
+            language::all_changes(),
+            language::staged(),
+            language::unstaged(),
+        ];
+        let scopes = SegmentedControl::new(&names, scope)
+            .label(language::scope())
             .fit()
             .on_pick(|s: &mut App, i, _: &mut Tx| {
                 if let Some(c) = s.changes_mut() {
@@ -479,8 +483,9 @@ impl Changes {
                     c.refresh();
                 }
             });
-        let modes = SegmentedControl::new(&["합쳐 보기", "나눠 보기"], Some(self.split as usize))
-            .label("보기 방식")
+        let names = [language::unified(), language::side_by_side()];
+        let modes = SegmentedControl::new(&names, Some(self.split as usize))
+            .label(language::diff_layout())
             .fit()
             .on_pick(|s: &mut App, i, tx: &mut Tx| {
                 if let Some(c) = s.changes_mut() {
@@ -500,11 +505,15 @@ impl Changes {
         let items = row()
             .child(scopes.build(k))
             .child(modes.build(k))
-            .child(step("이전", "이전 변경", false))
-            .child(step("다음", "다음 변경", true));
+            .child(step(
+                language::previous(),
+                language::previous_change(),
+                false,
+            ))
+            .child(step(language::next(), language::next_change(), true));
         let items = match &self.message {
             Some(m) if self.loaded => {
-                let m = format!("{m} 이전 내용을 표시합니다.");
+                let m = language::old_contents(m);
                 items.child(text(m).nowrap().color(k.c.text_muted))
             }
             _ => items,
@@ -513,38 +522,8 @@ impl Changes {
             k,
             Vec::new(),
             items,
-            sizes(k, id, SIZE, format!("{size} pt")),
+            sizes(k, id, language::font_size(), format!("{size} pt")),
         )
-    }
-}
-
-fn label(label: DiffLabel<'_>) -> Option<String> {
-    Some(match label {
-        DiffLabel::List => "변경 내용".into(),
-        DiffLabel::NoNewlineAtEndOfFile => "파일 끝에 줄바꿈 없음".into(),
-        DiffLabel::UnchangedLines(n) => format!("변경되지 않은 {n}줄"),
-        DiffLabel::ShowHiddenLines(n) | DiffLabel::ShowAllLines(n) => format!("{n}줄 모두 펼치기"),
-        DiffLabel::ShowMoreLinesAbove(n) => format!("위로 {n}줄 펼치기"),
-        DiffLabel::ShowMoreLinesBelow(n) => format!("아래로 {n}줄 펼치기"),
-        DiffLabel::ExpandFile => "파일 펼치기".into(),
-        DiffLabel::CollapseFile => "파일 접기".into(),
-        DiffLabel::FileStatus(status) => status_name(status).into(),
-        DiffLabel::BinaryFile => "바이너리 파일의 내용은 표시하지 않습니다.".into(),
-        DiffLabel::MovedWithoutChanges => "내용은 그대로이고 경로만 바뀌었습니다.".into(),
-        DiffLabel::ModeChanged => "파일 모드가 변경됐습니다.".into(),
-        DiffLabel::EmptyFile => "빈 파일".into(),
-        DiffLabel::NoChanges => "변경 내용 없음".into(),
-        _ => return None,
-    })
-}
-
-pub fn status_name(status: FileStatus) -> &'static str {
-    match status {
-        FileStatus::Modified => "수정",
-        FileStatus::Added => "추가",
-        FileStatus::Deleted => "삭제",
-        FileStatus::Renamed => "이름 변경",
-        FileStatus::Copied => "복사",
     }
 }
 
@@ -566,7 +545,7 @@ fn git(at: &Location, calls: &[Vec<&str>]) -> Vec<Output> {
                     .stdin(Stdio::null())
                     .creation_flags(CREATE_NO_WINDOW)
                     .output()
-                    .map_err(|e| format!("Git을 실행할 수 없습니다: {e}"))?;
+                    .map_err(|e| language::git_not_started(&e.to_string()))?;
                 if output.status.success() {
                     return Ok(output.stdout);
                 }
@@ -603,7 +582,7 @@ fn git(at: &Location, calls: &[Vec<&str>]) -> Vec<Output> {
 }
 
 fn git_error(line: &str) -> String {
-    crate::command_error("Git 명령이 실패했습니다", line)
+    crate::command_error(language::git_failed(), line)
 }
 
 fn decode_base64(text: &[u8]) -> Option<Vec<u8>> {
@@ -766,6 +745,8 @@ fn changed_lines(file: &FileDiff) -> impl Iterator<Item = (Option<u32>, Option<u
 #[cfg(test)]
 pub mod tests {
     use std::path::Path;
+
+    use rune_kit::diff::FileStatus;
 
     use super::*;
     use crate::render::tests::TempDir;

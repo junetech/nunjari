@@ -5,10 +5,11 @@ use rune_kit::Kit;
 
 use crate::choice::{About, Choice, find};
 use crate::folder::Folder;
+use crate::language;
 
 static ABOUT: About = About {
-    title: "파일 찾기",
-    asks: "파일 이름",
+    title: language::find_file,
+    asks: language::file_name,
     rows: 14,
     label: |path| {
         let (folder, name) = path.rsplit_once('/').unwrap_or(("", path));
@@ -43,24 +44,21 @@ impl Files {
     /// Explain why the file list is empty or incomplete.
     fn note(&self, folder: Option<&Folder>) -> Option<String> {
         let Some(folder) = folder else {
-            return Some("파일을 이름으로 찾으려면 먼저 폴더를 여세요.".to_owned());
+            return Some(language::open_folder_first().to_owned());
         };
         if folder.files().is_none() {
-            let message = folder.files_error().unwrap_or("파일 목록을 읽는 중입니다.");
+            let message = folder.files_error().unwrap_or(language::reading_files());
             return Some(message.to_owned());
         }
         if folder.files_cut() {
-            let count = self.count;
-            return Some(format!(
-                "파일 목록을 일부만 읽어 파일 {count}개만 검색했습니다."
-            ));
+            return Some(language::files_cut(self.count));
         }
         let none = self.list.is_empty();
         none.then(|| {
             if self.list.query.text.trim().is_empty() {
-                "이 폴더에 검색할 파일이 없습니다.".to_owned()
+                language::no_files().to_owned()
             } else {
-                "검색어와 일치하는 파일이 없습니다.".to_owned()
+                language::no_such_file().to_owned()
             }
         })
     }

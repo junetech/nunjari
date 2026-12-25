@@ -12,6 +12,7 @@ use rune::{
 use rune_kit::{Kit, ScrollBar};
 
 use crate::app::{App, Wake, bar, button, document_key, note, sizes};
+use crate::language;
 use crate::layout::{Anchor, Layout, ZOOMS, Zoom, percent, step};
 use crate::look::{Step, scroll_style};
 use crate::render::{Event, Job, Renderer};
@@ -24,9 +25,6 @@ use crate::words::{Area, Position, Words};
 
 /// Memory budget for cached page images. Visible pages can exceed this budget.
 const CACHE_BYTES: u64 = 64 << 20;
-
-/// The zoom button shows the current zoom level and opens the zoom menu.
-pub const ZOOM: &str = "확대 비율";
 
 /// How often the pages move while a selection is dragged past the edge of the window.
 const PULL: Duration = Duration::from_millis(16);
@@ -127,8 +125,8 @@ impl Pdf {
             move || wake()
         });
         let (renderer, message) = match Renderer::start(at, move || wake()) {
-            Ok(r) => (Some(r), "여는 중입니다.".to_owned()),
-            Err(e) => (None, format!("PDF를 불러오지 못했습니다: {e}")),
+            Ok(r) => (Some(r), language::opening().to_owned()),
+            Err(e) => (None, language::pdf_not_loaded(&e.to_string())),
         };
         let (start, zoom) = match *place {
             Place::Page {
@@ -887,7 +885,7 @@ impl Pdf {
             let page = el()
                 .key(format!("page{i}"))
                 .role("img")
-                .label(format!("페이지 {}", i + 1))
+                .label(language::page(i + 1))
                 .absolute(pt(r.x), pt(r.y))
                 .size(pt(r.w), pt(r.h))
                 .fill(k.c.white);
@@ -971,17 +969,17 @@ impl Pdf {
         }
         let count: usize = self.found.iter().map(Vec::len).sum();
         if self.words.iter().any(Option::is_none) {
-            return format!("검색 중 · {count}개");
+            return language::searching(count);
         }
         if self.words.iter().flatten().all(|w| w.text.is_empty()) {
-            return "검색할 텍스트 없음".to_owned();
+            return language::no_text().to_owned();
         }
         match self.current {
             Some((page, n)) => {
                 let before: usize = self.found[..page].iter().map(Vec::len).sum();
                 format!("{} / {count}", before + n + 1)
             }
-            None => format!("{count}개"),
+            None => language::matches(count),
         }
     }
 
@@ -996,16 +994,23 @@ impl Pdf {
         let first = vec![page, search_button(k, self.id)];
         let mut items = row();
         if let Some(message) = &self.message {
-            items = items.child(status(format!("{message} 이전 내용을 표시합니다.")));
+            items = items.child(status(language::old_contents(message)));
         }
         let id = self.id;
-        let fit = button(k, "너비 맞춤", "너비 맞춤").on_press(move |s: &mut App, tx: &mut Tx| {
-            s.step(id, Step::Reset, None, tx);
-        });
+        let fit = button(k, language::fit_width(), language::fit_width()).on_press(
+            move |s: &mut App, tx: &mut Tx| {
+                s.step(id, Step::Reset, None, tx);
+            },
+        );
         let sizes = row()
             .gap(12.0)
             .items_center()
-            .child(sizes(k, id, ZOOM, format!("{}%", self.percent())))
+            .child(sizes(
+                k,
+                id,
+                language::zoom(),
+                format!("{}%", self.percent()),
+            ))
             .child(fit);
         bar(k, first, items, sizes)
     }

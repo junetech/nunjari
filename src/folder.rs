@@ -8,6 +8,7 @@ use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
+use crate::language;
 use crate::source::Location;
 use crate::ssh::{self, CREATE_NO_WINDOW};
 
@@ -81,7 +82,7 @@ impl Folder {
             children: HashMap::new(),
             open: HashSet::new(),
             rows: Vec::new(),
-            message: Some("파일 목록을 읽는 중입니다.".to_owned()),
+            message: Some(language::reading_files().to_owned()),
             finding: false,
             below: None,
             revision: 0,
@@ -192,7 +193,7 @@ impl Folder {
                 }
             });
         if let Err(e) = spawned {
-            self.message = Some(format!("파일 목록을 읽을 수 없습니다: {e}"));
+            self.message = Some(language::files_not_read(&e.to_string()));
         }
     }
 
@@ -339,7 +340,7 @@ fn read_remote(host: &str, root: &str, path: String, try_git: bool) -> Listing {
             Listing::Folder(path, Ok(entries))
         }
         _ => {
-            let error = crate::command_error("폴더를 읽을 수 없습니다", &done.error);
+            let error = crate::command_error(language::folder_not_read(), &done.error);
             Listing::Folder(path, Err(error))
         }
     }
@@ -403,7 +404,10 @@ fn below_remote(host: &str, root: &str) -> Result<Below, String> {
     // An empty name signals a timeout. One extra file tells us whether the list exceeds the limit.
     let done = ssh::run(host, BELOW, &[root, &(MOST + 2).to_string()])?;
     if done.code != 0 {
-        return Err(crate::command_error("폴더를 읽을 수 없습니다", &done.error));
+        return Err(crate::command_error(
+            language::folder_not_read(),
+            &done.error,
+        ));
     }
     let output = String::from_utf8_lossy(&done.output);
     let mut below = Below::default();
@@ -457,7 +461,7 @@ fn git_files(root: &Path) -> Option<Vec<String>> {
 }
 
 fn read_folder(folder: &Path, path: &str) -> Result<Vec<Entry>, String> {
-    let error = |e| format!("폴더를 읽을 수 없습니다: {e}");
+    let error = |e| format!("{}: {e}", language::folder_not_read());
     let mut entries = Vec::new();
     for entry in std::fs::read_dir(folder).map_err(error)?.flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();

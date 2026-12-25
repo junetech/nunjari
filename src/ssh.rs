@@ -47,7 +47,7 @@ pub fn run(host: &str, script: &str, args: &[&str]) -> Result<Finished, String> 
             end_with_natjang(&child);
             child.wait_with_output()
         })
-        .map_err(|e| format!("ssh를 실행할 수 없습니다: {e}"))?;
+        .map_err(|e| crate::language::ssh_not_started(&e.to_string()))?;
     let error = String::from_utf8_lossy(&output.stderr);
     let error = without_escapes(error.lines().last().unwrap_or_default());
     match output.status.code() {
@@ -61,7 +61,7 @@ pub fn run(host: &str, script: &str, args: &[&str]) -> Result<Finished, String> 
 }
 
 fn connection_error(detail: &str) -> String {
-    crate::command_error("서버에 연결할 수 없습니다", detail)
+    crate::command_error(crate::language::not_connected(), detail)
 }
 
 /// Windows OpenSSH can print localized error text as octal escape sequences. Keep the readable

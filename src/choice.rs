@@ -14,9 +14,9 @@ const LIST: &str = "choices";
 
 /// Title, search field label, visible row count, and item labels for a picker.
 pub struct About {
-    pub title: &'static str,
+    pub title: fn() -> &'static str,
     /// What the field asks for.
-    pub asks: &'static str,
+    pub asks: fn() -> &'static str,
     /// The number of rows that fit on the list.
     pub rows: usize,
     /// Return the primary and secondary labels for an item.
@@ -89,7 +89,7 @@ impl Choice {
         let query = field(
             k,
             FIELD.to_owned(),
-            asks,
+            asks(),
             k.c.bg_deep,
             &self.query,
             |s| s.choice_mut().map(|c| &mut c.query),
@@ -127,7 +127,7 @@ impl Choice {
         let panel = col()
             .key("choose one")
             .role("dialog")
-            .label(title)
+            .label(title())
             .w(600.0)
             .max_w_full()
             .padding(8.0)

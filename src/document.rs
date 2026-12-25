@@ -259,7 +259,7 @@ fn read(
     };
     let event = match decode(data) {
         Some(body) => Event::Loaded(Arc::new(Text::new(body))),
-        None => Event::Notice("바이너리 파일이거나 UTF-8로 읽을 수 없어 내용을 표시하지 않습니다."),
+        None => Event::Notice(crate::language::not_text()),
     };
     Ok(Some((stamp, event)))
 }

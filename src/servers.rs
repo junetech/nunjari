@@ -10,6 +10,7 @@ use rune::{El, GrowthSpec, ScrollSpec, TextEdit, Tx, col, el, row, text};
 use rune_kit::Kit;
 
 use crate::app::{App, BAR, ROW, Wake, button, field};
+use crate::language;
 use crate::look::scroll_bar;
 use crate::source::Location;
 use crate::ssh;
@@ -87,8 +88,7 @@ impl Servers {
     fn choose(&mut self, host: &str) {
         let host = host.trim();
         if Location::remote(host, "/").is_none() {
-            self.message =
-                Some("서버 이름이 올바르지 않습니다. 입력한 이름을 확인하세요.".to_owned());
+            self.message = Some(language::bad_server_name().to_owned());
             return;
         }
         self.leave();
@@ -117,7 +117,7 @@ impl Servers {
             self.show(found.clone());
             return;
         }
-        self.message = Some("폴더 목록을 읽는 중입니다.".to_owned());
+        self.message = Some(language::reading_folders().to_owned());
         let (request, tx, wake) = (self.request, self.tx.clone(), self.wake.clone());
         let spawned = std::thread::Builder::new()
             .name("servers".into())
@@ -127,7 +127,7 @@ impl Servers {
                 }
             });
         if let Err(e) = spawned {
-            self.message = Some(format!("폴더 목록을 읽을 수 없습니다: {e}"));
+            self.message = Some(language::folders_not_read(&e.to_string()));
         }
     }
 
@@ -156,7 +156,7 @@ impl Servers {
 
     fn show(&mut self, found: Found) {
         let none = found.folders.is_empty();
-        self.message = none.then(|| "하위 폴더가 없습니다.".to_owned());
+        self.message = none.then(|| language::no_folders().to_owned());
         self.path = TextEdit::new(found.path.as_str());
         self.shown = Some(found);
         self.revision += 1;
@@ -225,7 +225,7 @@ impl Servers {
         let path = field(
             k,
             PATH.to_owned(),
-            "경로",
+            language::path(),
             k.c.bg_deep,
             &self.path,
             |s| s.servers().map(|v| &mut v.path),
@@ -235,15 +235,19 @@ impl Servers {
                 }
             },
         );
-        let open = button(k, "이 폴더 열기", "이 폴더 열기")
-            .fill(k.c.bg_base)
-            .radius(4.0)
-            .on_press(|s: &mut App, tx: &mut Tx| {
-                let place = s.servers().and_then(|v| v.place());
-                if let Some(at) = place.and_then(|(host, path)| Location::remote(&host, &path)) {
-                    s.open_server_folder(at, tx);
-                }
-            });
+        let open = button(
+            k,
+            language::open_this_folder(),
+            language::open_this_folder(),
+        )
+        .fill(k.c.bg_base)
+        .radius(4.0)
+        .on_press(|s: &mut App, tx: &mut Tx| {
+            let place = s.servers().and_then(|v| v.place());
+            if let Some(at) = place.and_then(|(host, path)| Location::remote(&host, &path)) {
+                s.open_server_folder(at, tx);
+            }
+        });
         let mut bar = row()
             .w_full()
             .h(BAR)
@@ -251,12 +255,20 @@ impl Servers {
             .gap(12.0)
             .items_center()
             .fill(k.c.page)
-            .child(act("← 서버 목록", "서버 목록", Servers::leave))
+            .child(act(
+                language::back_to_servers(),
+                language::server_list(),
+                Servers::leave,
+            ))
             .child(text(host.clone()).nowrap().color(k.c.text_base))
             .child(path.grow(1.0).min_w(0.0))
-            .child(act("새로 고침", "폴더 새로 고침", Servers::refresh));
+            .child(act(
+                language::refresh(),
+                language::refresh_folder(),
+                Servers::refresh,
+            ));
         if let Some(shown) = &self.shown {
-            let files = format!("파일 {}개", shown.files);
+            let files = language::files_here(shown.files);
             bar = bar
                 .child(text(files).nowrap().color(k.c.text_muted))
                 .child(open);
@@ -297,7 +309,7 @@ impl Servers {
         let name = field(
             k,
             HOST.to_owned(),
-            "서버 이름",
+            language::server_name(),
             k.c.bg_deep,
             &self.name,
             |s| s.servers().map(|v| &mut v.name),
@@ -374,7 +386,10 @@ pub fn find(host: &str, path: &str) -> Result<Found, String> {
     let output = String::from_utf8_lossy(&done.output);
     let mut names = output.split_terminator('\0');
     let Some(path) = names.next() else {
-        return Err(crate::command_error("폴더를 열 수 없습니다", &done.error));
+        return Err(crate::command_error(
+            language::folder_not_opened(),
+            &done.error,
+        ));
     };
     let (mut folders, mut files) = (Vec::new(), 0);
     for name in names {
@@ -429,15 +444,11 @@ fn configured_hosts(home: Option<&Path>) -> io::Result<Vec<String>> {
 
 fn server_choices(result: &io::Result<Vec<String>>) -> (&[String], &'static str) {
     let note = match result {
-        Ok(names) if names.is_empty() => "표시할 서버가 없습니다. 서버 이름을 직접 입력하세요.",
-        Ok(_) => "서버를 고르거나 이름을 입력하세요. SSH 키로 접속할 수 있어야 합니다.",
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {
-            "~/.ssh/config 파일을 찾을 수 없습니다. 서버 이름을 직접 입력하세요."
-        }
-        Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
-            "~/.ssh/config 파일에 접근할 수 없습니다. 파일 권한을 확인하세요."
-        }
-        Err(_) => "~/.ssh/config 파일을 읽을 수 없습니다. 파일 경로와 상태를 확인하세요.",
+        Ok(names) if names.is_empty() => language::no_servers(),
+        Ok(_) => language::choose_server(),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => language::no_ssh_config(),
+        Err(e) if e.kind() == io::ErrorKind::PermissionDenied => language::ssh_config_denied(),
+        Err(_) => language::ssh_config_not_read(),
     };
     (result.as_deref().unwrap_or_default(), note)
 }

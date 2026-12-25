@@ -70,9 +70,19 @@ fn the_buttons_stay_in_place_while_the_count_changes() {
         scale: 1.0,
     };
     let mut rt = Runtime::new(App::new(None, None, Vec::new()), bar, (900.0, 100.0), env);
-    for width in [900.0, 500.0, 420.0] {
+    let widths = [900.0, 500.0, 420.0].into_iter();
+    for (width, chosen) in widths.flat_map(|w| [(w, Language::Korean), (w, Language::English)]) {
+        chosen.apply();
         let mut places = Vec::new();
-        for count in ["검색 중 · 0개", "검색 중 · 8888개", "8888개", "3 / 48", ""] {
+        let counts = [
+            language::searching(0),
+            language::searching(8888),
+            language::matches(8888),
+            "3 / 48".to_owned(),
+            String::new(),
+        ];
+        for count in &counts {
+            let count: &'static str = count.clone().leak();
             DRAWN.set((width, count));
             rt.invalidate();
             // Let Rune finish animating the layout before measuring the buttons.
@@ -80,7 +90,12 @@ fn the_buttons_stay_in_place_while_the_count_changes() {
                 rt.frame(0.1);
             }
             let button = |name| rt.find_by_role("button", name).expect(name).rect;
-            let buttons = ["이전 결과", "다음 결과", "검색 닫기"].map(button);
+            let buttons = [
+                language::previous_match(),
+                language::next_match(),
+                language::close_search(),
+            ];
+            let buttons = buttons.map(button);
             let shown = rt.elements().into_iter();
             let mut shown = shown.filter(|e| e.text.as_deref() == Some(count));
             let count = shown.next().expect("the count").rect;

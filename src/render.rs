@@ -334,7 +334,7 @@ fn read(
         Loaded::Data(stamp, data) => (stamp, data),
         Loaded::Same | Loaded::Large(_) => return Ok(None),
     };
-    let broken = || "PDF로 열 수 없는 파일입니다.".to_owned();
+    let broken = || crate::language::not_a_pdf().to_owned();
     if complete && !has_end_marker(&data) {
         return Err(broken());
     }

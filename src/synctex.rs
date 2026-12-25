@@ -22,7 +22,8 @@ use hayro::hayro_syntax::page;
 use hayro::kurbo::{Affine, Point, Rect};
 
 use crate::app::Wake;
-use crate::source::{Loaded, Location, MISSING, load};
+use crate::language;
+use crate::source::{Loaded, Location, load};
 use crate::ssh;
 
 /// Files up to this size are read. Unpacked, one may be [`UNPACKED`] bytes large.
@@ -782,7 +783,7 @@ impl Links {
                 Ok(answer) => *state = State::Read(answer),
                 Err(TryRecvError::Empty) => {}
                 Err(TryRecvError::Disconnected) => {
-                    let message = "SyncTeX 파일을 읽지 못했습니다.";
+                    let message = language::synctex_not_read();
                     *state = State::Read(Err(message.to_owned()));
                 }
             }
@@ -824,18 +825,16 @@ fn read(pdf: &Location) -> Answer {
     let name = format!("{stem}.synctex.gz");
     let packed = match load(&pdf.parent().join(&name), None, Some(PACKED)) {
         Ok(Loaded::Data(_, packed)) => packed,
-        Ok(_) => return Err(format!("{name}: 파일 크기가 허용 한도를 초과했습니다.")),
-        Err(e) if e == MISSING => {
-            return Err(format!(
-                "{name} 파일을 찾지 못했습니다. TeX에 -synctex=1 옵션을 지정해 PDF를 다시 만드세요."
-            ));
+        Ok(_) => return Err(language::synctex_too_large(&name)),
+        Err(e) if e == language::no_file() => {
+            return Err(language::no_synctex(&name));
         }
         Err(e) => return Err(format!("{name}: {e}")),
     };
     let mut text = Vec::new();
     let mut unpacked = GzDecoder::new(packed.as_slice()).take(UNPACKED);
     let done = unpacked.read_to_end(&mut text);
-    done.map_err(|_| format!("{name}: 압축을 풀 수 없습니다."))?;
+    done.map_err(|_| language::synctex_not_unpacked(&name))?;
     // Paths may be in another encoding.
     let mut sync = Sync::parse(&String::from_utf8_lossy(&text));
     drop(text);

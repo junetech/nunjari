@@ -4,6 +4,7 @@ use rune::{El, PopupItem, PopupMenu, Tx, el};
 use rune_kit::{Kit, SplitPane};
 
 use super::{App, Kind, Tab, Viewer, document_key};
+use crate::language;
 use crate::source::Location;
 
 /// Minimum pane width in points.
@@ -226,15 +227,18 @@ impl App {
             return;
         };
         let to = 1 - half;
-        let side = ["왼쪽", "오른쪽"][to];
+        let (moving, copying) = match to {
+            0 => (language::move_left(), language::copy_left()),
+            _ => (language::move_right(), language::copy_right()),
+        };
         let tab = &self.halves[half].tabs[index];
         let there = self.halves.get(to).and_then(|h| h.find(&tab.path));
         let copy = tab.kind == Kind::File && there.is_none();
         let menu = PopupMenu::new()
-            .item(PopupItem::new(MOVE, format!("{side}으로 옮기기")).enabled(self.can_move(id, to)))
-            .item(PopupItem::new(COPY, format!("{side}에도 열기")).enabled(copy))
+            .item(PopupItem::new(MOVE, moving).enabled(self.can_move(id, to)))
+            .item(PopupItem::new(COPY, copying).enabled(copy))
             .separator()
-            .item(PopupItem::new(CLOSE, "닫기"));
+            .item(PopupItem::new(CLOSE, language::close()));
         tx.popup_menu(
             menu,
             format!("tab{id}"),
@@ -259,7 +263,7 @@ pub(super) fn beside(ratio: f32, left: El, right: El, k: &Kit) -> El {
     SplitPane::horizontal(ratio, left, right)
         .key("halves")
         .min_sizes(NARROWEST, NARROWEST)
-        .label("좌우 칸 너비 조절")
+        .label(language::resize_panes())
         .divider_color(k.c.text_faint)
         .on_change(|s: &mut App, ratio| s.ratio = ratio)
         .on_double_press(|s: &mut App| s.ratio = 0.5)
@@ -308,6 +312,7 @@ mod tests {
     };
     use super::super::{search_key, title};
     use super::*;
+    use crate::language::Language;
     use crate::render::tests::TempDir;
     use crate::session::Place;
 
@@ -661,7 +666,10 @@ mod tests {
         for id in ids {
             rt.update(|s, tx| s.open_search(id, tx));
         }
-        for width in [1600.0, 1000.0, 860.0] {
+        let widths = [1600.0, 1000.0, 860.0].into_iter();
+        let cases = widths.flat_map(|w| [(w, Language::Korean), (w, Language::English)]);
+        for (width, chosen) in cases {
+            rt.update(|s, tx| s.change_and_write(|s| s.language = chosen, tx));
             rt.set_viewport((width, 700.0), 1.0);
             frames(&mut rt);
             for (half, id) in ids.into_iter().enumerate() {
@@ -674,12 +682,22 @@ mod tests {
                     let [x, _, w, _] = rt.elements().into_iter().find(is).expect(key).rect;
                     (x - start, x + w - start)
                 };
-                let (open, minus, plus) = (place("검색"), place("축소"), place("확대"));
-                assert!(open.1 <= minus.0, "{width} {half}: {open:?} {minus:?}");
-                assert!(plus.1 <= width / 2.0, "{width} {half}: {plus:?}");
-                let (typed, close) = (place(&search_key(id)), place("검색 닫기"));
-                assert!(typed.1 - typed.0 >= 200.0, "{width} {half}: {typed:?}");
-                assert!(close.1 <= width / 2.0, "{width} {half}: {close:?}");
+                let open = place(language::search());
+                let (minus, plus) = (place(language::smaller()), place(language::larger()));
+                assert!(
+                    open.1 <= minus.0,
+                    "{chosen:?} {width} {half}: {open:?} {minus:?}"
+                );
+                assert!(plus.1 <= width / 2.0, "{chosen:?} {width} {half}: {plus:?}");
+                let (typed, close) = (place(&search_key(id)), place(language::close_search()));
+                assert!(
+                    typed.1 - typed.0 >= 200.0,
+                    "{chosen:?} {width} {half}: {typed:?}"
+                );
+                assert!(
+                    close.1 <= width / 2.0,
+                    "{chosen:?} {width} {half}: {close:?}"
+                );
             }
         }
     }
