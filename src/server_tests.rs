@@ -209,3 +209,43 @@ fn server_folders_are_found() {
     let error = find("/없는 폴더").unwrap_err();
     assert!(error.contains("열 수 없습니다"), "{error}");
 }
+
+#[test]
+#[ignore = "needs a server"]
+fn server_files_are_found_by_name() {
+    let server = Server::new();
+    server.run(
+        "mkdir -p '절 1/깊은 곳' .cache; : > '절 1/깊은 곳/c d.tex'; : > '절 1/a.tex'
+        : > b.md; : > .env; : > .cache/x; ln -s '절 1' link; ln -s b.md 링크.md; mkfifo pipe",
+    );
+    let find = |at: Location| {
+        let (tx, rx) = channel();
+        let mut folder = Folder::open(at, Arc::new(move || tx.send(()).unwrap_or_default()));
+        let start = Instant::now();
+        folder.find_files();
+        while folder.files().is_none() {
+            assert_eq!(folder.files_error(), None);
+            wait(&rx, "the files");
+            folder.poll();
+        }
+        println!(
+            "{} files, cut: {}, in {:?}",
+            folder.files().unwrap().len(),
+            folder.files_cut(),
+            start.elapsed()
+        );
+        folder
+    };
+    let folder = find(server.at(""));
+    let files = folder.files().unwrap();
+    let mut top = files[..3].to_vec();
+    top.sort();
+    assert_eq!(top, [".env", "b.md", "링크.md"]);
+    assert_eq!(files[3..], ["절 1/a.tex", "절 1/깊은 곳/c d.tex"]);
+    assert!(!folder.files_cut());
+    // The home folder is only read.
+    let home = ssh::run(&server.host, "pwd", &[]).unwrap().output;
+    let home = String::from_utf8(home).unwrap();
+    let home = Location::remote(&server.host, home.trim()).unwrap();
+    assert!(!find(home).files().unwrap().is_empty());
+}

@@ -5,6 +5,7 @@
 mod app;
 mod changes;
 mod document;
+mod files;
 mod folder;
 mod layout;
 mod look;
@@ -19,6 +20,7 @@ mod source;
 mod ssh;
 mod text;
 mod watch;
+mod words;
 
 use std::cell::OnceCell;
 use std::rc::Rc;

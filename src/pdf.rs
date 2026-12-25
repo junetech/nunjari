@@ -1,17 +1,23 @@
 //! The PDF viewer: state, input and drawing.
 
 use std::collections::HashMap;
+use std::ops::Range;
+use std::time::Duration;
 
-use rune::{El, Pixels, PopupMenu, ScrollPos, Tx, col, el, row, text};
+use rune::{
+    BlendMode, Cursor, Drag, El, Key, KeyEvent, Phase, Pixels, PopupMenu, ScrollPos, TextEdit, Tx,
+    WakeKey, col, el, row, text,
+};
 use rune_kit::{Kit, ScrollBar};
 
-use crate::app::{App, BAR, Wake, button, note, sizes};
+use crate::app::{App, SEARCH, Wake, bar, button, note, search_items, sizes};
 use crate::layout::{Anchor, Layout, ZOOMS, Zoom, step};
 use crate::look::{Step, scroll_style};
 use crate::render::{Event, Job, Renderer};
 use crate::session::Place;
 use crate::source::Location;
 use crate::watch::Watch;
+use crate::words::{Area, Position, Words};
 
 /// Limit for the rendered pages kept. Only the pages on screen may exceed it.
 const CACHE_BYTES: u64 = 64 << 20;
@@ -19,11 +25,38 @@ const CACHE_BYTES: u64 = 64 << 20;
 /// The button that shows the zoom and offers others.
 pub const ZOOM: &str = "확대 비율";
 
+/// How often the pages move while a selection is dragged past the edge of the window.
+const PULL: Duration = Duration::from_millis(16);
+const PULL_KEY: WakeKey = WakeKey::new(1);
+
 struct Image {
     job: Job,
     pixels: Pixels,
     bytes: u64,
 }
+
+/// What a drag has selected.
+struct Selection {
+    /// Where it started: a position, a word or a paragraph, for one, two or more
+    /// clicks.
+    from: (Position, Position),
+    clicks: u32,
+    /// All of it.
+    range: (Position, Position),
+}
+
+impl Selection {
+    /// The part on `page`, in bytes of its text.
+    fn on(&self, page: usize) -> Option<Range<usize>> {
+        let (from, to) = self.range;
+        let start = if page == from.page { from.at } else { 0 };
+        let end = if page == to.page { to.at } else { usize::MAX };
+        ((from.page..=to.page).contains(&page) && start < end).then_some(start..end)
+    }
+}
+
+/// A match of the search: its page, and its number there.
+type Match = (usize, usize);
 
 pub struct Pdf {
     /// The key of the scrolled element.
@@ -41,7 +74,26 @@ pub struct Pdf {
     across: f32,
     scroll: f32,
     page: usize,
+    /// The pages on screen.
+    shown: Range<usize>,
     images: HashMap<usize, Image>,
+    /// The text of the pages. Each page is read once something needs its text.
+    words: Vec<Option<Words>>,
+    /// The pages asked for last.
+    asked: Vec<usize>,
+    /// The pointer has been over the pages, so their text may be selected next.
+    pointed: bool,
+    on_text: bool,
+    selection: Option<Selection>,
+    /// Copy the selection once all of its text has been read.
+    copying: bool,
+    /// The pointer in the window while it is past the edge during a drag.
+    pull: Option<(f32, f32)>,
+    query: TextEdit,
+    /// Where the query is on each page, in bytes of its text.
+    found: Vec<Vec<Range<usize>>>,
+    /// The match gone to last.
+    current: Option<Match>,
     /// Where to start, until the pages have been drawn once.
     start: Option<Anchor>,
 }
@@ -80,7 +132,18 @@ impl Pdf {
             across: 0.0,
             scroll: 0.0,
             page: 0,
+            shown: 0..0,
             images: HashMap::new(),
+            words: Vec::new(),
+            asked: Vec::new(),
+            pointed: false,
+            on_text: false,
+            selection: None,
+            copying: false,
+            pull: None,
+            query: TextEdit::default(),
+            found: Vec::new(),
+            current: None,
             start,
         }
     }
@@ -88,6 +151,11 @@ impl Pdf {
     #[cfg(test)]
     pub fn pages(&self) -> usize {
         self.layout.pages.len()
+    }
+
+    #[cfg(test)]
+    pub fn read_pages(&self) -> usize {
+        self.words.iter().flatten().count()
     }
 
     pub fn place(&self) -> Place {
@@ -122,7 +190,13 @@ impl Pdf {
             let y = self.layout.offset(anchor) - at.1;
             self.go(self.layout.right_of_middle(across) - at.0, y, tx);
         }
+        self.moved();
+    }
+
+    /// Notes which pages are on screen.
+    fn moved(&mut self) {
         self.page = self.layout.current(self.scroll, self.viewport.1);
+        self.shown = self.layout.visible(self.scroll, self.viewport.1);
     }
 
     fn go(&mut self, x: f32, y: f32, tx: &mut Tx) {
@@ -130,7 +204,7 @@ impl Pdf {
         self.across = x.clamp(0.0, limit(self.layout.width, self.viewport.0));
         self.scroll = y.clamp(0.0, limit(self.layout.height, self.viewport.1));
         tx.scroll_to_instant(self.key.as_str(), self.across, self.scroll);
-        self.page = self.layout.current(self.scroll, self.viewport.1);
+        self.moved();
     }
 
     /// Asks for the pages on screen, then for one page after and before them.
@@ -164,6 +238,251 @@ impl Pdf {
             };
             total -= image.bytes;
         }
+        self.request_words();
+    }
+
+    /// Asks for the text that is needed: of the pages under the pointer, of the selection, and of
+    /// every page for a search, starting with the page on screen.
+    fn request_words(&mut self) {
+        let Some(renderer) = &self.renderer else {
+            return;
+        };
+        let mut wanted = Vec::new();
+        if self.pointed {
+            wanted.extend(self.shown.clone());
+        }
+        if let Some(s) = &self.selection {
+            wanted.extend(s.range.0.page..=s.range.1.page);
+        }
+        if !self.query.text.is_empty() {
+            wanted.extend(self.page..self.words.len());
+            wanted.extend(0..self.page);
+        }
+        let mut missing: Vec<bool> = self.words.iter().map(Option::is_none).collect();
+        wanted.retain(|&p| missing.get_mut(p).is_some_and(std::mem::take));
+        if wanted != self.asked {
+            renderer.set_texts(self.document, wanted.clone());
+            self.asked = wanted;
+        }
+    }
+
+    pub fn query(&mut self) -> &mut TextEdit {
+        &mut self.query
+    }
+
+    /// Searches the text read so far. Pages read later are searched as they arrive.
+    pub fn query_changed(&mut self) {
+        let find = |w: &Option<Words>| w.as_ref().map_or(Vec::new(), |w| w.find(&self.query.text));
+        self.found = self.words.iter().map(find).collect();
+        self.current = None;
+        self.request_words();
+    }
+
+    /// Where a match starts, in points of the content.
+    fn area(&self, (page, n): Match) -> Option<[f32; 4]> {
+        let words = self.words.get(page)?.as_ref()?;
+        let area = *words.areas(self.found[page].get(n)?.clone()).first()?;
+        let r = self.layout.pages.get(page)?;
+        let at = |from: u32, size: u32, part: f32| (from as f32 + part * size as f32) / self.scale;
+        Some([
+            at(r.x, r.w, area[0]),
+            at(r.y, r.h, area[1]),
+            at(r.x, r.w, area[2]),
+            at(r.y, r.h, area[3]),
+        ])
+    }
+
+    /// Shows the next or the previous match, starting at the top of the window.
+    pub fn find(&mut self, forward: bool, tx: &mut Tx) {
+        let pages = self.found.iter().enumerate();
+        let all: Vec<Match> = pages
+            .flat_map(|(page, found)| (0..found.len()).map(move |n| (page, n)))
+            .collect();
+        if all.is_empty() {
+            return;
+        }
+        let next = match self.current {
+            Some(current) => all.partition_point(|m| *m < current) + usize::from(forward),
+            None => {
+                let below = |m: &Match| {
+                    m.0 > self.page || self.area(*m).is_some_and(|a| a[1] >= self.scroll)
+                };
+                all.iter().position(below).unwrap_or(all.len())
+            }
+        };
+        let next = if forward {
+            next % all.len()
+        } else {
+            (next + all.len() - 1) % all.len()
+        };
+        self.current = Some(all[next]);
+        self.reveal(all[next], tx);
+    }
+
+    /// Puts a match in the middle of the window, unless it is on screen.
+    fn reveal(&mut self, found: Match, tx: &mut Tx) {
+        let Some(area) = self.area(found) else { return };
+        let place = |from: f32, to: f32, scroll: f32, size: f32| {
+            if from >= scroll && to <= scroll + size {
+                scroll
+            } else {
+                (from + to - size) / 2.0
+            }
+        };
+        let x = place(area[0], area[2], self.across, self.viewport.0);
+        let y = place(area[1], area[3], self.scroll, self.viewport.1);
+        if (x, y) != (self.across, self.scroll) {
+            self.go(x, y, tx);
+            self.request();
+        }
+    }
+
+    /// The position closest to a point of the content, and whether text is there.
+    fn position(&self, x: f32, y: f32) -> Option<(Position, bool)> {
+        let (page, x, y) = self.layout.at(x, y)?;
+        let (at, on_text) = self.words.get(page)?.as_ref()?.position(x, y)?;
+        Some((Position { page, at }, on_text))
+    }
+
+    fn pointed(&mut self, x: f32, y: f32, tx: &mut Tx) {
+        if !self.pointed {
+            self.pointed = true;
+            self.request_words();
+        }
+        let on_text = self.position(x, y).is_some_and(|p| p.1);
+        if on_text == self.on_text {
+            tx.live_only();
+        }
+        self.on_text = on_text;
+    }
+
+    fn dragged(&mut self, drag: &Drag, tx: &mut Tx) {
+        match drag.phase {
+            Phase::Down => {
+                self.copying = false;
+                if tx.mods().shift && self.selection.is_some() {
+                    self.select(drag.x, drag.y, 1);
+                } else {
+                    self.selection = None;
+                    self.select(drag.x, drag.y, drag.clicks);
+                }
+            }
+            Phase::Move => {
+                self.select(drag.x, drag.y, drag.clicks);
+                let (x, y) = (drag.x - self.across, drag.y - self.scroll);
+                let inside =
+                    (0.0..=self.viewport.0).contains(&x) && (0.0..=self.viewport.1).contains(&y);
+                let pulled = self.pull.is_some();
+                self.pull = (!inside).then_some((x, y));
+                if !inside && !pulled {
+                    tx.wake_after_key(PULL_KEY, PULL);
+                }
+            }
+            Phase::Up => self.pull = None,
+        }
+        self.request_words();
+    }
+
+    /// Selects from where the drag started to a point of the content.
+    fn select(&mut self, x: f32, y: f32, clicks: u32) {
+        let Some((at, _)) = self.position(x, y) else {
+            return;
+        };
+        let clicks = self.selection.as_ref().map_or(clicks, |s| s.clicks);
+        let mut to = (at, at);
+        if let Some(words) = self.words[at.page].as_ref().filter(|_| clicks > 1) {
+            let around = match clicks {
+                2 => words.word(at.at),
+                _ => words.paragraph(at.at),
+            };
+            to.0.at = around.start;
+            to.1.at = around.end;
+        }
+        let from = self.selection.as_ref().map_or(to, |s| s.from);
+        self.selection = Some(Selection {
+            from,
+            clicks,
+            range: (from.0.min(to.0), from.1.max(to.1)),
+        });
+    }
+
+    /// Moves the pages while the pointer is past the edge, faster the further it is.
+    fn pull(&mut self, tx: &mut Tx) -> bool {
+        let Some((x, y)) = self.pull else {
+            return false;
+        };
+        let by =
+            |at: f32, size: f32| (at.min(0.0) + (at - size).max(0.0)).clamp(-200.0, 200.0) / 4.0;
+        let (across, down) = (by(x, self.viewport.0), by(y, self.viewport.1));
+        self.go(self.across + across, self.scroll + down, tx);
+        self.select(x + self.across, y + self.scroll, 1);
+        tx.wake_after_key(PULL_KEY, PULL);
+        true
+    }
+
+    fn select_all(&mut self) {
+        let from = Position::default();
+        let to = Position {
+            page: self.words.len().saturating_sub(1),
+            at: usize::MAX,
+        };
+        self.selection = Some(Selection {
+            from: (from, from),
+            clicks: 1,
+            range: (from, to),
+        });
+        self.request_words();
+    }
+
+    fn has_selection(&self) -> bool {
+        self.selection
+            .as_ref()
+            .is_some_and(|s| s.range.0 < s.range.1)
+    }
+
+    /// The selected text. `None` while a page of it has not been read.
+    fn selected(&self) -> Option<String> {
+        let selection = self.selection.as_ref()?;
+        let mut text = String::new();
+        for page in selection.range.0.page..=selection.range.1.page {
+            let words = self.words.get(page)?.as_ref()?;
+            let Some(range) = selection.on(page) else {
+                continue;
+            };
+            if !text.is_empty() {
+                text.push('\n');
+            }
+            text.push_str(&words.text[range.start..range.end.min(words.text.len())]);
+        }
+        Some(text)
+    }
+
+    fn copy(&mut self, tx: &mut Tx) {
+        let text = self.selected();
+        self.copying = text.is_none();
+        if let Some(text) = text.filter(|t| !t.is_empty()) {
+            tx.copy(text);
+        }
+    }
+
+    pub fn on_key(&mut self, key: &KeyEvent, tx: &mut Tx) -> bool {
+        match key.key {
+            Key::Command('f') => {
+                // What is typed next replaces the last query.
+                self.query.set_selection(0, self.query.text.len());
+                tx.focus(SEARCH, true);
+            }
+            Key::Function(3) => self.find(!key.mods.shift, tx),
+            Key::Command('c') if self.has_selection() => self.copy(tx),
+            Key::Command('a') => self.select_all(),
+            Key::Escape if self.has_selection() => self.selection = None,
+            Key::Escape if !self.query.text.is_empty() => {
+                self.query = TextEdit::default();
+                self.query_changed();
+            }
+            _ => return false,
+        }
+        true
     }
 
     fn set_zoom(&mut self, zoom: Zoom, at: Option<(f32, f32)>, tx: &mut Tx) {
@@ -216,19 +535,19 @@ impl Pdf {
             self.request();
             return;
         }
-        let page = self.layout.current(self.scroll, self.viewport.1);
+        let before = (self.page, self.shown.clone());
+        self.moved();
         self.request();
-        if page == self.page {
+        if before == (self.page, self.shown.clone()) {
             // Nothing drawn by the view changed.
             tx.live_only();
         }
-        self.page = page;
     }
 
     /// Handles what has happened to the file. Runs only while the viewer is on screen: what
     /// arrives earlier waits, and does not wake the program again.
     pub fn poll(&mut self, tx: &mut Tx) -> bool {
-        let mut changed = false;
+        let mut changed = self.pull(tx);
         if self.scale != tx.scale() {
             self.scale = tx.scale();
             self.relayout(tx);
@@ -249,6 +568,11 @@ impl Pdf {
                     self.message = None;
                     // Old images stay on screen until the new ones are ready.
                     self.images.retain(|&p, _| p < sizes.len());
+                    // The text may be another one.
+                    self.words = vec![None; sizes.len()];
+                    self.asked.clear();
+                    self.selection = None;
+                    self.query_changed();
                     self.sizes = sizes;
                     self.relayout(tx);
                 }
@@ -264,7 +588,16 @@ impl Pdf {
                         },
                     );
                 }
-                Event::Rendered(_) => {}
+                Event::Read { document, pages } if document == self.document => {
+                    for (page, words) in pages {
+                        self.found[page] = words.find(&self.query.text);
+                        self.words[page] = Some(words);
+                    }
+                    if self.copying {
+                        self.copy(tx);
+                    }
+                }
+                Event::Rendered(_) | Event::Read { .. } => {}
                 Event::Failed(message) => self.message = Some(message),
             }
         }
@@ -275,8 +608,12 @@ impl Pdf {
     /// Frees the images while another tab is on screen.
     pub fn hide(&mut self) {
         self.images.clear();
+        self.asked.clear();
+        self.pointed = false;
+        self.pull = None;
         if let Some(r) = &self.renderer {
             r.set_jobs(Vec::new());
+            r.set_texts(self.document, Vec::new());
         }
     }
 
@@ -292,7 +629,26 @@ impl Pdf {
             return root.center().child(note(k, message));
         }
         let pt = |px: u32| px as f32 / self.layout.scale;
-        let mut pages = el().w(pt(self.layout.width)).h(pt(self.layout.height));
+        let mut pages = el()
+            .w(pt(self.layout.width))
+            .h(pt(self.layout.height))
+            .cursor(if self.on_text {
+                Cursor::Text
+            } else {
+                Cursor::Default
+            })
+            .on_pointer_move_local(|s: &mut App, at, tx| {
+                if let Some(pdf) = s.pdf() {
+                    pdf.pointed(at.x, at.y, tx);
+                }
+            })
+            .on_drag(|s: &mut App, drag, tx| {
+                if let Some(pdf) = s.pdf() {
+                    pdf.dragged(drag, tx);
+                }
+            });
+        // One page more on each side: scrolling to it does not draw the view again.
+        let near = self.shown.start.saturating_sub(1)..self.shown.end + 1;
         for (i, r) in self.layout.pages.iter().enumerate() {
             let page = el()
                 .key(format!("page{i}"))
@@ -301,10 +657,12 @@ impl Pdf {
                 .absolute(pt(r.x), pt(r.y))
                 .size(pt(r.w), pt(r.h))
                 .fill(k.c.white);
-            pages = pages.child(match self.images.get(&i) {
+            let page = match self.images.get(&i) {
                 Some(image) => page.pixels(&image.pixels),
                 None => page,
-            });
+            };
+            let marks = near.contains(&i).then(|| self.marks(i, (pt(r.w), pt(r.h))));
+            pages = pages.child(page.children(marks.flatten()));
         }
         let viewport = col()
             .key(self.key.as_str())
@@ -334,29 +692,84 @@ impl Pdf {
             .children(corner)
     }
 
+    /// The selection and the matches on a page of `size`, over its image.
+    fn marks(&self, page: usize, size: (f32, f32)) -> Option<El> {
+        let words = self.words.get(page)?.as_ref()?;
+        // Pages are white under a dark theme as well.
+        let k = Kit::neutral(false);
+        let colours = k.find_highlight_colors();
+        let mark = |a: Area, fill| {
+            el().absolute(a[0] * size.0, a[1] * size.1)
+                .size((a[2] - a[0]) * size.0, (a[3] - a[1]) * size.1)
+                .fill(fill)
+        };
+        let mut marks = Vec::new();
+        for (n, found) in self.found[page].iter().enumerate() {
+            let fill = if self.current == Some((page, n)) {
+                colours.current_bg
+            } else {
+                colours.bg
+            };
+            marks.extend(
+                words
+                    .areas(found.clone())
+                    .into_iter()
+                    .map(|a| mark(a, fill)),
+            );
+        }
+        if let Some(range) = self.selection.as_ref().and_then(|s| s.on(page)) {
+            let areas = words.areas(range).into_iter();
+            marks.extend(areas.map(|a| mark(a, k.selection())));
+        }
+        // Multiplied, black stays black. Painted over it, the colours would make the text paler.
+        let all = || el().absolute(0.0, 0.0).size(size.0, size.1);
+        (!marks.is_empty()).then(|| all().blend_mode(BlendMode::Multiply).children(marks))
+    }
+
+    /// How many matches there are, and which one is on screen.
+    fn count(&self) -> String {
+        if self.query.text.is_empty() {
+            return String::new();
+        }
+        let count: usize = self.found.iter().map(Vec::len).sum();
+        if self.words.iter().any(Option::is_none) {
+            return format!("{count}개 이상");
+        }
+        if self.words.iter().flatten().all(|w| w.text.is_empty()) {
+            return "글자 정보 없음".to_owned();
+        }
+        match self.current {
+            Some((page, n)) => {
+                let before: usize = self.found[..page].iter().map(Vec::len).sum();
+                format!("{} / {count}", before + n + 1)
+            }
+            None => format!("{count}개"),
+        }
+    }
+
     fn bar(&self, k: &Kit) -> El {
-        let status = |t: String| text(t).color(k.c.text_muted);
-        let mut bar = row()
-            .w_full()
-            .h(BAR)
-            .px(12.0)
+        let status = |t: String| text(t).nowrap().color(k.c.text_muted);
+        let pages = self.layout.pages.len();
+        let page = status(format!("{} / {pages}", self.page + 1));
+        let mut items = row()
+            // As wide as the largest number: what follows stays in place.
+            .child(
+                col()
+                    .min_w(24.0 + 16.0 * pages.to_string().len() as f32)
+                    .child(page),
+            )
+            .children(search_items(k, &self.query, self.count()));
+        if let Some(message) = &self.message {
+            items = items.child(status(format!("{message} 이전 내용을 표시합니다.")));
+        }
+        let fit = button(k, "폭 맞춤", "폭 맞춤").on_press(|s: &mut App, tx: &mut Tx| {
+            s.step(Step::Reset, None, tx);
+        });
+        let sizes = row()
             .gap(12.0)
             .items_center()
-            .fill(k.c.page)
-            .child(status(format!(
-                "{} / {}",
-                self.page + 1,
-                self.layout.pages.len()
-            )))
             .child(sizes(k, ZOOM, format!("{}%", self.percent())))
-            .child(
-                button(k, "폭 맞춤", "폭 맞춤").on_press(|s: &mut App, tx: &mut Tx| {
-                    s.step(Step::Reset, None, tx);
-                }),
-            );
-        if let Some(message) = &self.message {
-            bar = bar.child(status(format!("{message} 이전 내용을 표시합니다.")));
-        }
-        bar
+            .child(fit);
+        bar(k, items, sizes)
     }
 }

@@ -1,14 +1,19 @@
 //! The file list of a folder. Git and folder reads run on short-lived threads.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::os::windows::process::CommandExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
+use std::time::{Duration, Instant};
 
 use crate::source::Location;
 use crate::ssh::{self, CREATE_NO_WINDOW};
+
+/// The most files, and the longest time, that a search below a folder without Git goes on for.
+const MOST: usize = 20_000;
+const LONGEST: Duration = Duration::from_secs(5);
 
 /// Paths are relative to the folder and use `/`. The folder itself is `""`.
 #[derive(Clone, Debug, PartialEq)]
@@ -38,6 +43,16 @@ enum Listing {
     Git(Children),
     /// One folder, read when it is opened.
     Folder(String, Result<Vec<Entry>, String>),
+    /// Every file below a folder without Git, read when the user looks for one.
+    Files(Result<Below, String>),
+}
+
+/// The files below a folder, those closest to it first.
+#[derive(Debug, Default, PartialEq)]
+struct Below {
+    files: Vec<String>,
+    /// There are more.
+    cut: bool,
 }
 
 pub struct Folder {
@@ -47,6 +62,9 @@ pub struct Folder {
     open: HashSet<String>,
     rows: Vec<Row>,
     message: Option<String>,
+    /// The user looks for a file, which needs every file below the folder.
+    finding: bool,
+    below: Option<Result<Below, String>>,
     /// Counts the changes of `rows`.
     revision: u64,
     wake: Arc<dyn Fn() + Send + Sync>,
@@ -64,6 +82,8 @@ impl Folder {
             open: HashSet::new(),
             rows: Vec::new(),
             message: Some("목록을 읽는 중입니다.".to_owned()),
+            finding: false,
+            below: None,
             revision: 0,
             wake,
             tx,
@@ -103,6 +123,49 @@ impl Folder {
         self.list(String::new(), true);
     }
 
+    /// Every file below the folder, once [`Self::find_files`] has read them.
+    pub fn files(&self) -> Option<&[String]> {
+        let below = self.below.as_ref()?.as_ref().ok()?;
+        Some(&below.files)
+    }
+
+    pub fn files_error(&self) -> Option<&str> {
+        match &self.below {
+            Some(Err(e)) => Some(e),
+            _ => None,
+        }
+    }
+
+    /// Whether some files were left out.
+    pub fn files_cut(&self) -> bool {
+        matches!(&self.below, Some(Ok(below)) if below.cut)
+    }
+
+    /// Reads every file below the folder. Those that are known already can be used until then.
+    pub fn find_files(&mut self) {
+        self.finding = true;
+        if self.git || self.children.is_empty() {
+            // Git lists them all. Whether there is Git may not be known yet.
+            self.refresh();
+        } else {
+            self.search();
+        }
+    }
+
+    pub fn stop_finding(&mut self) {
+        self.finding = false;
+    }
+
+    fn search(&mut self) {
+        let root = self.root.clone();
+        self.spawn(move || {
+            Listing::Files(match &root {
+                Location::Local(root) => below(root, MOST, LONGEST),
+                Location::Remote { host, path } => below_remote(host, path),
+            })
+        });
+    }
+
     pub fn toggle(&mut self, path: &str) {
         if !self.open.remove(path) {
             self.open.insert(path.to_owned());
@@ -114,13 +177,16 @@ impl Folder {
     }
 
     fn list(&mut self, path: String, try_git: bool) {
-        let (tx, wake) = (self.tx.clone(), self.wake.clone());
         let root = self.root.clone();
+        self.spawn(move || read(&root, path, try_git));
+    }
+
+    fn spawn(&mut self, job: impl FnOnce() -> Listing + Send + 'static) {
+        let (tx, wake) = (self.tx.clone(), self.wake.clone());
         let spawned = std::thread::Builder::new()
             .name("list".into())
             .spawn(move || {
-                let listing = read(&root, path, try_git);
-                if tx.send(listing).is_ok() {
+                if tx.send(job()).is_ok() {
                     wake();
                 }
             });
@@ -134,16 +200,31 @@ impl Folder {
         let mut changed = false;
         while let Ok(listing) = self.rx.try_recv() {
             changed = true;
+            let listing = match listing {
+                Listing::Files(below) => {
+                    self.below = Some(below);
+                    continue;
+                }
+                listing => listing,
+            };
             self.message = None;
             match listing {
+                Listing::Files(_) => {}
                 Listing::Git(children) => {
                     self.git = true;
+                    self.below = Some(Ok(all(&children)));
                     self.children = children;
                 }
                 Listing::Folder(path, Ok(entries)) => {
                     if path.is_empty() {
                         // A new start: open folders are read again too.
+                        if self.git {
+                            self.below = None;
+                        }
                         self.git = false;
+                        if self.finding {
+                            self.search();
+                        }
                         self.children.clear();
                         for open in self.open.clone() {
                             self.list(open, false);
@@ -153,6 +234,9 @@ impl Folder {
                 }
                 Listing::Folder(path, Err(e)) => {
                     self.children.remove(&path);
+                    if path.is_empty() && self.finding && self.below.is_none() {
+                        self.below = Some(Err(e.clone()));
+                    }
                     // An open folder may have been deleted; only the root matters then.
                     if path.is_empty() || self.rows.iter().any(|r| r.path == path) {
                         self.message = Some(e);
@@ -258,6 +342,80 @@ fn read_remote(host: &str, root: &str, path: String, try_git: bool) -> Listing {
             Listing::Folder(path, Err(error))
         }
     }
+}
+
+/// The files of a work tree in the order of their paths.
+fn all(children: &Children) -> Below {
+    let mut files: Vec<String> = children
+        .values()
+        .flatten()
+        .filter(|e| !e.dir)
+        .map(|e| e.path.clone())
+        .collect();
+    files.sort_by_cached_key(|f| (f.to_lowercase(), f.clone()));
+    Below { files, cut: false }
+}
+
+/// Reads folder after folder, so that the files closest to `root` come first. Leaves out folders
+/// with a name that starts with a dot, and does not follow links to folders, which can go round.
+fn below(root: &Path, most: usize, longest: Duration) -> Result<Below, String> {
+    let start = Instant::now();
+    let mut below = Below::default();
+    let mut folders = VecDeque::from([String::new()]);
+    while let Some(folder) = folders.pop_front() {
+        let entries = match read_folder(&root.join(&folder), &folder) {
+            Ok(entries) => entries,
+            Err(e) if folder.is_empty() => return Err(e),
+            // One that can't be read has no files.
+            Err(_) => continue,
+        };
+        for entry in entries {
+            let name = entry.path.rsplit('/').next().unwrap_or_default();
+            if !entry.dir {
+                below.files.push(entry.path);
+            } else if !name.starts_with('.') {
+                let kind = root.join(&entry.path).symlink_metadata();
+                if kind.is_ok_and(|k| !k.is_symlink()) {
+                    folders.push_back(entry.path);
+                }
+            }
+        }
+        let late = start.elapsed() > longest && !folders.is_empty();
+        if below.files.len() > most || late {
+            below.files.truncate(most);
+            below.cut = true;
+            break;
+        }
+    }
+    Ok(below)
+}
+
+/// Does on a server what [`below`] does. Each name follows its depth and a space, and an empty one
+/// says that the time was up.
+const BELOW: &str = r#"cd -- "$1" || exit 1
+{
+    timeout 5 find . -mindepth 1 -name '.*' -type d -prune -o -xtype f -printf '%d %P\0' 2>/dev/null
+    [ $? = 124 ] && printf '0 \0'
+} | head -z -n 200000 | sort -z -s -n -k 1,1 | head -z -n "$2""#;
+
+fn below_remote(host: &str, root: &str) -> Result<Below, String> {
+    // The empty name and one file more than are kept, to know whether there are more.
+    let done = ssh::run(host, BELOW, &[root, &(MOST + 2).to_string()])?;
+    if done.code != 0 {
+        return Err(format!("폴더를 읽을 수 없습니다: {}", done.error));
+    }
+    let output = String::from_utf8_lossy(&done.output);
+    let mut below = Below::default();
+    for line in output.split_terminator('\0') {
+        match line.split_once(' ') {
+            Some((_, "")) => below.cut = true,
+            Some((_, file)) => below.files.push(file.to_owned()),
+            None => {}
+        }
+    }
+    below.cut |= below.files.len() > MOST;
+    below.files.truncate(MOST);
+    Ok(below)
 }
 
 /// The names up to an empty one.
@@ -399,6 +557,43 @@ mod tests {
     }
 
     #[test]
+    fn finds_the_files_below_a_plain_folder() {
+        let dir = TempDir::new("below");
+        for folder in ["절/깊은 곳", ".git", ".vscode"] {
+            std::fs::create_dir_all(dir.0.join(folder)).unwrap();
+        }
+        for file in [
+            "b.md",
+            "절/깊은 곳/c.tex",
+            "절/a.tex",
+            ".vscode/x.json",
+            ".env",
+        ] {
+            std::fs::write(dir.0.join(file), "").unwrap();
+        }
+        let (mut folder, rx) = open(&dir.0);
+        // Before it is known whether there is Git.
+        folder.find_files();
+        while folder.files().is_none() {
+            wait(&mut folder, &rx);
+        }
+        let files = [".env", "b.md", "절/a.tex", "절/깊은 곳/c.tex"];
+        assert_eq!(folder.files().unwrap(), files);
+        assert!(!folder.files_cut());
+        // A new file is found the next time.
+        std::fs::write(dir.0.join("d.md"), "").unwrap();
+        folder.find_files();
+        while folder.files().unwrap().len() == 4 {
+            wait(&mut folder, &rx);
+        }
+        assert!(folder.files().unwrap().contains(&"d.md".to_owned()));
+        let cut = below(&dir.0, 2, LONGEST).unwrap();
+        assert_eq!((cut.files.len(), cut.cut), (2, true));
+        let error = below(&dir.0.join("없음"), 2, LONGEST).unwrap_err();
+        assert!(error.contains("읽을 수 없습니다"), "{error}");
+    }
+
+    #[test]
     fn follows_gitignore_but_keeps_pdfs_of_the_root() {
         let dir = TempDir::new("git 목록");
         let git = Command::new("git")
@@ -422,6 +617,10 @@ mod tests {
         assert_eq!(
             names(&folder),
             ["out/", " 본문.tex", ".gitignore", "원고.pdf"]
+        );
+        assert_eq!(
+            folder.files().unwrap(),
+            [".gitignore", "out/본문.tex", "원고.pdf"]
         );
     }
 }

@@ -7,14 +7,18 @@ use std::ops::ControlFlow;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
-use hayro::hayro_interpret::InterpreterSettings;
+use hayro::hayro_interpret::{InterpreterCache, InterpreterSettings};
 use hayro::hayro_syntax::Pdf;
 use hayro::vello_cpu::color::palette::css::WHITE;
 use hayro::{PixmapSettings, RenderCache, RenderSettings};
 
 use crate::source::{self, Loaded, Location, RETRY, SETTLE, Stamp};
+use crate::words::Words;
+
+/// How long to read text before handing over what there is, so that pages are drawn in between.
+const SHARE: Duration = Duration::from_millis(50);
 
 /// One page to render, `width` device pixels wide. `document` guards against a page number of a
 /// document that has been replaced.
@@ -40,6 +44,11 @@ pub enum Event {
         sizes: Vec<(f32, f32)>,
     },
     Rendered(Page),
+    /// The text of some pages.
+    Read {
+        document: u64,
+        pages: Vec<(usize, Words)>,
+    },
     /// The file can't be read. An earlier document stays usable.
     Failed(String),
 }
@@ -49,6 +58,8 @@ struct Queue {
     reload: bool,
     jobs: Vec<Job>,
     running: Option<Job>,
+    /// The document and its pages whose text is wanted, the last one first.
+    texts: (u64, Vec<usize>),
 }
 
 #[derive(Default)]
@@ -108,6 +119,17 @@ impl Renderer {
         }
     }
 
+    /// Replaces the pages whose text is wanted, most urgent first. They wait until every page is
+    /// rendered.
+    pub fn set_texts(&self, document: u64, mut pages: Vec<usize>) {
+        pages.reverse();
+        let mut queue = self.shared.lock();
+        queue.texts = (document, pages);
+        if !queue.texts.1.is_empty() {
+            self.shared.changed.notify_one();
+        }
+    }
+
     pub fn next_event(&self) -> Option<Event> {
         self.events.try_recv().ok()
     }
@@ -132,6 +154,7 @@ impl Output {
 enum Work {
     Load,
     Render(Job),
+    Read,
 }
 
 struct Worker {
@@ -189,8 +212,38 @@ impl Worker {
                         self.out.send(Event::Rendered(page))?;
                     }
                 }
+                Work::Read => {
+                    let pages = document.map_or(Vec::new(), |(pdf, _)| self.read_texts(pdf));
+                    if !pages.is_empty() {
+                        self.out.send(Event::Read {
+                            document: self.documents,
+                            pages,
+                        })?;
+                    }
+                }
             }
         }
+    }
+
+    /// Reads the text of wanted pages until there is something more urgent to do.
+    fn read_texts(&self, pdf: &Pdf) -> Vec<(usize, Words)> {
+        let start = Instant::now();
+        let cache = InterpreterCache::new();
+        let mut pages = Vec::new();
+        while start.elapsed() < SHARE {
+            let page = {
+                let mut queue = self.shared.lock();
+                if queue.reload || !queue.jobs.is_empty() || queue.texts.0 != self.documents {
+                    break;
+                }
+                queue.texts.1.pop()
+            };
+            let Some(page) = page else { break };
+            // A page that can't be read has no text.
+            let words = catch_unwind(AssertUnwindSafe(|| Words::of(pdf, page, &cache)));
+            pages.push((page, words.ok().flatten().unwrap_or_default()));
+        }
+        pages
     }
 
     fn wait(&mut self) -> Work {
@@ -209,6 +262,9 @@ impl Worker {
                 let job = queue.jobs.remove(0);
                 queue.running = Some(job);
                 return Work::Render(job);
+            }
+            if queue.texts.0 == self.documents && !queue.texts.1.is_empty() {
+                return Work::Read;
             }
             queue = match self.retry {
                 Some((at, _)) => {
@@ -321,21 +377,38 @@ fn render<'a>(pdf: &'a Pdf, cache: &RenderCache<'a>, job: Job) -> Option<Page> {
 #[cfg(test)]
 pub mod tests {
     use std::path::PathBuf;
-    use std::time::Duration;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::*;
 
     /// A valid PDF with `pages` empty pages of 200 x 100 points.
     pub fn pdf(pages: usize) -> Vec<u8> {
+        pdf_with(&vec![""; pages])
+    }
+
+    /// A valid PDF with a page of 200 x 100 points for each of `contents`, where `/F` is a font.
+    pub fn pdf_with(contents: &[&str]) -> Vec<u8> {
         let mut out = b"%PDF-1.4\n".to_vec();
-        let kids: String = (0..pages).map(|i| format!("{} 0 R ", i + 3)).collect();
+        let count = contents.len();
+        let kids: String = (0..count).map(|i| format!("{} 0 R ", 2 * i + 4)).collect();
         let mut objects = vec![
             "<</Type/Catalog/Pages 2 0 R>>".to_owned(),
-            format!("<</Type/Pages/Count {pages}/Kids[{kids}]>>"),
+            format!(
+                "<</Type/Pages/Count {count}/Kids[{kids}]/MediaBox[0 0 200 100]\
+                 /Resources<</Font<</F 3 0 R>>>>>>"
+            ),
+            "<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>".to_owned(),
         ];
-        objects.extend(
-            (0..pages).map(|_| "<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 100]>>".to_owned()),
-        );
+        for (i, content) in contents.iter().enumerate() {
+            objects.push(format!(
+                "<</Type/Page/Parent 2 0 R/Contents {} 0 R>>",
+                2 * i + 5
+            ));
+            objects.push(format!(
+                "<</Length {}>>\nstream\n{content}\nendstream",
+                content.len()
+            ));
+        }
         let mut offsets = Vec::new();
         for (i, o) in objects.iter().enumerate() {
             offsets.push(out.len());
@@ -360,7 +433,10 @@ pub mod tests {
 
     impl TempDir {
         pub fn new(name: &str) -> Self {
-            let dir = std::env::temp_dir().join(format!("natjang-{name}-{}", std::process::id()));
+            // Tests run at the same time, and one must not delete the folder of another.
+            static COUNT: AtomicUsize = AtomicUsize::new(0);
+            let (id, n) = (std::process::id(), COUNT.fetch_add(1, Ordering::Relaxed));
+            let dir = std::env::temp_dir().join(format!("natjang-{name}-{id}-{n}"));
             std::fs::create_dir_all(&dir).unwrap();
             Self(dir)
         }
@@ -368,7 +444,13 @@ pub mod tests {
 
     impl Drop for TempDir {
         fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
+            // A thread of the test may still be reading the folder.
+            for _ in 0..20 {
+                if std::fs::remove_dir_all(&self.0).is_ok() || !self.0.exists() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
         }
     }
 

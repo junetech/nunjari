@@ -5,10 +5,10 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::sync::mpsc::{Receiver, Sender, channel};
 
-use rune::{El, GrowthSpec, ScrollSpec, TextEdit, Tx, col, el, row, text, text_input};
+use rune::{El, GrowthSpec, ScrollSpec, TextEdit, Tx, col, el, row, text};
 use rune_kit::Kit;
 
-use crate::app::{App, BAR, ROW, Wake, button};
+use crate::app::{App, BAR, ROW, Wake, button, field};
 use crate::look::scroll_bar;
 use crate::source::Location;
 use crate::ssh;
@@ -224,10 +224,13 @@ impl Servers {
             k,
             PATH,
             "경로",
+            k.c.bg_deep,
             &self.path,
-            |s| &mut s.path,
-            |s| {
-                s.go_to_typed();
+            |s| s.servers().map(|v| &mut v.path),
+            |s, _| {
+                if let Some(servers) = s.servers() {
+                    servers.go_to_typed();
+                }
             },
         );
         let open = button(k, "이 폴더 열기", "이 폴더 열기")
@@ -297,11 +300,14 @@ impl Servers {
             k,
             HOST,
             "서버 이름",
+            k.c.bg_deep,
             &self.name,
-            |s| &mut s.name,
-            |s| {
-                let name = s.name.text.clone();
-                s.choose(&name);
+            |s| s.servers().map(|v| &mut v.name),
+            |s, _| {
+                if let Some(servers) = s.servers() {
+                    let name = servers.name.text.clone();
+                    servers.choose(&name);
+                }
             },
         );
         let mut list = col()
@@ -341,32 +347,6 @@ impl Servers {
             .child(list);
         scroll_bar(viewport, k)
     }
-}
-
-fn field(
-    k: &Kit,
-    key: &'static str,
-    help: &'static str,
-    value: &TextEdit,
-    edit: fn(&mut Servers) -> &mut TextEdit,
-    submit: fn(&mut Servers),
-) -> El {
-    row().px(8.0).py(4.0).radius(4.0).fill(k.c.bg_deep).child(
-        text_input(value, k.ty.ui)
-            .key(key)
-            .label(help)
-            .single_line()
-            .caret_blink(false)
-            .on_edit_opt(move |s: &mut App| s.servers().map(edit))
-            .on_submit(move |s: &mut App, _: &mut Tx| {
-                if let Some(servers) = s.servers() {
-                    submit(servers);
-                }
-            })
-            .w_full()
-            .color(k.c.text_base)
-            .placeholder(help, k.c.text_muted),
-    )
 }
 
 fn line(path: String, name: &str, k: &Kit) -> El {

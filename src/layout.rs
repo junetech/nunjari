@@ -121,6 +121,21 @@ impl Layout {
             .min(self.pages.len().saturating_sub(1))
     }
 
+    /// The page closest to a point of the content, and where on it, in parts of the page.
+    pub fn at(&self, x: f32, y: f32) -> Option<(usize, f32, f32)> {
+        let (x, y) = (x * self.scale, y * self.scale);
+        let below = self.pages.partition_point(|p| (p.y as f32) <= y);
+        let above = below.saturating_sub(1);
+        let page = match (self.pages.get(above)?, self.pages.get(below)) {
+            (a, Some(b)) if y - (a.y + a.h) as f32 > b.y as f32 - y => below,
+            _ => above,
+        };
+        let r = self.pages[page];
+        let part =
+            |at: f32, from: u32, size: u32| ((at - from as f32) / size as f32).clamp(0.0, 1.0);
+        Some((page, part(x, r.x, r.w), part(y, r.y, r.h)))
+    }
+
     pub fn anchor(&self, top: f32) -> Option<Anchor> {
         let top = top * self.scale;
         let page = self.pages.partition_point(|p| ((p.y + p.h) as f32) < top);
@@ -179,6 +194,18 @@ mod tests {
         assert_eq!(l.current(0.0, 600.0), 0);
         assert_eq!(l.current(1000.0, 600.0), 1);
         assert_eq!(l.current(1e9, 600.0), 9);
+    }
+
+    #[test]
+    fn a_point_is_on_the_closest_page() {
+        let l = Layout::new(&[(75.0, 75.0); 3], Zoom::Factor(1.0), 200.0, 1.0);
+        assert_eq!((l.pages[1].x, l.pages[1].y), (50, 124));
+        assert_eq!(l.at(100.0, 174.0), Some((1, 0.5, 0.5)));
+        assert_eq!(l.at(0.0, 117.0), Some((0, 0.0, 1.0)));
+        assert_eq!(l.at(900.0, 119.0), Some((1, 1.0, 0.0)));
+        assert_eq!(l.at(100.0, -5.0), Some((0, 0.5, 0.0)));
+        assert_eq!(l.at(100.0, 1e6), Some((2, 0.5, 1.0)));
+        assert_eq!(Layout::default().at(0.0, 0.0), None);
     }
 
     #[test]

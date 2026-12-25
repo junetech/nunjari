@@ -7,13 +7,12 @@ use std::sync::Arc;
 
 use rune::{
     El, GrowthSpec, Key, KeyEvent, ScrollSpec, TextEdit, TextHighlight, Tx, col, row, text,
-    text_input,
 };
 use rune_kit::search::Fold;
 use rune_kit::syntax::{Highlight, SyntaxTheme};
 use rune_kit::{CodeView, Kit};
 
-use crate::app::{App, BAR, SIZE, Wake, bar, button, note, sizes};
+use crate::app::{App, BAR, SEARCH, SIZE, Wake, bar, button, field, note, search_items, sizes};
 use crate::document::{Event, Loader, Text};
 use crate::look::{Settings, scroll_bar, sized};
 use crate::markdown::Rendered;
@@ -21,7 +20,6 @@ use crate::session::Place;
 use crate::source::Location;
 use crate::watch::Watch;
 
-const SEARCH: &str = "search";
 const GO_TO: &str = "goto";
 
 /// Matches of the search field, found again only after the text or the query has changed.
@@ -62,12 +60,6 @@ pub struct TextView {
     /// Shows the source of a Markdown file.
     source: bool,
 }
-
-type Field = (
-    fn(&TextView) -> &TextEdit,
-    fn(&mut TextView) -> &mut TextEdit,
-);
-type Submit = fn(&mut TextView, &mut Tx);
 
 fn line_key(id: u32) -> String {
     format!("line{id}")
@@ -231,7 +223,11 @@ impl TextView {
         self.show(tx);
     }
 
-    fn find(&self) -> std::cell::RefMut<'_, Search> {
+    pub fn query(&mut self) -> &mut TextEdit {
+        &mut self.query
+    }
+
+    fn matches(&self) -> std::cell::RefMut<'_, Search> {
         let mut search = self.search.borrow_mut();
         if search.revision != self.revision || search.query != self.query.text {
             let matches = self.text.as_ref().map_or(Vec::new(), |t| {
@@ -248,9 +244,9 @@ impl TextView {
     }
 
     /// Shows the next or the previous match, starting at the first line on screen.
-    fn go(&mut self, forward: bool, tx: &mut Tx) {
+    pub fn find(&mut self, forward: bool, tx: &mut Tx) {
         let Some(text) = &self.text else { return };
-        let mut search = self.find();
+        let mut search = self.matches();
         let count = search.matches.len();
         if count == 0 {
             return;
@@ -307,9 +303,13 @@ impl TextView {
             self.show_source(true, tx);
         }
         match key.key {
-            Key::Command('f') => tx.focus(SEARCH, true),
+            Key::Command('f') => {
+                // What is typed next replaces the last query.
+                self.query.set_selection(0, self.query.text.len());
+                tx.focus(SEARCH, true);
+            }
             Key::Command('g') => tx.focus(GO_TO, true),
-            Key::Function(3) => self.go(!key.mods.shift, tx),
+            Key::Function(3) => self.find(!key.mods.shift, tx),
             Key::Escape if !self.query.text.is_empty() => {
                 self.query = TextEdit::default();
             }
@@ -398,7 +398,7 @@ impl TextView {
         if let Some(colours) = self.colours.get(i).filter(|c| !c.is_empty()) {
             code = code.spans(SyntaxTheme::from_kit(k).spans(colours, 0));
         }
-        let search = self.find();
+        let search = self.matches();
         let first = search.matches.partition_point(|m| m.end <= range.start);
         let colours = k.find_highlight_colors();
         for (n, m) in search.matches.iter().enumerate().skip(first) {
@@ -458,67 +458,31 @@ impl TextView {
     }
 
     fn bar(&self, k: &Kit, size: f32) -> El {
-        let field = |key, help: &'static str, width, get: Field, submit: Submit| {
-            row()
-                .w(width)
-                .px(8.0)
-                .py(4.0)
-                .radius(4.0)
-                .fill(k.c.bg_base)
-                .child(
-                    text_input(get.0(self), k.ty.ui)
-                        .key(key)
-                        .label(help)
-                        .single_line()
-                        .caret_blink(false)
-                        .on_edit_opt(move |s: &mut App| s.text().map(get.1))
-                        .on_submit(move |s: &mut App, tx: &mut Tx| {
-                            if let Some(t) = s.text() {
-                                submit(t, tx);
-                            }
-                        })
-                        .w_full()
-                        .color(k.c.text_base)
-                        .placeholder(help, k.c.text_muted),
-                )
-        };
         let status = |t: String| text(t).color(k.c.text_muted);
-        let search = field(
-            SEARCH,
-            "검색",
-            220.0,
-            (|t| &t.query, |t| &mut t.query),
-            |t, tx| t.go(true, tx),
-        );
         let line = field(
+            k,
             GO_TO,
             "줄 번호",
-            90.0,
-            (|t| &t.line, |t| &mut t.line),
-            TextView::go_to_line,
+            k.c.bg_base,
+            &self.line,
+            |s| s.text().map(|t| &mut t.line),
+            |s, tx| {
+                if let Some(t) = s.text() {
+                    t.go_to_line(tx);
+                }
+            },
         );
-        let found = self.find();
+        let found = self.matches();
         let (found, current) = (found.matches.len(), found.current);
         let count = match current {
             _ if self.query.text.is_empty() => String::new(),
             Some(c) if c < found => format!("{} / {found}", c + 1),
             _ => format!("{found}개"),
         };
-        let step = |label, help, forward| {
-            button(k, help, label).on_press(move |s: &mut App, tx: &mut Tx| {
-                if let Some(t) = s.text() {
-                    t.go(forward, tx);
-                }
-            })
-        };
         let mut items = row()
             .children(self.markdown.as_ref().map(|_| self.source_button(k)))
-            .child(search)
-            .child(step("이전", "이전 결과", false))
-            .child(step("다음", "다음 결과", true))
-            // A fixed width: the field after it stays in place.
-            .child(col().w(80.0).child(status(count)))
-            .child(line)
+            .children(search_items(k, &self.query, count))
+            .child(line.w(90.0))
             .child(status(format!("{}줄", self.ids.len())));
         if let Some(message) = &self.message {
             items = items.child(status(format!("{message} 이전 내용을 표시합니다.")));

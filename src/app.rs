@@ -4,13 +4,14 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use rune::{
-    Cx, El, FileDialogOptions, GrowthSpec, Key, KeyEvent, LaunchArgs, PopupItem, PopupMenu,
-    ScrollSpec, Tx, Waker, WheelEvent, col, el, row, text,
+    Color, Cx, El, FileDialogOptions, GrowthSpec, Key, KeyEvent, LaunchArgs, PopupItem, PopupMenu,
+    ScrollSpec, TextEdit, Tx, Waker, WheelEvent, col, el, row, text, text_input,
 };
 use rune_kit::diff::DiffState;
 use rune_kit::{Kit, math};
 
 use crate::changes::{Changes, Item, Other, status_name};
+use crate::files::Files;
 use crate::folder::Folder;
 use crate::look::{SIZES, Settings, Size, Step, Theme, scroll_bar};
 use crate::markdown::{Rendered, Target};
@@ -34,6 +35,8 @@ const SERVER: &str = "서버 폴더 열기";
 const THEME: &str = "테마";
 /// The button that shows the size of the text and offers others.
 pub const SIZE: &str = "글꼴 크기";
+/// The key of the search field.
+pub const SEARCH: &str = "search";
 /// In its menu, the choice that is not a size.
 const AS_DEFAULT: &str = "default";
 
@@ -75,6 +78,8 @@ pub struct App {
     turned: f32,
     wake: Option<Wake>,
     folder: Option<Folder>,
+    /// Finds a file by its name. Exists while it is on screen.
+    files: Option<Files>,
     /// The list on the left shows the changed files.
     list_changes: bool,
     /// Stands in for the changes after their tab has closed.
@@ -102,6 +107,7 @@ impl App {
             stored: Session::default(),
             wake: None,
             folder: None,
+            files: None,
             list_changes: false,
             no_diff: DiffState::new(Vec::new()),
             tabs: Vec::new(),
@@ -236,6 +242,33 @@ impl App {
         }
     }
 
+    /// What to search for in the document on screen.
+    fn query(&mut self) -> Option<&mut TextEdit> {
+        match self.viewer_mut()? {
+            Viewer::Pdf(p) => Some(p.query()),
+            Viewer::Text(t) => Some(t.query()),
+            Viewer::Changes(_) | Viewer::Servers(_) => None,
+        }
+    }
+
+    /// The text of a field has changed.
+    fn typed(&mut self) {
+        if let Some(files) = &mut self.files {
+            files.query_changed(self.folder.as_ref());
+        } else if let Some(pdf) = self.pdf() {
+            pdf.query_changed();
+        }
+    }
+
+    /// Shows the next or the previous match of the search.
+    fn find(&mut self, forward: bool, tx: &mut Tx) {
+        match self.viewer_mut() {
+            Some(Viewer::Pdf(p)) => p.find(forward, tx),
+            Some(Viewer::Text(t)) => t.find(forward, tx),
+            Some(Viewer::Changes(_) | Viewer::Servers(_)) | None => {}
+        }
+    }
+
     /// The Markdown document whose element has `key`, also in a tab that is not on screen.
     pub fn find_rendered(&mut self, key: &str) -> Option<&mut Rendered> {
         self.tabs.iter_mut().find_map(|t| match &mut t.viewer {
@@ -262,6 +295,46 @@ impl App {
         match self.viewer() {
             Some(Viewer::Servers(s)) => Some(s),
             _ => None,
+        }
+    }
+
+    pub fn files(&mut self) -> Option<&mut Files> {
+        self.files.as_mut()
+    }
+
+    pub fn shown_files(&self) -> Option<&Files> {
+        self.files.as_ref()
+    }
+
+    /// Shows the field for the name of a file. Starts with the files known so far.
+    fn find_file(&mut self) {
+        if self.files.is_some() {
+            return;
+        }
+        if let Some(folder) = &mut self.folder {
+            folder.find_files();
+        }
+        let mut files = Files::default();
+        files.update(self.folder.as_ref());
+        self.files = Some(files);
+    }
+
+    pub fn close_files(&mut self) {
+        self.files = None;
+        if let Some(folder) = &mut self.folder {
+            folder.stop_finding();
+        }
+    }
+
+    /// Opens the file that was chosen by its name.
+    pub fn open_found(&mut self, tx: &mut Tx) {
+        let chosen = self.files.as_ref().and_then(Files::chosen);
+        let path = chosen
+            .zip(self.folder.as_ref())
+            .map(|(c, f)| f.full_path(c));
+        if let Some(path) = path {
+            self.close_files();
+            self.open_file(path, tx);
         }
     }
 
@@ -634,6 +707,9 @@ pub fn poll(s: &mut App, _: f64, tx: &mut Tx) -> bool {
         return false;
     }
     let listed = s.folder.as_mut().is_some_and(Folder::poll);
+    if let Some(files) = s.files.as_mut().filter(|_| listed) {
+        files.update(s.folder.as_ref());
+    }
     let shown = match s.viewer_mut() {
         Some(Viewer::Pdf(p)) => p.poll(tx),
         Some(Viewer::Text(t)) => t.poll(tx),
@@ -655,7 +731,12 @@ pub fn poll(s: &mut App, _: f64, tx: &mut Tx) -> bool {
 }
 
 pub fn on_key(s: &mut App, key: &KeyEvent, tx: &mut Tx) -> bool {
+    if s.files.is_some() {
+        // The documents behind it do not hear the keys.
+        return false;
+    }
     match key.key {
+        Key::Command('p') => s.find_file(),
         Key::Command('w') => s.close(s.active, tx),
         Key::Command('o') => s.choose(FILES, tx),
         Key::Command('+' | '=') => s.step(Step::Larger, None, tx),
@@ -670,7 +751,8 @@ pub fn on_key(s: &mut App, key: &KeyEvent, tx: &mut Tx) -> bool {
             return match s.viewer_mut() {
                 Some(Viewer::Text(t)) => t.on_key(key, tx),
                 Some(Viewer::Changes(c)) => c.on_key(key, tx),
-                Some(Viewer::Pdf(_) | Viewer::Servers(_)) | None => false,
+                Some(Viewer::Pdf(p)) => p.on_key(key, tx),
+                Some(Viewer::Servers(_)) | None => false,
             };
         }
     }
@@ -690,6 +772,48 @@ pub fn button(k: &Kit, help: &'static str, label: impl Into<String>) -> El {
         .focusable(true)
         .padding(6.0)
         .child(text(label.into()).color(k.c.text_base))
+}
+
+/// A field for one line of text, on `fill`. `submit` runs when the user presses Enter.
+pub fn field(
+    k: &Kit,
+    key: &'static str,
+    help: &'static str,
+    fill: Color,
+    value: &TextEdit,
+    edit: fn(&mut App) -> Option<&mut TextEdit>,
+    submit: fn(&mut App, &mut Tx),
+) -> El {
+    let input = text_input(value, k.ty.ui)
+        .key(key)
+        .label(help)
+        .single_line()
+        .caret_blink(false)
+        .on_edit_opt(edit)
+        .on_input_change(|s: &mut App, _: &mut Tx| s.typed())
+        .on_submit(submit)
+        .w_full()
+        .color(k.c.text_base)
+        .placeholder(help, k.c.text_muted);
+    row().px(8.0).py(4.0).radius(4.0).fill(fill).child(input)
+}
+
+/// The parts of the bar that search the document. `count` says what was found.
+pub fn search_items(k: &Kit, query: &TextEdit, count: String) -> [El; 4] {
+    let step = |label, help, forward| {
+        button(k, help, label).on_press(move |s: &mut App, tx: &mut Tx| s.find(forward, tx))
+    };
+    let submit = |s: &mut App, tx: &mut Tx| s.find(true, tx);
+    [
+        field(k, SEARCH, "검색", k.c.bg_base, query, App::query, submit).w(160.0),
+        // Beside the field: in a narrow window, half a number would be a wrong one. The width keeps
+        // what follows in place.
+        col()
+            .min_w(68.0)
+            .child(text(count).nowrap().color(k.c.text_muted)),
+        step("이전", "이전 결과", false),
+        step("다음", "다음 결과", true),
+    ]
 }
 
 /// The bar above a document. The buttons in `sizes` stay in sight when `items` do not fit.
@@ -804,6 +928,11 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         s.open(paths.iter().cloned().map(Location::Local).collect(), tx);
     })
     .child(main)
+    .children(
+        s.files
+            .as_ref()
+            .map(|f| f.view(s.folder.as_ref(), &k, dark)),
+    )
 }
 
 fn tabs(s: &App, k: &Kit) -> El {
@@ -893,6 +1022,7 @@ fn side(s: &App, folder: &Folder, k: &Kit, dark: bool) -> El {
             folder.refresh();
         }
     });
+    let find = button(k, "파일 찾기", "찾기").on_press(|s: &mut App| s.find_file());
     let mut head = row().h(BAR).px(6.0).items_center();
     if folder.is_git() {
         let choice = |button: El, on| if on { button.fill(k.c.bg_base) } else { button };
@@ -945,11 +1075,12 @@ fn side(s: &App, folder: &Folder, k: &Kit, dark: bool) -> El {
         })
         .child(rows);
     let close = button(k, "폴더 닫기", "×").on_press(|s: &mut App, tx: &mut Tx| s.close_folder(tx));
-    let mut side = col()
-        .w(SIDE)
-        .h_full()
-        .fill(k.c.page)
-        .child(head.child(refresh).child(el().grow(1.0)).child(close));
+    let mut side = col().w(SIDE).h_full().fill(k.c.page).child(
+        head.child(find)
+            .child(refresh)
+            .child(el().grow(1.0))
+            .child(close),
+    );
     if let Some(message) = folder.message().filter(|_| changes.is_none()) {
         side = side.child(
             col()
@@ -1528,6 +1659,240 @@ mod tests {
         assert!(button[0] + button[2] <= 640.0, "{button:?}");
         rt.click_by_role("button", "확대");
         assert_eq!(rt.state.settings.code.now, 10.5);
+    }
+
+    /// Sends a key as the window does.
+    fn press(rt: &mut Runtime<App>, key: impl Into<KeyEvent>) {
+        rt.on_key = Some(on_key);
+        rt.key(key.into());
+        rt.frame(0.1);
+        rt.frame(0.1);
+    }
+
+    fn type_text(rt: &mut Runtime<App>, text: &str) {
+        for c in text.chars() {
+            press(rt, Key::Text(c.to_string()));
+        }
+    }
+
+    /// What was copied last.
+    fn copied(rt: &mut Runtime<App>) -> Option<String> {
+        rt.take_copy_request()
+            .map(|c| c.content().text().to_owned())
+    }
+
+    fn shows(rt: &Runtime<App>, text: &str) -> bool {
+        let mut elements = rt.elements().into_iter();
+        elements.any(|e| e.text.as_deref() == Some(text))
+    }
+
+    /// A point of the window that shows a point of a page, in parts of it.
+    fn on_page(rt: &Runtime<App>, page: usize, x: f32, y: f32) -> (f32, f32) {
+        let name = format!("페이지 {page}");
+        let r = rt.find_by_role("img", &name).expect("the page").rect;
+        (r[0] + x * r[2], r[1] + y * r[3])
+    }
+
+    /// Opens a PDF of these pages, and moves the pointer over the first, which reads its text.
+    fn open_pages(dir: &TempDir, contents: &[&str]) -> (Runtime<App>, Receiver<()>) {
+        let path = dir.0.join("a.pdf");
+        std::fs::write(&path, crate::render::tests::pdf_with(contents)).unwrap();
+        let store = dir.0.join("session.json");
+        let (mut rt, rx) = begin(&store, vec![Location::Local(path)]);
+        until(&mut rt, &rx, loaded);
+        let (x, y) = on_page(&rt, 1, 0.5, 0.5);
+        rt.pointer_move(x, y);
+        rt.frame(0.1);
+        until(&mut rt, &rx, |s| read_pages(s) > 0);
+        (rt, rx)
+    }
+
+    /// The number of pages whose text has been read.
+    fn read_pages(s: &App) -> usize {
+        match s.viewer() {
+            Some(Viewer::Pdf(p)) => p.read_pages(),
+            _ => 0,
+        }
+    }
+
+    const PAGE: &str = "BT /F 10 Tf 20 80 Td (Flow shop) Tj 0 -12 Td (opti-) Tj 0 -12 Td \
+                        (mal makespan) Tj ET";
+
+    #[test]
+    fn text_of_a_pdf_is_selected_and_copied() {
+        let dir = TempDir::new("select-pdf");
+        let (mut rt, rx) = open_pages(&dir, &[PAGE, "", PAGE]);
+        // From the middle of the first line to the end of the last.
+        let (x, y) = on_page(&rt, 1, 0.1, 0.18);
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        let (x, y) = on_page(&rt, 1, 0.9, 0.42);
+        rt.pointer_move(x, y);
+        rt.frame(0.1);
+        rt.pointer_up(x, y);
+        rt.frame(0.1);
+        press(&mut rt, Key::Command('c'));
+        assert_eq!(copied(&mut rt).unwrap(), "Flow shop\nopti-\nmal makespan");
+        // A second click takes the word, a third one the paragraph.
+        let (x, y) = on_page(&rt, 1, 0.12, 0.18);
+        for expected in [None, Some("Flow"), Some("Flow shop\nopti-\nmal makespan")] {
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            rt.frame(0.01);
+            press(&mut rt, Key::Command('c'));
+            assert_eq!(copied(&mut rt).as_deref(), expected);
+        }
+        // All pages, one of which has not been on screen, so its text has not been read.
+        assert_eq!(read_pages(&rt.state), 2);
+        press(&mut rt, Key::Command('a'));
+        press(&mut rt, Key::Command('c'));
+        until(&mut rt, &rx, |s| read_pages(s) == 3);
+        let all = copied(&mut rt).expect("the text of every page");
+        assert_eq!(all.matches("makespan").count(), 2);
+        press(&mut rt, Key::Escape);
+        press(&mut rt, Key::Command('c'));
+        assert_eq!(copied(&mut rt), None);
+    }
+
+    #[test]
+    fn a_drag_past_the_edge_moves_the_pages() {
+        let dir = TempDir::new("pull-pdf");
+        let (mut rt, rx) = open_pages(&dir, &[PAGE; 6]);
+        let (x, y) = on_page(&rt, 1, 0.0, 0.0);
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        rt.pointer_move(700.0, 640.0);
+        rt.frame(0.1);
+        for _ in 0..400 {
+            rt.update(|s, tx| {
+                poll(s, 0.0, tx);
+            });
+            rt.frame(0.016);
+            // The text of the next pages arrives in between.
+            let _ = rx.recv_timeout(Duration::from_millis(1));
+        }
+        rt.pointer_up(700.0, 640.0);
+        rt.frame(0.1);
+        press(&mut rt, Key::Command('c'));
+        let text = copied(&mut rt).expect("a selection");
+        assert_eq!(text.matches("makespan").count(), 6, "{text}");
+    }
+
+    #[test]
+    fn a_pdf_is_searched() {
+        let dir = TempDir::new("search-pdf");
+        let (mut rt, rx) = open_pages(&dir, &[PAGE, "", PAGE, PAGE]);
+        press(&mut rt, Key::Command('f'));
+        type_text(&mut rt, "Optimal");
+        until(&mut rt, &rx, |s| read_pages(s) == 4);
+        assert!(shows(&rt, "3개"));
+        let page = |rt: &Runtime<App>| match rt.state.session().tabs[0].place {
+            Place::Page { page, .. } => page,
+            _ => 0,
+        };
+        press(&mut rt, Key::Enter);
+        assert!(shows(&rt, "1 / 3"));
+        assert_eq!(page(&rt), 0);
+        press(&mut rt, Key::Enter);
+        assert!(shows(&rt, "2 / 3"));
+        assert!(page(&rt) > 0);
+        press(&mut rt, Key::Enter);
+        press(&mut rt, Key::Function(3));
+        assert!(shows(&rt, "1 / 3"), "after the last comes the first");
+        rt.click_by_role("button", "이전 결과");
+        rt.frame(0.1);
+        assert!(shows(&rt, "3 / 3"));
+        // The next search replaces the last one.
+        press(&mut rt, Key::Command('f'));
+        type_text(&mut rt, "x");
+        assert_eq!(rt.state.query().unwrap().text, "x");
+        assert!(shows(&rt, "0개"));
+        // The file changes: the search goes on in the new text.
+        press(&mut rt, Key::Backspace);
+        type_text(&mut rt, "new");
+        let new = PAGE.replace("Flow", "New");
+        std::fs::write(
+            dir.0.join("a.pdf"),
+            crate::render::tests::pdf_with(&[&new, &new]),
+        )
+        .unwrap();
+        until(&mut rt, &rx, |s| match s.viewer() {
+            Some(Viewer::Pdf(p)) => p.pages() == 2 && p.read_pages() == 2,
+            _ => false,
+        });
+        assert!(shows(&rt, "2개"));
+        // A drag takes the keys from the field, so that they copy from the page.
+        press(&mut rt, Key::Enter);
+        press(&mut rt, Key::Command('f'));
+        let searching = |rt: &Runtime<App>| {
+            let mut elements = rt.elements().into_iter();
+            elements.any(|e| e.focused && e.key.as_deref() == Some(SEARCH))
+        };
+        assert!(searching(&rt));
+        let (x, y) = on_page(&rt, 2, 0.1, 0.18);
+        assert!(y > TOP, "the page is on screen: {y}");
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        let (x, y) = on_page(&rt, 2, 0.9, 0.18);
+        rt.pointer_move(x, y);
+        rt.frame(0.1);
+        rt.pointer_up(x, y);
+        rt.frame(0.1);
+        assert!(!searching(&rt));
+        press(&mut rt, Key::Command('c'));
+        assert_eq!(copied(&mut rt).as_deref(), Some("New shop"));
+    }
+
+    #[test]
+    fn a_pdf_without_text_says_so() {
+        let dir = TempDir::new("no-text");
+        let (mut rt, _rx) = open_pages(&dir, &["0 0 50 50 re f"]);
+        press(&mut rt, Key::Command('f'));
+        type_text(&mut rt, "a");
+        assert!(shows(&rt, "글자 정보 없음"));
+    }
+
+    #[test]
+    fn a_file_is_opened_by_its_name() {
+        let dir = TempDir::new("find-file");
+        let store = dir.0.join("session.json");
+        let folder = dir.0.join("폴더");
+        std::fs::create_dir_all(folder.join("절 1")).unwrap();
+        for name in ["main.txt", "domain.txt", "절 1/서론.txt"] {
+            std::fs::write(folder.join(name), name).unwrap();
+        }
+        let (mut rt, rx) = begin(&store, vec![Location::Local(folder.clone())]);
+        press(&mut rt, Key::Command('p'));
+        let count = |s: &App| s.folder.as_ref().and_then(Folder::files).map(<[_]>::len);
+        until(&mut rt, &rx, |s| count(s) == Some(3));
+        type_text(&mut rt, "main");
+        let option = |rt: &Runtime<App>, name: &str| rt.find_by_role("option", name).is_ok();
+        assert!(option(&rt, "main.txt") && option(&rt, "domain.txt"));
+        assert!(!option(&rt, "절 1/서론.txt"));
+        press(&mut rt, Key::Down);
+        press(&mut rt, Key::Enter);
+        assert_eq!(names(&rt.state), ["domain.txt"]);
+        assert!(rt.state.files.is_none());
+        // Its button, and a click on a file.
+        rt.click_by_role("button", "파일 찾기");
+        rt.frame(0.1);
+        type_text(&mut rt, "서");
+        rt.click_by_role("option", "절 1/서론.txt");
+        rt.frame(0.1);
+        assert_eq!(names(&rt.state), ["domain.txt", "서론.txt"]);
+        // Escape closes only the field, and the keys of the document work again.
+        press(&mut rt, Key::Command('p'));
+        press(&mut rt, Key::Command('w'));
+        assert_eq!(names(&rt.state).len(), 2);
+        press(&mut rt, Key::Escape);
+        assert!(rt.state.files.is_none());
+        press(&mut rt, Key::Command('w'));
+        assert_eq!(names(&rt.state), ["domain.txt"]);
+        // Without a folder there is nothing to find.
+        rt.update(|s, tx| s.close_folder(tx));
+        press(&mut rt, Key::Command('p'));
+        press(&mut rt, Key::Enter);
+        assert!(rt.state.files.is_some());
     }
 
     #[test]
