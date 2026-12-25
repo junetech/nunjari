@@ -647,7 +647,7 @@ mod tests {
     }
 
     #[test]
-    fn the_search_field_makes_room_for_the_buttons() {
+    fn the_bars_fit_in_narrow_halves() {
         let dir = TempDir::new("narrow");
         let names = ["paper.tex", "paper.pdf"];
         copy_samples(&dir, &names);
@@ -657,11 +657,14 @@ mod tests {
             s.move_tab(id, 1, tx);
         });
         until(&mut rt, &rx, loaded);
-        for (width, field) in [(1600.0, 160.0), (1000.0, 64.0)] {
+        let ids = [0, 1].map(|half| rt.state.halves[half].shown().unwrap().id);
+        for id in ids {
+            rt.update(|s, tx| s.open_search(id, tx));
+        }
+        for width in [1600.0, 1000.0, 860.0] {
             rt.set_viewport((width, 700.0), 1.0);
             frames(&mut rt);
-            for half in 0..2 {
-                let id = rt.state.halves[half].shown().unwrap().id;
+            for (half, id) in ids.into_iter().enumerate() {
                 let start = width / 2.0 * half as f32;
                 let place = |key: &str| {
                     let is = |e: &rune::ElementInfo| {
@@ -669,14 +672,14 @@ mod tests {
                         here && e.key.as_deref() == Some(key)
                     };
                     let [x, _, w, _] = rt.elements().into_iter().find(is).expect(key).rect;
-                    (x, x + w)
+                    (x - start, x + w - start)
                 };
-                let (next, minus) = (place("다음 결과"), place("축소"));
-                assert!(next.1 <= minus.0, "{width} {half}: {next:?} {minus:?}");
-                // The field has a margin of 8 on both sides.
-                let typed = place(&search_key(id));
-                let wide = typed.1 - typed.0 + 16.0;
-                assert!((field..=160.0).contains(&wide), "{width} {half}: {wide}");
+                let (open, minus, plus) = (place("검색"), place("축소"), place("확대"));
+                assert!(open.1 <= minus.0, "{width} {half}: {open:?} {minus:?}");
+                assert!(plus.1 <= width / 2.0, "{width} {half}: {plus:?}");
+                let (typed, close) = (place(&search_key(id)), place("검색 닫기"));
+                assert!(typed.1 - typed.0 >= 200.0, "{width} {half}: {typed:?}");
+                assert!(close.1 <= width / 2.0, "{width} {half}: {close:?}");
             }
         }
     }

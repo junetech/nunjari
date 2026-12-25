@@ -10,12 +10,11 @@ use rune::{
 };
 use rune_kit::{Kit, ScrollBar};
 
-use crate::app::{
-    App, Wake, bar, button, document_key, note, search_field, search_items, search_key, sizes,
-};
+use crate::app::{App, Wake, bar, button, document_key, note, sizes};
 use crate::layout::{Anchor, Layout, ZOOMS, Zoom, step};
 use crate::look::{Step, scroll_style};
 use crate::render::{Event, Job, Renderer};
+use crate::search::{SearchBar, search_button};
 use crate::session::Place;
 use crate::source::Location;
 use crate::synctex::{self, Around};
@@ -100,7 +99,7 @@ pub struct Pdf {
     copying: bool,
     /// Pointer coordinates relative to the viewport during a drag outside it.
     pull: Option<(f32, f32)>,
-    query: TextEdit,
+    search_bar: SearchBar,
     /// The query searched for last.
     searched: String,
     /// Byte ranges of search matches on each page.
@@ -164,7 +163,7 @@ impl Pdf {
             selecting: false,
             copying: false,
             pull: None,
-            query: TextEdit::default(),
+            search_bar: SearchBar::default(),
             searched: String::new(),
             found: Vec::new(),
             current: None,
@@ -183,6 +182,17 @@ impl Pdf {
     #[cfg(test)]
     pub fn read_pages(&self) -> usize {
         self.words.iter().flatten().count()
+    }
+
+    /// How many pages the renderer has been asked to read.
+    #[cfg(test)]
+    pub fn waiting_pages(&self) -> usize {
+        self.asked.len()
+    }
+
+    #[cfg(test)]
+    pub fn matches(&self) -> usize {
+        self.found.iter().map(Vec::len).sum()
     }
 
     #[cfg(test)]
@@ -294,7 +304,7 @@ impl Pdf {
         if let Some(s) = &self.selection {
             wanted.extend(s.range.0.page..=s.range.1.page);
         }
-        if !self.query.text.is_empty() {
+        if !self.sought().is_empty() {
             wanted.extend(self.page..self.words.len());
             wanted.extend(0..self.page);
         }
@@ -307,23 +317,78 @@ impl Pdf {
     }
 
     pub fn query(&mut self) -> &mut TextEdit {
-        &mut self.query
+        self.search_bar.field()
+    }
+
+    pub fn search_height(&self) -> f32 {
+        self.search_bar.height()
+    }
+
+    /// The text to find. Empty while the search bar is closed.
+    fn sought(&self) -> &str {
+        match self.search_bar.is_open() {
+            true => self.search_bar.query(),
+            false => "",
+        }
     }
 
     /// Searches again if the query has changed.
     pub fn typed(&mut self) {
-        if self.searched != self.query.text {
+        if self.searched != self.search_bar.query() {
             self.search();
         }
     }
 
     /// Searches the text read so far. Pages read later are searched as they arrive.
     fn search(&mut self) {
-        self.searched.clone_from(&self.query.text);
-        let find = |w: &Option<Words>| w.as_ref().map_or(Vec::new(), |w| w.find(&self.query.text));
+        if self.searched != self.search_bar.query() {
+            self.searched = self.search_bar.query().to_owned();
+            self.current = None;
+        }
+        let find = |w: &Option<Words>| w.as_ref().map_or(Vec::new(), |w| w.find(self.sought()));
         self.found = self.words.iter().map(find).collect();
-        self.current = None;
         self.request_words();
+    }
+
+    pub fn open_search(&mut self, tx: &mut Tx) {
+        let selected = self.selected();
+        self.search_bar.focus(self.id, selected.as_deref(), tx);
+        self.show_search(tx);
+    }
+
+    fn show_search(&mut self, tx: &mut Tx) {
+        let down = self.search_bar.open();
+        self.make_room(down, tx);
+        self.search();
+        tx.instant();
+    }
+
+    /// Remove the highlights and stop reading pages that only the search needs. F3 continues from
+    /// the last result.
+    pub fn close_search(&mut self, tx: &mut Tx) {
+        let up = self.search_bar.close();
+        self.make_room(-up, tx);
+        self.search();
+        tx.blur();
+        tx.instant();
+    }
+
+    /// Make the window `height` points shorter from the top and keep the pages in place.
+    fn make_room(&mut self, height: f32, tx: &mut Tx) {
+        if height != 0.0 {
+            self.viewport.1 -= height;
+            self.go(self.across, self.scroll + height, tx);
+        }
+    }
+
+    /// Continue the last search, or ask for a query if there is none.
+    fn search_on(&mut self, forward: bool, tx: &mut Tx) {
+        if self.search_bar.query().is_empty() {
+            self.open_search(tx);
+        } else {
+            self.show_search(tx);
+            self.find(forward, tx);
+        }
     }
 
     /// Where a match starts, in points of the content.
@@ -582,20 +647,13 @@ impl Pdf {
 
     pub fn on_key(&mut self, key: &KeyEvent, tx: &mut Tx) -> bool {
         match key.key {
-            Key::Command('f') => {
-                // What is typed next replaces the last query.
-                self.query.set_selection(0, self.query.text.len());
-                tx.focus(search_key(self.id), true);
-            }
-            Key::Function(3) => self.find(!key.mods.shift, tx),
+            Key::Command('f') => self.open_search(tx),
+            Key::Function(3) => self.search_on(!key.mods.shift, tx),
             Key::Command('c') if self.has_selection() => self.copy(tx),
             Key::Command('a') => self.select_all(),
             Key::Escape if !self.marked.is_empty() => self.marked.clear(),
             Key::Escape if self.has_selection() => self.selection = None,
-            Key::Escape if !self.query.text.is_empty() => {
-                self.query = TextEdit::default();
-                self.search();
-            }
+            Key::Escape if self.search_bar.is_open() => self.close_search(tx),
             _ => return false,
         }
         true
@@ -702,6 +760,7 @@ impl Pdf {
                     self.words = vec![None; sizes.len()];
                     self.asked.clear();
                     self.selection = None;
+                    self.current = None;
                     self.search();
                     self.sizes = sizes;
                     self.relayout(tx);
@@ -720,7 +779,7 @@ impl Pdf {
                 }
                 Event::Read { document, pages } if document == self.document => {
                     for (page, words) in pages {
-                        self.found[page] = words.find(&self.query.text);
+                        self.found[page] = words.find(self.sought());
                         self.words[page] = Some(words);
                     }
                     if self.copying {
@@ -830,6 +889,7 @@ impl Pdf {
                 .fill(k.c.bg_deep)
         });
         root.child(self.bar(k))
+            .children(self.search_bar.view(k, id, self.count()))
             .child(viewport.scroll_bars_xy_styled(style, style))
             .children(corner)
     }
@@ -873,7 +933,7 @@ impl Pdf {
 
     /// How many matches there are, and which one is on screen.
     fn count(&self) -> String {
-        if self.query.text.is_empty() {
+        if self.sought().is_empty() {
             return String::new();
         }
         let count: usize = self.found.iter().map(Vec::len).sum();
@@ -900,8 +960,8 @@ impl Pdf {
         let page = col()
             .min_w(24.0 + 16.0 * pages.to_string().len() as f32)
             .child(page);
-        let first = vec![page, search_field(k, self.id, &self.query)];
-        let mut items = row().children(search_items(k, self.id, self.count()));
+        let first = vec![page, search_button(k, self.id)];
+        let mut items = row();
         if let Some(message) = &self.message {
             items = items.child(status(format!("{message} 이전 내용을 표시합니다.")));
         }

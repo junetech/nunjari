@@ -8,20 +8,18 @@ use std::sync::Arc;
 
 use rune::text::{font_epoch, measure};
 use rune::{
-    El, GrowthSpec, Key, KeyEvent, Mods, ScrollSpec, TextEdit, TextHighlight, TextStyle, Tx, col,
-    row, text,
+    El, GrowthSpec, Key, KeyEvent, Mods, ScrollSpec, TextEdit, TextHighlight, TextSelection,
+    TextStyle, Tx, col, row, text,
 };
 use rune_kit::search::Fold;
 use rune_kit::syntax::{Highlight, SyntaxTheme};
 use rune_kit::{CodeView, Kit};
 
-use crate::app::{
-    App, BAR, SIZE, Wake, bar, button, document_key, field, note, search_field, search_items,
-    search_key, sizes,
-};
+use crate::app::{App, BAR, SIZE, Wake, bar, button, document_key, field, note, sizes};
 use crate::document::{Event, Loader, Text, without_tabs};
 use crate::look::{scroll_bar, scroll_bars, sized};
 use crate::markdown::Rendered;
+use crate::search::{SearchBar, search_button};
 use crate::session::Place;
 use crate::settings::Settings;
 use crate::source::Location;
@@ -84,13 +82,15 @@ pub struct TextView {
     large: Option<u64>,
     /// The first line on screen.
     top: usize,
+    /// How far the lines are scrolled up, in points.
+    scroll: f32,
     /// Text viewport width. Zero until the first frame.
     room: f32,
     /// Pending horizontal scroll target specified by line number and byte range.
     aside: Option<(usize, Range<usize>)>,
     /// `None` while the lines wrap.
     wide: RefCell<Option<Wide>>,
-    query: TextEdit,
+    search_bar: SearchBar,
     search: RefCell<Search>,
     line: TextEdit,
     /// Pending SyncTeX target from the PDF. Wait for the source text to load before scrolling.
@@ -143,10 +143,11 @@ impl TextView {
             message: Some(message),
             large: None,
             top: line.unwrap_or_default(),
+            scroll: 0.0,
             room: 0.0,
             aside: None,
             wide: RefCell::default(),
-            query: TextEdit::default(),
+            search_bar: SearchBar::default(),
             search: RefCell::default(),
             line: TextEdit::default(),
             origin: None,
@@ -291,18 +292,68 @@ impl TextView {
     }
 
     pub fn query(&mut self) -> &mut TextEdit {
-        &mut self.query
+        self.search_bar.field()
+    }
+
+    pub fn open_search(&mut self, tx: &mut Tx) {
+        // The selection can be in the other pane.
+        let here = |s: &&TextSelection| {
+            let mut texts = s.texts().iter();
+            texts.all(|t| t.path().split('/').any(|part| part == self.key))
+        };
+        let selected = tx.text_selection().filter(here);
+        let selected = selected.map(|s| s.text().to_owned());
+        self.search_bar.focus(self.id, selected.as_deref(), tx);
+        self.show_search(tx);
+    }
+
+    /// Show the search bar and keep the lines in place. Only the source of a Markdown file can be
+    /// searched.
+    fn show_search(&mut self, tx: &mut Tx) {
+        let down = self.search_bar.open();
+        if self.rendered().is_some() {
+            self.show_source(true, tx);
+        } else {
+            self.make_room(down, tx);
+        }
+        tx.instant();
+    }
+
+    /// Remove the highlights. F3 continues from the last result.
+    pub fn close_search(&mut self, tx: &mut Tx) {
+        let up = self.search_bar.close();
+        self.make_room(-up, tx);
+        tx.blur();
+        tx.instant();
+    }
+
+    fn make_room(&self, height: f32, tx: &mut Tx) {
+        if height != 0.0 {
+            tx.scroll_to_y(self.key.as_str(), (self.scroll + height).max(0.0));
+        }
+    }
+
+    /// Continue the last search, or ask for a query if there is none.
+    fn search_on(&mut self, forward: bool, tx: &mut Tx) {
+        if self.search_bar.query().is_empty() {
+            self.open_search(tx);
+        } else {
+            self.show_search(tx);
+            self.find(forward, tx);
+        }
     }
 
     fn matches(&self) -> std::cell::RefMut<'_, Search> {
         let mut search = self.search.borrow_mut();
-        if search.revision != self.revision || search.query != self.query.text {
-            let matches = self.text.as_ref().map_or(Vec::new(), |t| {
-                Fold::default().find(&t.body, &self.query.text)
-            });
+        let query = self.search_bar.query();
+        if search.revision != self.revision || search.query != query {
+            let matches = self
+                .text
+                .as_ref()
+                .map_or(Vec::new(), |t| Fold::default().find(&t.body, query));
             *search = Search {
                 revision: self.revision,
-                query: self.query.text.clone(),
+                query: query.to_owned(),
                 matches,
                 current: None,
             };
@@ -425,6 +476,11 @@ impl TextView {
     }
 
     #[cfg(test)]
+    pub fn is_searching(&self) -> bool {
+        self.search_bar.is_open()
+    }
+
+    #[cfg(test)]
     pub fn lines(&self) -> usize {
         self.ids.len()
     }
@@ -440,25 +496,20 @@ impl TextView {
     }
 
     pub fn on_key(&mut self, key: &KeyEvent, tx: &mut Tx) -> bool {
-        if self.rendered().is_some() {
-            // Switch to Markdown source for Ctrl+F, Ctrl+G, or F3.
-            if !matches!(key.key, Key::Command('f' | 'g') | Key::Function(3)) {
-                return false;
-            }
-            self.show_source(true, tx);
-        }
+        // These keys switch from a rendered Markdown document to its source.
+        let rendered = self.rendered().is_some();
         match key.key {
-            Key::Command('f') => {
-                // What is typed next replaces the last query.
-                self.query.set_selection(0, self.query.text.len());
-                tx.focus(search_key(self.id), true);
+            Key::Command('f') => self.open_search(tx),
+            Key::Function(3) => self.search_on(!key.mods.shift, tx),
+            Key::Command('g') => {
+                if rendered {
+                    self.show_source(true, tx);
+                }
+                tx.focus(go_to_key(self.id), true);
             }
-            Key::Command('g') => tx.focus(go_to_key(self.id), true),
-            Key::Function(3) => self.find(!key.mods.shift, tx),
+            _ if rendered => return false,
             Key::Escape if self.marked.is_some() => self.marked = None,
-            Key::Escape if !self.query.text.is_empty() => {
-                self.query = TextEdit::default();
-            }
+            Key::Escape if self.search_bar.is_open() => self.close_search(tx),
             _ => return false,
         }
         true
@@ -531,6 +582,12 @@ impl TextView {
             .scroll(ScrollSpec {
                 stick_bottom: false,
             })
+            .on_scroll_offset_state(move |s: &mut App, at, tx: &mut Tx| {
+                if let Some(t) = s.text_in(id) {
+                    t.scroll = at.offset[1];
+                }
+                tx.live_only();
+            })
             .on_layout_tx(move |s: &mut App, [_, _, width, _], tx: &mut Tx| {
                 if let Some(t) = s.text_in(id) {
                     t.room = width;
@@ -548,7 +605,9 @@ impl TextView {
             true => scroll_bar(viewport, k),
             false => scroll_bars(viewport, k),
         };
-        root.child(self.bar(k, size)).child(viewport)
+        root.child(self.bar(k, size))
+            .children(self.search_bar.view(k, id, self.count()))
+            .child(viewport)
     }
 
     /// Reuse the measurements until the text, font size, or font families change.
@@ -586,19 +645,21 @@ impl TextView {
         if let Some(colours) = self.colours.get(i).filter(|c| !c.is_empty()) {
             code = code.spans(SyntaxTheme::from_kit(k).spans(colours, 0));
         }
-        let search = self.matches();
-        let first = search.matches.partition_point(|m| m.end <= range.start);
         let colours = k.find_highlight_colors();
-        for (n, m) in search.matches.iter().enumerate().skip(first) {
-            if m.start >= range.end {
-                break;
+        if self.search_bar.is_open() {
+            let search = self.matches();
+            let first = search.matches.partition_point(|m| m.end <= range.start);
+            for (n, m) in search.matches.iter().enumerate().skip(first) {
+                if m.start >= range.end {
+                    break;
+                }
+                let at = m.start.max(range.start) - range.start..m.end.min(range.end) - range.start;
+                code = code.text_highlight(if search.current == Some(n) {
+                    TextHighlight::new(at, colours.current_bg).key(FOUND)
+                } else {
+                    TextHighlight::new(at, colours.bg)
+                });
             }
-            let at = m.start.max(range.start) - range.start..m.end.min(range.end) - range.start;
-            code = code.text_highlight(if search.current == Some(n) {
-                TextHighlight::new(at, colours.current_bg).key(FOUND)
-            } else {
-                TextHighlight::new(at, colours.bg)
-            });
         }
         let id = self.id;
         let marked = self.marked.as_ref().filter(|m| self.ids[i] == m.0);
@@ -663,6 +724,19 @@ impl TextView {
         bar
     }
 
+    /// How many matches there are, and which one is on screen.
+    fn count(&self) -> String {
+        if !self.search_bar.is_open() || self.search_bar.query().is_empty() {
+            return String::new();
+        }
+        let found = self.matches();
+        let count = found.matches.len();
+        match found.current {
+            Some(c) if c < count => format!("{} / {count}", c + 1),
+            _ => format!("{count}개"),
+        }
+    }
+
     fn bar(&self, k: &Kit, size: f32) -> El {
         let id = self.id;
         let status = |t: String| text(t).color(k.c.text_muted);
@@ -679,17 +753,9 @@ impl TextView {
                 }
             },
         );
-        let found = self.matches();
-        let (found, current) = (found.matches.len(), found.current);
-        let count = match current {
-            _ if self.query.text.is_empty() => String::new(),
-            Some(c) if c < found => format!("{} / {found}", c + 1),
-            _ => format!("{found}개"),
-        };
         let source = self.markdown.as_ref().map(|_| self.source_button(k));
-        let first = source.into_iter().chain([search_field(k, id, &self.query)]);
+        let first = source.into_iter().chain([search_button(k, id)]);
         let mut items = row()
-            .children(search_items(k, id, count))
             .child(line.w(90.0))
             .child(status(format!("{}줄", self.ids.len())));
         if let Some(message) = &self.message {

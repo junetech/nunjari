@@ -1,6 +1,8 @@
 //! The main window contains a file list and one or two tabbed panes.
 
 mod halves;
+#[cfg(test)]
+mod search_tests;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -406,8 +408,9 @@ impl App {
         } else {
             Step::Smaller
         };
-        // Subtract the toolbar height to convert the pointer position to document coordinates.
-        let at = (turn.x, (turn.y - BAR).max(0.0));
+        // Subtract the height of the bars to convert the pointer position to document coordinates.
+        let bars = BAR + self.pdf_in(id).map_or(0.0, |pdf| pdf.search_height());
+        let at = (turn.x, (turn.y - bars).max(0.0));
         for _ in 0..steps.abs() as usize {
             self.step(id, by, Some(at), tx);
         }
@@ -454,11 +457,27 @@ impl App {
     }
 
     /// The search query for this tab.
-    fn query(&mut self, id: u64) -> Option<&mut TextEdit> {
+    pub fn query(&mut self, id: u64) -> Option<&mut TextEdit> {
         match self.viewer_in(id)? {
             Viewer::Pdf(p) => Some(p.query()),
             Viewer::Text(t) => Some(t.query()),
             Viewer::Changes(_) | Viewer::Servers(_) => None,
+        }
+    }
+
+    pub fn open_search(&mut self, id: u64, tx: &mut Tx) {
+        match self.viewer_in(id) {
+            Some(Viewer::Pdf(p)) => p.open_search(tx),
+            Some(Viewer::Text(t)) => t.open_search(tx),
+            Some(Viewer::Changes(_) | Viewer::Servers(_)) | None => {}
+        }
+    }
+
+    pub fn close_search(&mut self, id: u64, tx: &mut Tx) {
+        match self.viewer_in(id) {
+            Some(Viewer::Pdf(p)) => p.close_search(tx),
+            Some(Viewer::Text(t)) => t.close_search(tx),
+            Some(Viewer::Changes(_) | Viewer::Servers(_)) | None => {}
         }
     }
 
@@ -480,7 +499,8 @@ impl App {
     }
 
     /// Show the next or previous match in this tab.
-    fn find(&mut self, id: u64, forward: bool, tx: &mut Tx) {
+    pub fn find(&mut self, id: u64, forward: bool, tx: &mut Tx) {
+        tx.instant();
         match self.viewer_in(id) {
             Some(Viewer::Pdf(p)) => p.find(forward, tx),
             Some(Viewer::Text(t)) => t.find(forward, tx),
@@ -1249,50 +1269,33 @@ pub fn field(
     edit: impl for<'a> Fn(&'a mut App) -> Option<&'a mut TextEdit> + 'static,
     submit: impl Fn(&mut App, &mut Tx) + 'static,
 ) -> El {
-    let input = text_input(value, k.ty.ui)
+    framed(fill, input(k, key, help, value, edit).on_submit(submit))
+}
+
+/// One line of text that the user can edit, as wide as the space around it.
+pub fn input(
+    k: &Kit,
+    key: String,
+    help: &'static str,
+    value: &TextEdit,
+    edit: impl for<'a> Fn(&'a mut App) -> Option<&'a mut TextEdit> + 'static,
+) -> El {
+    text_input(value, k.ty.ui)
         .key(key)
         .label(help)
         .single_line()
         .caret_blink(false)
         .on_edit_opt(edit)
         .on_input_change(|s: &mut App, tx: &mut Tx| s.typed(tx))
-        .on_submit(submit)
-        .w_full()
+        .grow(1.0)
+        .shrink()
+        .min_w(0.0)
         .color(k.c.text_base)
-        .placeholder(help, k.c.text_muted);
+        .placeholder(help, k.c.text_muted)
+}
+
+pub fn framed(fill: Color, input: El) -> El {
     row().px(8.0).py(4.0).radius(4.0).fill(fill).child(input)
-}
-
-/// Shrink the search field to keep the adjacent buttons visible.
-pub fn search_field(k: &Kit, id: u64, query: &TextEdit) -> El {
-    field(
-        k,
-        search_key(id),
-        "검색",
-        k.c.bg_base,
-        query,
-        move |s| s.query(id),
-        move |s, tx| s.find(id, true, tx),
-    )
-    .w(160.0)
-    .shrink_by(1000.0)
-    .min_w(64.0)
-}
-
-/// Display the match count and the previous and next buttons after the search field.
-pub fn search_items(k: &Kit, id: u64, count: String) -> [El; 3] {
-    let step = |label, help, forward| {
-        button(k, help, label).on_press(move |s: &mut App, tx: &mut Tx| s.find(id, forward, tx))
-    };
-    [
-        // Reserve space for the match count so the window does not clip digits or shift the
-        // buttons.
-        col()
-            .min_w(56.0)
-            .child(text(count).nowrap().color(k.c.text_muted)),
-        step("이전", "이전 결과", false),
-        step("다음", "다음 결과", true),
-    ]
 }
 
 /// Keep the leading controls and size controls visible. Scroll the middle section if space runs
@@ -1979,7 +1982,7 @@ pub mod tests {
 
     impl App {
         /// The PDF in the focused pane.
-        fn pdf(&mut self) -> Option<&mut Pdf> {
+        pub(super) fn pdf(&mut self) -> Option<&mut Pdf> {
             self.pdf_in(self.here().shown()?.id)
         }
 
@@ -2623,7 +2626,7 @@ pub mod tests {
             .map(|c| c.content().text().to_owned())
     }
 
-    fn shows(rt: &Runtime<App>, text: &str) -> bool {
+    pub(super) fn shows(rt: &Runtime<App>, text: &str) -> bool {
         let mut elements = rt.elements().into_iter();
         elements.any(|e| e.text.as_deref() == Some(text))
     }
@@ -2637,7 +2640,7 @@ pub mod tests {
     }
 
     /// Open a test PDF and move the pointer over the first page to trigger text extraction.
-    fn open_pages(dir: &TempDir, contents: &[&str]) -> (Runtime<App>, Receiver<()>) {
+    pub(super) fn open_pages(dir: &TempDir, contents: &[&str]) -> (Runtime<App>, Receiver<()>) {
         let path = dir.0.join("a.pdf");
         std::fs::write(&path, crate::render::tests::pdf_with(contents)).unwrap();
         let store = dir.0.join("session.json");
@@ -2651,14 +2654,14 @@ pub mod tests {
     }
 
     /// The number of pages whose text has been read.
-    fn read_pages(s: &App) -> usize {
+    pub(super) fn read_pages(s: &App) -> usize {
         match s.viewer() {
             Some(Viewer::Pdf(p)) => p.read_pages(),
             _ => 0,
         }
     }
 
-    const PAGE: &str = "BT /F 10 Tf 20 80 Td (Flow shop) Tj 0 -12 Td (opti-) Tj 0 -12 Td \
+    pub(super) const PAGE: &str = "BT /F 10 Tf 20 80 Td (Flow shop) Tj 0 -12 Td (opti-) Tj 0 -12 Td \
                         (mal makespan) Tj ET";
 
     #[test]

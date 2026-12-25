@@ -16,6 +16,7 @@ mod look;
 mod markdown;
 mod pdf;
 mod render;
+mod search;
 #[cfg(test)]
 mod server_tests;
 mod servers;
