@@ -2331,6 +2331,21 @@ pub mod tests {
         }
     }
 
+    /// Collect the prefixes of the rendered paragraph containing `part` that end at a line break
+    /// for any tested width.
+    fn breaks_in(rt: &Runtime<App>, part: &str) -> std::collections::BTreeSet<String> {
+        let drawn = rt.elements().into_iter().filter_map(|e| e.text);
+        let text = drawn.map(|t| t.to_string()).find(|t| t.contains(part));
+        let text = text.expect("the paragraph");
+        let style = Kit::neutral(false).ty.body;
+        let mut before = std::collections::BTreeSet::new();
+        for width in 1..500 {
+            let lines = rune::text::measure_line_metrics(&text, style, Some(width as f32));
+            before.extend(lines[1..].iter().map(|l| text[..l.range.start].to_owned()));
+        }
+        before
+    }
+
     /// Return the bounding rectangle of the first element with the specified text.
     fn rect_of(rt: &Runtime<App>, text: &str) -> [f32; 4] {
         let mut elements = rt.elements().into_iter();
@@ -2442,24 +2457,28 @@ pub mod tests {
         .unwrap();
         let (mut rt, rx) = begin(&store, vec![Location::Local(path)]);
         until(&mut rt, &rx, loaded);
-        // Collect the text prefixes that end at a line break for any tested width.
-        let breaks = |rt: &Runtime<App>| {
-            let drawn = rt.elements().into_iter().filter_map(|e| e.text);
-            let text = drawn.map(|t| t.to_string()).find(|t| t.contains("a.rs"));
-            let text = text.expect("the paragraph");
-            let style = Kit::neutral(false).ty.body;
-            let mut before = std::collections::BTreeSet::new();
-            for width in 1..500 {
-                let lines = rune::text::measure_line_metrics(&text, style, Some(width as f32));
-                before.extend(lines[1..].iter().map(|l| text[..l.range.start].to_owned()));
-            }
-            before
-        };
+        let breaks = |rt: &Runtime<App>| breaks_in(rt, "a.rs");
         assert!(breaks(&rt).iter().any(|text| !text.ends_with(' ')));
         choose_look(&mut rt, Break::Word.id());
         let whole = breaks(&rt);
         assert_eq!(whole.len(), 7, "{whole:?}");
         assert!(whole.iter().all(|text| text.ends_with(' ')), "{whole:?}");
+    }
+
+    /// The schema and the plan say that a line can also end after `/` and `-` in word mode.
+    #[test]
+    fn korean_words_can_break_after_a_slash_or_hyphen() {
+        let dir = TempDir::new("slash and hyphen");
+        let store = dir.0.join("session.json");
+        let path = dir.0.join("a.md");
+        std::fs::write(&path, "입력/출력 장치의 읽기-쓰기 속도를 확인한다.\n").unwrap();
+        let (mut rt, rx) = begin(&store, vec![Location::Local(path)]);
+        until(&mut rt, &rx, loaded);
+        choose_look(&mut rt, Break::Word.id());
+        let breaks = breaks_in(&rt, "입력");
+        let ends = breaks.iter().filter_map(|text| text.chars().next_back());
+        let ends: std::collections::BTreeSet<char> = ends.collect();
+        assert_eq!(ends, [' ', '-', '/'].into());
     }
 
     /// A word that goes to the next line as a whole leaves room at the end of its line.
