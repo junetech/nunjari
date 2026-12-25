@@ -699,10 +699,10 @@ fn read(pdf: &Location) -> Answer {
     let name = format!("{stem}.synctex.gz");
     let packed = match load(&pdf.parent().join(&name), None, Some(PACKED)) {
         Ok(Loaded::Data(_, packed)) => packed,
-        Ok(_) => return Err(format!("{name}: 파일이 너무 큽니다.")),
+        Ok(_) => return Err(format!("{name}: 파일 크기가 허용 한도를 초과했습니다.")),
         Err(e) if e == MISSING => {
             return Err(format!(
-                "{name} 파일이 없습니다. TeX를 -synctex=1 옵션으로 실행하면 생깁니다."
+                "{name} 파일을 찾지 못했습니다. TeX에 -synctex=1 옵션을 지정해 PDF를 다시 만드세요."
             ));
         }
         Err(e) => return Err(format!("{name}: {e}")),

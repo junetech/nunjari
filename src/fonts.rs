@@ -111,9 +111,9 @@ impl Fonts {
 
     pub fn view(&self, k: &Kit, dark: bool) -> El {
         let note = match self.list.is_empty() {
-            true => "이름이 맞는 글꼴이 없습니다.",
+            true => "검색어와 일치하는 글꼴이 없습니다.",
             false => {
-                "고른 글꼴이 창에 바로 적용됩니다. Enter를 누르면 저장하고, Esc를 누르면 취소합니다."
+                "선택한 글꼴을 바로 미리 볼 수 있습니다. Enter를 누르면 저장하고 Esc를 누르면 취소합니다."
             }
         };
         self.list.view(Some(note.to_owned()), k, dark)

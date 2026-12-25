@@ -174,7 +174,7 @@ pub struct Read {
 
 fn read(bytes: &[u8]) -> Read {
     const KEPT: &str =
-        "앱에서 설정을 바꾸면 이 파일을 settings.json.bad로 복사한 뒤 새로 저장합니다.";
+        "앱에서 설정을 변경하면 기존 파일을 settings.json.bad로 복사한 뒤 새 설정을 저장합니다.";
     let parsed = match std::str::from_utf8(bytes) {
         Ok(text) => Settings::parse(text),
         Err(e) => {
@@ -186,14 +186,16 @@ fn read(bytes: &[u8]) -> Read {
         Ok((settings, wrong)) => {
             let problem = (!wrong.is_empty()).then(|| {
                 let wrong = wrong.join(", ");
-                format!("settings.json에서 올바르지 않은 항목({wrong})은 적용하지 않았습니다.")
+                format!(
+                    "settings.json에 알 수 없는 항목이나 잘못된 값이 있습니다({wrong}). 잘못된 값에는 기본값을 사용합니다."
+                )
             });
             (Some(settings), problem)
         }
         Err(line) => (
             None,
             Some(format!(
-                "settings.json의 {line}번째 줄 근처에 오류가 있어 이 파일의 설정을 적용하지 않았습니다."
+                "settings.json의 {line}번째 줄 근처에 오류가 있습니다. 이 파일의 설정을 적용하지 않았습니다."
             )),
         ),
     };

@@ -87,7 +87,8 @@ impl Servers {
     fn choose(&mut self, host: &str) {
         let host = host.trim();
         if Location::remote(host, "/").is_none() {
-            self.message = Some("서버 이름으로 사용할 수 없는 글자가 있습니다.".to_owned());
+            self.message =
+                Some("서버 이름이 올바르지 않습니다. 입력한 이름을 확인하세요.".to_owned());
             return;
         }
         self.leave();
@@ -116,7 +117,7 @@ impl Servers {
             self.show(found.clone());
             return;
         }
-        self.message = Some("읽는 중입니다.".to_owned());
+        self.message = Some("폴더 목록을 읽는 중입니다.".to_owned());
         let (request, tx, wake) = (self.request, self.tx.clone(), self.wake.clone());
         let spawned = std::thread::Builder::new()
             .name("servers".into())
@@ -126,7 +127,7 @@ impl Servers {
                 }
             });
         if let Err(e) = spawned {
-            self.message = Some(format!("목록을 읽을 수 없습니다: {e}"));
+            self.message = Some(format!("폴더 목록을 읽을 수 없습니다: {e}"));
         }
     }
 

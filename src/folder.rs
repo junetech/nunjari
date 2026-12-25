@@ -81,7 +81,7 @@ impl Folder {
             children: HashMap::new(),
             open: HashSet::new(),
             rows: Vec::new(),
-            message: Some("목록을 읽는 중입니다.".to_owned()),
+            message: Some("파일 목록을 읽는 중입니다.".to_owned()),
             finding: false,
             below: None,
             revision: 0,
@@ -191,7 +191,7 @@ impl Folder {
                 }
             });
         if let Err(e) = spawned {
-            self.message = Some(format!("목록을 읽을 수 없습니다: {e}"));
+            self.message = Some(format!("파일 목록을 읽을 수 없습니다: {e}"));
         }
     }
 

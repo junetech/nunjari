@@ -170,7 +170,9 @@ impl Changes {
                 }
             });
         if let Err(e) = spawned {
-            self.message = Some(format!("Git을 실행할 수 없습니다: {e}"));
+            self.message = Some(format!(
+                "변경 내용을 불러오는 작업을 시작하지 못했습니다: {e}"
+            ));
         }
     }
 
@@ -442,8 +444,8 @@ impl Changes {
         if self.state.files().is_empty() {
             let message = match &self.message {
                 Some(m) => m,
-                None if self.others.is_empty() => "변경 내용이 없습니다.",
-                None => "비교할 내용이 없습니다. 왼쪽 목록의 파일을 확인하세요.",
+                None if self.others.is_empty() => "선택한 범위에 변경 내용이 없습니다.",
+                None => "선택한 범위에서 비교할 내용이 없습니다. 왼쪽 목록에서 파일을 선택하세요.",
             };
             return root.child(
                 col()
@@ -520,16 +522,16 @@ fn label(label: DiffLabel<'_>) -> Option<String> {
     Some(match label {
         DiffLabel::List => "변경 내용".into(),
         DiffLabel::NoNewlineAtEndOfFile => "파일 끝에 줄바꿈 없음".into(),
-        DiffLabel::UnchangedLines(n) => format!("바뀌지 않은 {n}줄"),
+        DiffLabel::UnchangedLines(n) => format!("변경되지 않은 {n}줄"),
         DiffLabel::ShowHiddenLines(n) | DiffLabel::ShowAllLines(n) => format!("{n}줄 모두 펼치기"),
         DiffLabel::ShowMoreLinesAbove(n) => format!("위로 {n}줄 펼치기"),
         DiffLabel::ShowMoreLinesBelow(n) => format!("아래로 {n}줄 펼치기"),
         DiffLabel::ExpandFile => "파일 펼치기".into(),
         DiffLabel::CollapseFile => "파일 접기".into(),
         DiffLabel::FileStatus(status) => status_name(status).into(),
-        DiffLabel::BinaryFile => "바이너리 파일이어서 내용을 표시하지 않습니다.".into(),
-        DiffLabel::MovedWithoutChanges => "내용은 그대로이고 이름만 바뀌었습니다.".into(),
-        DiffLabel::ModeChanged => "파일 모드가 바뀌었습니다.".into(),
+        DiffLabel::BinaryFile => "바이너리 파일의 내용은 표시하지 않습니다.".into(),
+        DiffLabel::MovedWithoutChanges => "내용은 그대로이고 경로만 바뀌었습니다.".into(),
+        DiffLabel::ModeChanged => "파일 모드가 변경됐습니다.".into(),
         DiffLabel::EmptyFile => "빈 파일".into(),
         DiffLabel::NoChanges => "변경 내용 없음".into(),
         _ => return None,

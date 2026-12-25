@@ -126,7 +126,7 @@ impl Pdf {
         });
         let (renderer, message) = match Renderer::start(at, move || wake()) {
             Ok(r) => (Some(r), "여는 중입니다.".to_owned()),
-            Err(e) => (None, format!("시작할 수 없습니다: {e}")),
+            Err(e) => (None, format!("PDF를 불러오지 못했습니다: {e}")),
         };
         let (start, zoom) = match *place {
             Place::Page {
@@ -874,10 +874,10 @@ impl Pdf {
         }
         let count: usize = self.found.iter().map(Vec::len).sum();
         if self.words.iter().any(Option::is_none) {
-            return format!("{count}개 이상");
+            return format!("검색 중 · {count}개");
         }
         if self.words.iter().flatten().all(|w| w.text.is_empty()) {
-            return "글자 정보 없음".to_owned();
+            return "검색할 텍스트 없음".to_owned();
         }
         match self.current {
             Some((page, n)) => {
@@ -902,7 +902,7 @@ impl Pdf {
             items = items.child(status(format!("{message} 이전 내용을 표시합니다.")));
         }
         let id = self.id;
-        let fit = button(k, "폭 맞춤", "폭 맞춤").on_press(move |s: &mut App, tx: &mut Tx| {
+        let fit = button(k, "너비 맞춤", "너비 맞춤").on_press(move |s: &mut App, tx: &mut Tx| {
             s.step(id, Step::Reset, None, tx);
         });
         let sizes = row()

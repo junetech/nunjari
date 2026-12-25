@@ -328,14 +328,16 @@ mod tests {
         assert!(rx.recv_timeout(Duration::from_millis(400)).is_err());
 
         std::fs::write(&path, "22").unwrap();
-        rx.recv_timeout(wait).expect("a write");
+        rx.recv_timeout(wait)
+            .expect("expected a file change notification after a write");
         std::thread::sleep(Duration::from_millis(200));
         assert!(watch.take());
         assert!(!watch.take());
 
         std::fs::write(dir.0.join("new.tmp"), "333").unwrap();
         std::fs::rename(dir.0.join("new.tmp"), &path).unwrap();
-        rx.recv_timeout(wait).expect("a replacement");
+        rx.recv_timeout(wait)
+            .expect("expected a file change notification after replacement");
         assert!(watch.take());
     }
 }

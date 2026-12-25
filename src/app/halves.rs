@@ -257,7 +257,7 @@ pub(super) fn beside(ratio: f32, left: El, right: El, k: &Kit) -> El {
     SplitPane::horizontal(ratio, left, right)
         .key("halves")
         .min_sizes(NARROWEST, NARROWEST)
-        .label("왼쪽과 오른쪽의 너비")
+        .label("좌우 칸 너비 조절")
         .divider_color(k.c.text_faint)
         .on_change(|s: &mut App, ratio| s.ratio = ratio)
         .on_double_press(|s: &mut App| s.ratio = 0.5)

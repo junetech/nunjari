@@ -793,7 +793,8 @@ mod tests {
     #[test]
     #[ignore = "prints the text of a file"]
     fn prints_the_text() {
-        let path = std::env::var("NATJANG_PDF").expect("a file to read");
+        let path =
+            std::env::var("NATJANG_PDF").expect("Set NATJANG_PDF to the path of a PDF file.");
         let pdf = Pdf::new(std::fs::read(path).unwrap()).ok().unwrap();
         let start = std::time::Instant::now();
         let cache = InterpreterCache::new();

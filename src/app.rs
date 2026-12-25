@@ -371,7 +371,7 @@ impl App {
             let note = if s == default { " (기본)" } else { "" };
             (s.to_string(), format!("{s} pt{note}"))
         });
-        let keep = PopupItem::new(AS_DEFAULT, "지금 크기를 기본으로 정하기");
+        let keep = PopupItem::new(AS_DEFAULT, "현재 크기를 기본값으로 설정");
         let menu = PopupMenu::picker(sizes, &now.to_string());
         Some(menu.separator().item(keep.enabled(now != default)))
     }
@@ -835,7 +835,9 @@ impl App {
             Err(e) => return Some(Err(e.clone())),
         };
         let Some(origin) = origin else {
-            return Some(Err("이 위치의 소스를 찾지 못했습니다.".to_owned()));
+            return Some(Err(
+                "클릭한 위치에 해당하는 소스 줄을 찾지 못했습니다.".to_owned()
+            ));
         };
         self.open_beside(from, origin.file.clone(), tx);
         if let Some(Viewer::Text(text)) = self.viewer_mut() {
@@ -865,7 +867,9 @@ impl App {
             Err(e) => return Some(Err(e.clone())),
         };
         if areas.is_empty() {
-            return Some(Err("이 줄에서 나온 내용이 PDF에 없습니다.".to_owned()));
+            return Some(Err(
+                "이 줄에 해당하는 위치를 PDF에서 찾지 못했습니다.".to_owned()
+            ));
         }
         self.pdf_in(id)?.mark(areas, tx);
         Some(Ok(()))
@@ -892,7 +896,7 @@ impl App {
                 Err(e) => error = error.or(Some(e.clone())),
             }
         }
-        let none = || "이 파일로 만든 PDF를 찾지 못했습니다.".to_owned();
+        let none = || "이 소스 파일에 해당하는 PDF를 찾지 못했습니다.".to_owned();
         Some(Err(error.unwrap_or_else(none)))
     }
 
@@ -1430,8 +1434,8 @@ fn half(s: &App, half: usize, k: &Kit, dark: bool) -> El {
 /// What there is to do without a document.
 fn start(s: &App, k: &Kit) -> El {
     let message = match s.folder {
-        Some(_) => "왼쪽 목록에서 파일을 고르면 여기에 표시합니다.",
-        None => "파일이나 폴더를 이 창에 끌어다 놓아도 열립니다.",
+        Some(_) => "왼쪽 목록에서 파일을 선택하면 이곳에 내용이 표시됩니다.",
+        None => "파일이나 폴더를 이 창에 끌어다 놓으세요.",
     };
     let choice = |what: &'static str| {
         button(k, what, what)
@@ -1683,7 +1687,7 @@ fn changed_file(s: &App, i: usize, k: &Kit) -> El {
     };
     let (mark, path, compared) = match item {
         Item::File(f) => (status_name(f.status), f.path(), true),
-        Item::Other(Other::Untracked, path) => ("추적 안 함", path, false),
+        Item::Other(Other::Untracked, path) => ("미추적", path, false),
         Item::Other(Other::Conflict, path) => ("충돌", path, false),
     };
     let (folder, name) = path.rsplit_once('/').unwrap_or(("", path));
@@ -1789,7 +1793,8 @@ pub mod tests {
     #[test]
     #[ignore = "prints timings"]
     fn times_a_large_file() {
-        let path = std::env::var("NATJANG_LARGE").expect("a file to open");
+        let path = std::env::var("NATJANG_LARGE")
+            .expect("Set NATJANG_LARGE to the path of a large text file.");
         let start = std::time::Instant::now();
         let (mut rt, rx) = open(Path::new(&path));
         run(&mut rt, &rx, 1);
@@ -2760,7 +2765,7 @@ pub mod tests {
         let (mut rt, _rx) = open_pages(&dir, &["0 0 50 50 re f"]);
         press(&mut rt, Key::Command('f'));
         type_text(&mut rt, "a");
-        assert!(shows(&rt, "글자 정보 없음"));
+        assert!(shows(&rt, "검색할 텍스트 없음"));
     }
 
     /// Presses and releases the button with Ctrl held.
@@ -2859,7 +2864,7 @@ pub mod tests {
                 .notice
                 .as_deref()
                 .unwrap()
-                .contains("PDF에 없습니다")
+                .contains("PDF에서 찾지 못했습니다")
         );
         press(&mut rt, Key::Escape);
         assert_eq!(rt.state.notice, None);
@@ -2895,7 +2900,7 @@ pub mod tests {
 
     #[test]
     fn a_message_is_all_in_sight_in_a_narrow_window() {
-        let message = "a-long-name.synctex.gz 파일이 없습니다. TeX에 -synctex=1을 주면 생깁니다.";
+        let message = "a-long-name.synctex.gz 파일을 찾지 못했습니다. TeX에 -synctex=1 옵션을 지정해 PDF를 다시 만드세요.";
         let names = ["a.tex", "b.tex", "c.tex", "d.tex", "e.tex"];
         let tabs = names.map(|n| Location::Local(std::env::temp_dir().join(n)));
         let mut app = App::new(None, None, tabs.to_vec());
@@ -2909,7 +2914,10 @@ pub mod tests {
         rt.frame(0.0);
         rt.frame(0.1);
         assert_eq!(rt.state.halves[0].tabs.len(), names.len());
-        let r = rt.find_by_role("status", message).expect("it").rect;
+        let r = rt
+            .find_by_role("status", message)
+            .expect("expected the SyncTeX status message to be visible")
+            .rect;
         assert!(r[0] >= 0.0 && r[0] + r[2] <= 320.0, "{r:?}");
         assert!(r[1] > 300.0 && r[1] + r[3] <= 400.0, "{r:?}");
         assert!(r[3] > 45.0, "more than one line: {r:?}");
@@ -3329,7 +3337,7 @@ pub mod tests {
         }
 
         // A file without a diff opens in a tab, and the list stays.
-        rt.click_by_role("button", "추적 안 함 추가.txt");
+        rt.click_by_role("button", "미추적 추가.txt");
         rt.frame(0.1);
         rt.update(|s, _| {
             assert_eq!(
@@ -3444,7 +3452,8 @@ pub mod tests {
     #[test]
     #[ignore = "prints timings"]
     fn times_many_changes() {
-        let path = std::env::var("NATJANG_REPO").expect("a work tree");
+        let path = std::env::var("NATJANG_REPO")
+            .expect("Set NATJANG_REPO to the path of a Git worktree with changes.");
         let start = std::time::Instant::now();
         let (mut rt, _rx) = open_changes(Path::new(&path));
         println!("changes on screen: {:?}", start.elapsed());

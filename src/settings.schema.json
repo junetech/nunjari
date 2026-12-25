@@ -9,35 +9,35 @@
       "type": "string"
     },
     "theme": {
-      "description": "system은 Windows 설정을 따르고, light는 밝게, dark는 어둡게 표시합니다.",
+      "description": "system은 Windows의 테마 설정을 따릅니다. light는 밝은 테마를, dark는 어두운 테마를 사용합니다.",
       "enum": ["system", "light", "dark"],
       "default": "system"
     },
     "textFont": {
-      "description": "코드가 아닌 글자의 글꼴입니다. Malgun Gothic처럼 영문 이름을 씁니다. null이면 기본 글꼴을 사용합니다.",
+      "description": "본문 글꼴입니다. Malgun Gothic처럼 영문 글꼴 이름을 입력합니다. null이면 기본 글꼴을 사용합니다.",
       "$ref": "#/definitions/font"
     },
     "codeFont": {
-      "description": "텍스트 파일, 변경 내용, Markdown 코드의 글꼴입니다. D2Coding처럼 영문 이름을 씁니다. null이면 기본 글꼴을 사용합니다.",
+      "description": "코드 글꼴입니다. 텍스트 파일, 변경 내용, Markdown 원문과 문서 안의 코드에 적용합니다. D2Coding처럼 영문 글꼴 이름을 입력합니다. null이면 기본 글꼴을 사용합니다.",
       "$ref": "#/definitions/font"
     },
     "wordWrap": {
-      "description": "true이면 텍스트 파일과 변경 내용의 긴 줄을 창 너비에 맞춰 여러 줄로 표시합니다. false이면 한 줄로 표시하고 가로로 스크롤합니다. Markdown 문서에는 적용하지 않습니다.",
+      "description": "텍스트 파일, Markdown 원문, 변경 내용의 자동 줄바꿈을 설정합니다. true이면 긴 줄을 화면 너비에 맞춰 나눕니다. false이면 가로로 스크롤할 수 있습니다. 렌더링한 Markdown에는 적용하지 않습니다.",
       "type": "boolean",
       "default": true
     },
     "koreanLineBreak": {
-      "description": "한글의 줄 나눔 기준입니다. word는 어절이고, 한 줄보다 긴 어절만 중간에서 나눕니다. letter는 글자이고, 어절 중간에서도 줄을 바꿉니다. 중국어와 일본어에는 적용하지 않습니다.",
+      "description": "한글 줄바꿈 기준을 선택합니다. letter는 음절 사이에서도 줄을 바꿉니다. word는 어절 단위로 줄을 바꾸되, 한 줄보다 긴 어절은 나눌 수 있습니다. /와 - 뒤에서도 줄을 바꿀 수 있습니다. 중국어와 일본어에는 적용하지 않습니다.",
       "enum": ["word", "letter"],
       "default": "letter"
     },
     "document": {
-      "description": "Markdown 문서의 글꼴 크기입니다.",
+      "description": "렌더링한 Markdown 문서의 글꼴 크기입니다.",
       "$ref": "#/definitions/size",
       "default": { "now": 10.5, "default": 10.5 }
     },
     "code": {
-      "description": "텍스트 파일과 변경 내용의 글꼴 크기입니다.",
+      "description": "텍스트 파일, Markdown 원문, 변경 내용의 글꼴 크기입니다.",
       "$ref": "#/definitions/size",
       "default": { "now": 9, "default": 9 }
     }
@@ -53,11 +53,11 @@
       "additionalProperties": false,
       "properties": {
         "now": {
-          "description": "지금 크기입니다. 단위는 pt입니다. 없으면 default와 같습니다.",
+          "description": "현재 글꼴 크기입니다. 단위는 pt입니다. 생략하면 default 값을 사용합니다.",
           "$ref": "#/definitions/points"
         },
         "default": {
-          "description": "Ctrl+0을 누르면 돌아갈 크기입니다. 단위는 pt입니다.",
+          "description": "Ctrl+0을 누르면 이 글꼴 크기로 돌아갑니다. 단위는 pt입니다.",
           "$ref": "#/definitions/points"
         }
       }

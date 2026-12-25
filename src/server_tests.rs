@@ -20,7 +20,8 @@ struct Server {
 
 impl Server {
     fn new() -> Self {
-        let host = std::env::var("NATJANG_SERVER").expect("the name of a server");
+        let host = std::env::var("NATJANG_SERVER")
+            .expect("Set NATJANG_SERVER to the SSH host name for these tests.");
         let done = ssh::run(&host, "mktemp -d /tmp/natjang-test-XXXXXXXX", &[]).unwrap();
         let folder = String::from_utf8(done.output).unwrap().trim().to_owned();
         assert!(folder.starts_with("/tmp/natjang-test-"), "{}", done.error);

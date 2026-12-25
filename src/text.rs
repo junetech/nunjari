@@ -127,7 +127,7 @@ impl TextView {
         };
         let (loader, message) = match Loader::start(at, move || wake()) {
             Ok(l) => (Some(l), "여는 중입니다.".to_owned()),
-            Err(e) => (None, format!("시작할 수 없습니다: {e}")),
+            Err(e) => (None, format!("텍스트를 불러오지 못했습니다: {e}")),
         };
         TextView {
             id,
@@ -180,7 +180,10 @@ impl TextView {
                 Event::Colours(colours) => self.colours = colours,
                 Event::Notice(message) => self.set_message(message.to_owned(), None),
                 Event::Large(bytes) => self.set_message(
-                    format!("파일 크기가 {:.1} MB입니다. 열까요?", bytes as f64 / 1e6),
+                    format!(
+                        "파일 크기가 {:.1} MB입니다. 이 파일을 열까요?",
+                        bytes as f64 / 1e6
+                    ),
                     Some(bytes),
                 ),
                 Event::Failed(message) => self.message = Some(message),

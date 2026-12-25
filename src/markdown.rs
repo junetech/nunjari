@@ -207,7 +207,8 @@ fn load(images: &ImageCache, held: &mut HashMap<ImageId, Image>, at: Location) -
         images.fetch_keyed(key, move |most| {
             match source::load(&at, None, Some(most as u64)).map_err(ImageError)? {
                 Loaded::Data(_, data) => Ok(data.into()),
-                Loaded::Same | Loaded::Large(_) => Err(ImageError("too large".to_owned())),
+                Loaded::Large(_) => Err(ImageError("Image exceeds the size limit.".to_owned())),
+                Loaded::Same => Err(ImageError("No new image data.".to_owned())),
             }
         })
     };
