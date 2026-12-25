@@ -822,59 +822,112 @@ pub mod tests {
         both.collect()
     }
 
-    /// Results for both directions of the SyncTeX lookup.
-    #[derive(Debug, Default)]
-    struct Checked {
-        known: usize,
-        /// Expected source file and line for each PDF word that maps to the wrong file or line.
-        astray: Vec<(usize, usize)>,
-        /// Number of line mismatches when the search ignores neighboring words.
-        astray_alone: usize,
-        /// Source locations whose PDF regions do not contain the expected word center.
-        left_out: Vec<(usize, usize)>,
-        /// Number of words whose centers also fall within a PDF region for the next source line.
-        shared: usize,
+    /// The result of a lookup from the PDF to the source.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+    enum Outcome {
+        Right,
+        /// SyncTeX has no source location for the point.
+        NoPlace,
+        /// The file that SyncTeX names cannot be opened.
+        Unread,
+        WrongFile,
+        /// The file is right, but the line is not.
+        WrongLine,
     }
 
-    fn check(pdf: &Path, sources: &[std::path::PathBuf]) -> Checked {
-        let read_lines = |p: &std::path::PathBuf| -> Vec<String> {
-            let text = std::fs::read_to_string(p).unwrap();
-            text.lines().map(str::to_owned).collect()
+    /// Source files by location. A file that cannot be opened has no lines.
+    #[derive(Default)]
+    struct Texts(HashMap<Location, Option<Vec<String>>>);
+
+    impl Texts {
+        fn lines(&mut self, file: &Location) -> Option<&Vec<String>> {
+            let read = || {
+                let Location::Local(path) = file else {
+                    return None;
+                };
+                let text = std::fs::read(path).ok()?;
+                let text = String::from_utf8_lossy(&text);
+                Some(text.lines().map(str::to_owned).collect())
+            };
+            let lines = self.0.entry(file.clone()).or_insert_with(read);
+            lines.as_ref()
+        }
+    }
+
+    /// Look up a word as the app does: in the file that SyncTeX names. `answer` is used only to
+    /// judge the result. The file and the zero-based line must both be right.
+    fn look_up(
+        sync: &Sync,
+        texts: &mut Texts,
+        (page, at): (usize, (f32, f32)),
+        around: Around,
+        answer: (&Location, usize),
+    ) -> Outcome {
+        let word = around.word.clone();
+        let Some(origin) = sync.origin(page, at, around) else {
+            return Outcome::NoPlace;
         };
-        let lines: Vec<_> = sources.iter().map(read_lines).collect();
+        let Some(lines) = texts.lines(&origin.file) else {
+            return Outcome::Unread;
+        };
+        let (line, found) = find_word(&origin, lines.len(), |l| &lines[l]);
+        if !origin.file.same(answer.0) {
+            Outcome::WrongFile
+        } else if line != answer.1 {
+            Outcome::WrongLine
+        } else {
+            assert_eq!(lines[line][found.unwrap()], word);
+            Outcome::Right
+        }
+    }
+
+    /// The results of both directions for one word.
+    #[derive(Debug)]
+    struct Checked {
+        /// The number of the source file and the zero-based line.
+        from: (usize, usize),
+        page: usize,
+        /// From the PDF to the source, with and without a comparison of the neighboring words.
+        beside: Outcome,
+        alone: Outcome,
+        /// Whether a PDF region of the source line contains the center of the word.
+        shown: bool,
+        /// Whether a PDF region of the next source line contains it as well.
+        shown_by_next: bool,
+    }
+
+    fn check(pdf: &Path, sources: &[std::path::PathBuf]) -> Vec<Checked> {
+        let sync = read(&Location::Local(pdf.to_owned())).unwrap();
+        let mut texts = Texts::default();
         let sources = sources.iter().cloned();
         let sources: Vec<_> = sources.map(|s| Location::Local(s).normal()).collect();
-        let sync = read(&Location::Local(pdf.to_owned())).unwrap();
-        let mut checked = Checked::default();
+        let lines = sources.iter().map(|s| texts.lines(s).unwrap().clone());
+        let lines: Vec<_> = lines.collect();
+        let mut checked = Vec::new();
         for k in known(pdf, &lines) {
-            checked.known += 1;
-            let (source, lines) = (&sources[k.from.0], &lines[k.from.0]);
-            let mut origin = sync.origin(k.page, k.at, k.around.clone()).unwrap();
-            let (line, word) = find_word(&origin, lines.len(), |l| &lines[l]);
-            if line == k.from.1 && origin.file.same(source) {
-                assert_eq!(lines[line][word.unwrap()], k.around.word);
-            } else {
-                checked.astray.push(k.from);
-            }
-            // Without the words beside it.
-            origin.words.before.clear();
-            origin.words.after.clear();
-            let (line, _) = find_word(&origin, lines.len(), |l| &lines[l]);
-            checked.astray_alone += usize::from(line != k.from.1);
+            let answer = (&sources[k.from.0], k.from.1);
+            let mut look = |around| look_up(&sync, &mut texts, (k.page, k.at), around, answer);
+            let alone = Around {
+                word: k.around.word.clone(),
+                ..Around::default()
+            };
             let shows = |line| {
-                let mut areas = sync.areas(source, line).into_iter();
+                let mut areas = sync.areas(answer.0, line).into_iter();
                 areas.any(|(page, [left, top, right, bottom])| {
                     let (x, y) = k.at;
                     page == k.page && (left..right).contains(&x) && (top..bottom).contains(&y)
                 })
             };
-            if !shows(k.from.1) {
-                checked.left_out.push(k.from);
-            }
-            checked.shared += usize::from(shows(k.from.1 + 1));
+            checked.push(Checked {
+                from: k.from,
+                page: k.page,
+                alone: look(alone),
+                beside: look(k.around),
+                shown: shows(k.from.1),
+                shown_by_next: shows(k.from.1 + 1),
+            });
         }
-        checked.astray.sort_unstable();
-        checked.left_out.sort_unstable();
+        checked.sort_by_key(|c| c.from);
         checked
     }
 
@@ -884,13 +937,44 @@ pub mod tests {
         for (name, title, known) in [("paper", 5..7_usize, 3000), ("korean", 6..8, 700)] {
             let file = |extension| sample(&format!("{name}.{extension}"));
             let checked = check(&file("pdf"), &[file("tex")]);
-            println!("{name}: {checked:?}");
-            assert!(checked.known > known);
-            for lines in [checked.astray, checked.left_out] {
-                let others = lines.iter().filter(|l| !title.contains(&l.1));
-                assert!(others.count() <= 1, "{name}: {lines:?}");
+            assert!(checked.len() > known);
+            let others = checked.iter().filter(|c| !title.contains(&c.from.1));
+            let astray = others.clone().filter(|c| c.beside != Outcome::Right);
+            let left_out = others.filter(|c| !c.shown);
+            for wrong in [astray.collect::<Vec<_>>(), left_out.collect()] {
+                assert!(wrong.len() <= 1, "{name}: {wrong:?}");
             }
         }
+    }
+
+    #[test]
+    fn a_lookup_is_right_only_in_the_right_file_and_line() {
+        let dir = crate::render::tests::TempDir::new("synctex-outcome");
+        let file = |name: &str| Location::Local(dir.0.join(name)).normal();
+        // SyncTeX leads to line 3 of b.tex. The same line of a.tex has the same words.
+        for name in ["a.tex", "b.tex"] {
+            std::fs::write(dir.0.join(name), "\n\nthe first job\nthe last job\n").unwrap();
+        }
+        let mut sync = made_of(&["b.tex", "gone.tex"]);
+        let pdf = file("b.pdf");
+        sync.locate(&pdf, |given| Ok(vec![false; given.len()]))
+            .unwrap();
+        let look = |page, x, name, line| {
+            let around = Around::new("the first job", 4);
+            let answer = file(name);
+            look_up(
+                &sync,
+                &mut Texts::default(),
+                (page, (x, 10.0)),
+                around,
+                (&answer, line),
+            )
+        };
+        assert_eq!(look(0, 5.0, "b.tex", 2), Outcome::Right);
+        assert_eq!(look(0, 5.0, "b.tex", 3), Outcome::WrongLine);
+        assert_eq!(look(0, 5.0, "a.tex", 2), Outcome::WrongFile);
+        assert_eq!(look(0, 15.0, "gone.tex", 2), Outcome::Unread);
+        assert_eq!(look(1, 5.0, "b.tex", 2), Outcome::NoPlace);
     }
 
     /// A page of one line of text, with a word from line 3 of each file.
@@ -1017,26 +1101,51 @@ pub mod tests {
         let start = std::time::Instant::now();
         let sync = read(&Location::Local(pdf.clone())).unwrap();
         println!("read {} pages in {:?}", sync.pages.len(), start.elapsed());
+        // A word of a file that TeX has not read does not come from there.
+        let folder = pdf.parent().unwrap();
+        sources.retain(|s| {
+            let below = s.strip_prefix(folder).unwrap().to_string_lossy();
+            let below = format!("/{}", below.replace('\\', "/"));
+            let mut read = sync.files.values().map(|f| f.replace("/./", "/"));
+            read.any(|f| format!("/{f}").ends_with(&below))
+        });
         let checked = check(&pdf, &sources);
-        let name = |lines: &[(usize, usize)]| {
+        let all = checked.len();
+        let part = |n: usize| format!("{n} ({:.2}%)", 100.0 * n as f64 / all as f64);
+        println!("{all} words from {} files", sources.len());
+        for (name, of) in [
+            ("beside", (|c| c.beside) as fn(&Checked) -> Outcome),
+            ("alone", |c| c.alone),
+        ] {
             let mut counts = BTreeMap::new();
-            for l in lines {
-                let file = sources[l.0].file_name().unwrap().to_string_lossy();
-                *counts.entry(format!("{file}:{}", l.1 + 1)).or_insert(0) += 1;
+            for c in &checked {
+                *counts.entry(of(c)).or_insert(0) += 1;
             }
-            counts
+            let right = counts.remove(&Outcome::Right).unwrap_or(0);
+            println!("{name}: {} right, {counts:?}", part(right));
+        }
+        let right = |o| o == Outcome::Right;
+        let count = |is: &dyn Fn(&Checked) -> bool| checked.iter().filter(|c| is(c)).count();
+        println!(
+            "right only beside {}, only alone {}",
+            count(&|c| right(c.beside) && !right(c.alone)),
+            count(&|c| !right(c.beside) && right(c.alone))
+        );
+        println!(
+            "shown {}, also by the next line {}",
+            part(count(&|c| c.shown)),
+            count(&|c| c.shown_by_next)
+        );
+        let list = |name, is: &dyn Fn(&Checked) -> bool| {
+            let mut counts = BTreeMap::new();
+            for c in checked.iter().filter(|c| is(c)) {
+                let file = sources[c.from.0].file_name().unwrap().to_string_lossy();
+                let place = format!("p{} {file}:{}", c.page + 1, c.from.1 + 1);
+                *counts.entry(place).or_insert(0) += 1;
+            }
+            println!("{name}: {counts:?}");
         };
-        println!("{} words, {} shared", checked.known, checked.shared);
-        println!("{} astray without words beside", checked.astray_alone);
-        println!(
-            "{} astray: {:?}",
-            checked.astray.len(),
-            name(&checked.astray)
-        );
-        println!(
-            "{} left out: {:?}",
-            checked.left_out.len(),
-            name(&checked.left_out)
-        );
+        list("astray", &|c| !right(c.beside));
+        list("left out", &|c| !c.shown);
     }
 }
