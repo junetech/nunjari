@@ -113,7 +113,7 @@ mod tests {
             "{}",
             String::from_utf8_lossy(&tree.stderr)
         );
-        // "rune v0.0.1 (https://github.com/junetech/rune?rev=77c1...#77c13e2c)", and the same line
+        // "rune v0.0.1 (https://github.com/junetech/rune?rev=cfef...#cfef9e9d)", and the same line
         // with "(*)" if the package occurs again.
         let tree = String::from_utf8(tree.stdout).unwrap();
         let used: BTreeSet<String> = (tree.lines())
