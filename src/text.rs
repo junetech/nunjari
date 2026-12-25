@@ -13,8 +13,9 @@ use rune_kit::search::Fold;
 use rune_kit::syntax::{Highlight, SyntaxTheme};
 use rune_kit::{CodeView, Kit};
 
-use crate::app::{App, BAR, Wake, button, note};
+use crate::app::{App, BAR, SIZE, Wake, bar, button, note, sizes};
 use crate::document::{Event, Loader, Text};
+use crate::look::{Settings, scroll_bar, sized};
 use crate::markdown::Rendered;
 use crate::session::Place;
 use crate::source::Location;
@@ -212,6 +213,18 @@ impl TextView {
         self.markdown.as_mut().filter(|_| !self.source)
     }
 
+    pub fn is_rendered(&self) -> bool {
+        self.markdown.is_some() && !self.source
+    }
+
+    /// Keeps the first line on screen there while all text gets `ratio` times as large.
+    pub fn resized(&mut self, ratio: f32, tx: &mut Tx) {
+        match self.rendered() {
+            Some(r) => r.resized(ratio, tx),
+            None => self.scroll_to(self.top, tx),
+        }
+    }
+
     fn show_source(&mut self, source: bool, tx: &mut Tx) {
         self.hide(tx);
         self.source = source;
@@ -270,7 +283,8 @@ impl TextView {
     /// Puts a line, counted from 0, at the top of the window.
     pub fn scroll_to(&mut self, line: usize, tx: &mut Tx) {
         if let Some(&id) = self.ids.get(line).or(self.ids.last()) {
-            tx.scroll_key_to(line_key(id), 0.0);
+            // The height of a line can be a fraction. A point further, the line before is surely gone.
+            tx.scroll_key_to(line_key(id), -1.0);
         }
     }
 
@@ -304,7 +318,7 @@ impl TextView {
         true
     }
 
-    pub fn view(&self, k: &Kit, dark: bool) -> El {
+    pub fn view(&self, k: &Kit, dark: bool, settings: &Settings) -> El {
         let root = col().w_full().h_full().fill(k.c.bg_base);
         let Some(document) = &self.text else {
             let message = self.message.clone().unwrap_or_default();
@@ -319,8 +333,14 @@ impl TextView {
             return center;
         };
         if let Some(r) = self.markdown.as_ref().filter(|_| !self.source) {
-            return root.child(self.rendered_bar(k)).child(r.view(document, k));
+            let size = settings.document.now;
+            let print = sized(k, k.ty.body.size, size);
+            return root
+                .child(self.rendered_bar(k, size))
+                .child(r.view(document, &print));
         }
+        let size = settings.code.now;
+        let print = sized(k, k.ty.mono.size, size);
         let digits = document.count().to_string().len();
         let copy = document.clone();
         let lines = col()
@@ -330,17 +350,17 @@ impl TextView {
             .growth(GrowthSpec::default())
             .virtual_rows(
                 document.count(),
-                k.ty.mono.line_px(),
+                print.ty.mono.line_px(),
                 |s: &App, i| {
                     let id = s.shown_text().and_then(|t| t.ids.get(i));
                     Cow::Owned(id.map_or_else(|| format!("none{i}"), |&id| line_key(id)))
                 },
                 move |s: &App, i| match s.shown_text() {
-                    Some(t) => t.line_view(i, digits, &Kit::neutral(dark)),
+                    Some(t) => t.line_view(i, digits, &print),
                     None => row(),
                 },
             )
-            .virtual_rows_version((&self.key, self.revision))
+            .virtual_rows_version((&self.key, self.revision, dark, size.to_bits()))
             .on_visible_rows(|s: &mut App, rows| {
                 if let Some(t) = s.text() {
                     t.top = rows.start;
@@ -361,7 +381,7 @@ impl TextView {
                 stick_bottom: false,
             })
             .child(lines);
-        root.child(self.bar(k)).child(k.scroll_bar(viewport))
+        root.child(self.bar(k, size)).child(scroll_bar(viewport, k))
     }
 
     fn line_view(&self, i: usize, digits: usize, k: &Kit) -> El {
@@ -420,7 +440,7 @@ impl TextView {
         })
     }
 
-    fn rendered_bar(&self, k: &Kit) -> El {
+    fn rendered_bar(&self, k: &Kit, size: f32) -> El {
         let mut bar = row()
             .w_full()
             .h(BAR)
@@ -428,7 +448,8 @@ impl TextView {
             .gap(12.0)
             .items_center()
             .fill(k.c.page)
-            .child(self.source_button(k));
+            .child(self.source_button(k))
+            .child(sizes(k, SIZE, format!("{size} pt")));
         if let Some(message) = &self.message {
             let message = format!("{message} 이전 내용을 표시합니다.");
             bar = bar.child(text(message).color(k.c.text_muted));
@@ -436,7 +457,7 @@ impl TextView {
         bar
     }
 
-    fn bar(&self, k: &Kit) -> El {
+    fn bar(&self, k: &Kit, size: f32) -> El {
         let field = |key, help: &'static str, width, get: Field, submit: Submit| {
             row()
                 .w(width)
@@ -490,13 +511,7 @@ impl TextView {
                 }
             })
         };
-        let mut bar = row()
-            .w_full()
-            .h(BAR)
-            .px(12.0)
-            .gap(12.0)
-            .items_center()
-            .fill(k.c.page)
+        let mut items = row()
             .children(self.markdown.as_ref().map(|_| self.source_button(k)))
             .child(search)
             .child(step("이전", "이전 결과", false))
@@ -506,8 +521,8 @@ impl TextView {
             .child(line)
             .child(status(format!("{}줄", self.ids.len())));
         if let Some(message) = &self.message {
-            bar = bar.child(status(format!("{message} 이전 내용을 표시합니다.")));
+            items = items.child(status(format!("{message} 이전 내용을 표시합니다.")));
         }
-        bar
+        bar(k, items, sizes(k, SIZE, format!("{size} pt")))
     }
 }

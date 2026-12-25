@@ -1,17 +1,18 @@
 //! The window: a folder's file list, tabs, and the viewer of the tab on screen.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use rune::{
     Cx, El, FileDialogOptions, GrowthSpec, Key, KeyEvent, LaunchArgs, PopupItem, PopupMenu,
-    ScrollSpec, Tx, Waker, col, el, row, text,
+    ScrollSpec, Tx, Waker, WheelEvent, col, el, row, text,
 };
 use rune_kit::diff::DiffState;
 use rune_kit::{Kit, math};
 
 use crate::changes::{Changes, Item, Other, status_name};
 use crate::folder::Folder;
+use crate::look::{SIZES, Settings, Size, Step, Theme, scroll_bar};
 use crate::markdown::{Rendered, Target};
 use crate::pdf::Pdf;
 use crate::servers::Servers;
@@ -29,7 +30,12 @@ pub const ROW: f32 = 26.0;
 const ADD: &str = "탭 추가";
 const FILES: &str = "파일 열기";
 const FOLDER: &str = "폴더 열기";
-const SERVER: &str = "서버에서 열기";
+const SERVER: &str = "서버 폴더 열기";
+const THEME: &str = "테마";
+/// The button that shows the size of the text and offers others.
+pub const SIZE: &str = "글꼴 크기";
+/// In its menu, the choice that is not a size.
+const AS_DEFAULT: &str = "default";
 
 enum Viewer {
     Pdf(Box<Pdf>),
@@ -64,6 +70,9 @@ pub struct App {
     store: Option<PathBuf>,
     /// What the file of the session holds.
     stored: Session,
+    settings: Settings,
+    /// The part of a step that Ctrl and the wheel have turned so far.
+    turned: f32,
     wake: Option<Wake>,
     folder: Option<Folder>,
     /// The list on the left shows the changed files.
@@ -84,8 +93,11 @@ pub struct App {
 
 impl App {
     pub fn new(store: Option<PathBuf>, start: Vec<Location>) -> Self {
+        let settings = store.as_deref().map(|s| Settings::read(&settings_file(s)));
         App {
             start,
+            settings: settings.unwrap_or_default(),
+            turned: 0.0,
             store,
             stored: Session::default(),
             wake: None,
@@ -99,6 +111,106 @@ impl App {
             server: None,
             math: math::Client::default(),
         }
+    }
+
+    pub fn settings(&self) -> &Settings {
+        &self.settings
+    }
+
+    fn write_settings(&self) {
+        if let Some(store) = &self.store {
+            // Settings that can't be written last until the end.
+            let _ = self.settings.write(&settings_file(store));
+        }
+    }
+
+    fn set_theme(&mut self, theme: Theme, tx: &mut Tx) {
+        self.settings.theme = theme;
+        tx.set_color_scheme(theme.scheme());
+        self.write_settings();
+    }
+
+    /// The size of the text on screen. The pages of a PDF have a zoom instead.
+    fn size(&mut self) -> Option<&mut Size> {
+        match self.viewer()? {
+            Viewer::Text(t) if t.is_rendered() => Some(&mut self.settings.document),
+            Viewer::Text(_) | Viewer::Changes(_) => Some(&mut self.settings.code),
+            Viewer::Pdf(_) | Viewer::Servers(_) => None,
+        }
+    }
+
+    /// Changes the size of what is on screen. The point `at` of a PDF stays in place.
+    pub fn step(&mut self, by: Step, at: Option<(f32, f32)>, tx: &mut Tx) {
+        match self.pdf() {
+            Some(pdf) => pdf.step(by, at, tx),
+            None => self.resize(|size| size.step(by), tx),
+        }
+    }
+
+    fn resize(&mut self, change: impl FnOnce(&mut Size), tx: &mut Tx) {
+        let Some(size) = self.size() else { return };
+        let old = *size;
+        change(size);
+        let new = *size;
+        if new == old {
+            return;
+        }
+        match self.viewer_mut() {
+            Some(Viewer::Text(t)) => t.resized(new.now / old.now, tx),
+            Some(Viewer::Changes(c)) => c.resized(tx),
+            _ => {}
+        }
+        self.write_settings();
+    }
+
+    fn size_menu(&mut self) -> Option<PopupMenu> {
+        if let Some(pdf) = self.pdf() {
+            return Some(pdf.menu());
+        }
+        let Size { now, default } = *self.size()?;
+        let sizes = SIZES.map(|s| {
+            let note = if s == default { " (기본)" } else { "" };
+            (s.to_string(), format!("{s} pt{note}"))
+        });
+        let keep = PopupItem::new(AS_DEFAULT, "지금 크기를 기본으로 정하기");
+        let menu = PopupMenu::picker(sizes, &now.to_string());
+        Some(menu.separator().item(keep.enabled(now != default)))
+    }
+
+    fn choose_size(&mut self, chosen: &str, tx: &mut Tx) {
+        if let Some(pdf) = self.pdf() {
+            pdf.choose(chosen, tx);
+        } else if chosen == AS_DEFAULT {
+            self.resize(|size| size.default = size.now, tx);
+        } else if let Ok(points) = chosen.parse() {
+            self.resize(|size| size.now = points, tx);
+        }
+    }
+
+    /// Ctrl and the wheel change the size by a step for each notch. A touchpad sends parts of one.
+    fn wheel(&mut self, turn: WheelEvent, tx: &mut Tx) -> bool {
+        if !turn.mods.ctrl {
+            return false;
+        }
+        let notches = turn.ticks.unwrap_or(turn.dy / 40.0);
+        if notches * self.turned < 0.0 {
+            self.turned = 0.0;
+        }
+        self.turned += notches;
+        let steps = self.turned.trunc();
+        self.turned -= steps;
+        let by = if steps > 0.0 {
+            Step::Larger
+        } else {
+            Step::Smaller
+        };
+        // The document is below the bar of the viewer.
+        let at = (turn.x, (turn.y - BAR).max(0.0));
+        for _ in 0..steps.abs() as usize {
+            self.step(by, Some(at), tx);
+        }
+        tx.instant();
+        true
     }
 
     fn viewer(&self) -> Option<&Viewer> {
@@ -288,14 +400,10 @@ impl App {
         self.save();
     }
 
-    /// Opens what was chosen on a server, in place of the tab where it was chosen.
-    pub fn open_from_server(&mut self, path: Location, folder: bool, tx: &mut Tx) {
+    /// Opens the folder that was chosen on a server, and closes the tab where it was chosen.
+    pub fn open_server_folder(&mut self, path: Location, tx: &mut Tx) {
         self.server = self.servers().and_then(|s| s.place());
-        if folder {
-            self.open_folder(path, tx);
-        } else {
-            self.open_file(path, tx);
-        }
+        self.open_folder(path, tx);
         if let Some(i) = self.tab_of(Kind::Servers) {
             self.close(i, tx);
         }
@@ -469,6 +577,11 @@ impl App {
     }
 }
 
+/// The file of the settings, beside the one of the session.
+fn settings_file(store: &Path) -> PathBuf {
+    store.with_file_name("settings.json")
+}
+
 pub fn setup(s: &mut App, wake: Waker) {
     s.math.set_waker(wake.clone());
     s.begin(Arc::new(move || wake()));
@@ -521,20 +634,12 @@ pub fn poll(s: &mut App, _: f64, tx: &mut Tx) -> bool {
         return false;
     }
     let listed = s.folder.as_mut().is_some_and(Folder::poll);
-    let mut found = None;
     let shown = match s.viewer_mut() {
         Some(Viewer::Pdf(p)) => p.poll(tx),
         Some(Viewer::Text(t)) => t.poll(tx),
-        Some(Viewer::Servers(v)) => {
-            let (changed, file) = v.poll();
-            found = file;
-            changed
-        }
+        Some(Viewer::Servers(v)) => v.poll(),
         Some(Viewer::Changes(_)) | None => false,
     };
-    if let Some(path) = found {
-        s.open_from_server(path, false, tx);
-    }
     // The list on the left can show them while another tab is active.
     let compared = s.changes_mut().is_some_and(|c| c.poll(tx));
     let drawn = s.math.changed();
@@ -553,6 +658,9 @@ pub fn on_key(s: &mut App, key: &KeyEvent, tx: &mut Tx) -> bool {
     match key.key {
         Key::Command('w') => s.close(s.active, tx),
         Key::Command('o') => s.choose(FILES, tx),
+        Key::Command('+' | '=') => s.step(Step::Larger, None, tx),
+        Key::Command('-') => s.step(Step::Smaller, None, tx),
+        Key::Command('0') => s.step(Step::Reset, None, tx),
         Key::Tab if key.mods.cmd || key.mods.ctrl => {
             let count = s.tabs.len().max(1);
             let step = if key.mods.shift { count - 1 } else { 1 };
@@ -560,10 +668,9 @@ pub fn on_key(s: &mut App, key: &KeyEvent, tx: &mut Tx) -> bool {
         }
         _ => {
             return match s.viewer_mut() {
-                Some(Viewer::Pdf(p)) => p.on_key(key, tx),
                 Some(Viewer::Text(t)) => t.on_key(key, tx),
                 Some(Viewer::Changes(c)) => c.on_key(key, tx),
-                Some(Viewer::Servers(_)) | None => false,
+                Some(Viewer::Pdf(_) | Viewer::Servers(_)) | None => false,
             };
         }
     }
@@ -575,14 +682,58 @@ pub fn note(k: &Kit, message: String) -> El {
     text(message).max_w(600.0).color(k.c.text_base)
 }
 
-pub fn button(k: &Kit, help: &'static str, label: &'static str) -> El {
+pub fn button(k: &Kit, help: &'static str, label: impl Into<String>) -> El {
     col()
         .key(help)
         .role("button")
         .label(help)
         .focusable(true)
         .padding(6.0)
-        .child(text(label).color(k.c.text_base))
+        .child(text(label.into()).color(k.c.text_base))
+}
+
+/// The bar above a document. The buttons in `sizes` stay in sight when `items` do not fit.
+pub fn bar(k: &Kit, items: El, sizes: El) -> El {
+    let items = items
+        .key("bar")
+        .h(BAR)
+        .gap(12.0)
+        .items_center()
+        .shrink()
+        .min_w(0.0)
+        .scroll_x();
+    row()
+        .w_full()
+        .h(BAR)
+        .px(12.0)
+        .gap(12.0)
+        .items_center()
+        .fill(k.c.page)
+        .child(items)
+        .child(sizes)
+}
+
+/// The buttons for the size of what is on screen. The middle one, named `help`, shows the size and
+/// offers others.
+pub fn sizes(k: &Kit, help: &'static str, shown: String) -> El {
+    let step = |label: &str, help, by| {
+        button(k, help, label).on_press(move |s: &mut App, tx: &mut Tx| s.step(by, None, tx))
+    };
+    let choose = button(k, help, shown).on_press(move |s: &mut App, tx: &mut Tx| {
+        if let Some(menu) = s.size_menu() {
+            tx.popup_menu(menu, help, |s: &mut App, chosen, tx| {
+                if let Some(chosen) = chosen {
+                    s.choose_size(chosen, tx);
+                }
+            });
+        }
+    });
+    row()
+        .gap(6.0)
+        .items_center()
+        .child(step("−", "축소", Step::Smaller))
+        .child(choose)
+        .child(step("+", "확대", Step::Larger))
 }
 
 fn title(tab: &Tab) -> String {
@@ -594,11 +745,11 @@ fn title(tab: &Tab) -> String {
 }
 
 pub fn view(s: &App, cx: &mut Cx<App>) -> El {
-    let dark = cx.system_dark();
+    let dark = s.settings.theme.is_dark(cx.system_dark());
     let k = Kit::neutral(dark);
     let document = match s.viewer() {
         Some(Viewer::Pdf(p)) => p.view(&k),
-        Some(Viewer::Text(t)) => t.view(&k, dark),
+        Some(Viewer::Text(t)) => t.view(&k, dark, &s.settings),
         Some(Viewer::Changes(c)) => c.view(s, &k),
         Some(Viewer::Servers(v)) => v.view(&k, dark),
         None => {
@@ -626,11 +777,19 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
                 .child(text(message).color(k.c.text_muted))
         }
     };
-    let mut main = col().grow(1.0).min_w(0.0).h_full();
-    if s.folder.is_some() || !s.tabs.is_empty() {
-        main = main.child(tabs(s, &k));
-    }
-    main = main.child(col().w_full().grow(1.0).min_h(0.0).child(document));
+    let main = col()
+        .grow(1.0)
+        .min_w(0.0)
+        .h_full()
+        .child(tabs(s, &k))
+        .child(
+            col()
+                .w_full()
+                .grow(1.0)
+                .min_h(0.0)
+                .on_wheel(|s: &mut App, turn, tx| s.wheel(turn, tx))
+                .child(document),
+        );
     let mut root = row().w_full().h_full().fill(k.c.bg_deep);
     if let Some(folder) = &s.folder {
         root = root.child(side(s, folder, &k, dark));
@@ -700,6 +859,17 @@ fn tabs(s: &App, k: &Kit) -> El {
             }
         });
     });
+    let theme = button(k, THEME, THEME).on_press(|s: &mut App, tx: &mut Tx| {
+        let menu = PopupMenu::picker(
+            Theme::ALL.map(|t| (t.id(), t.label())),
+            s.settings.theme.id(),
+        );
+        tx.popup_menu(menu, THEME, |s: &mut App, id, tx| {
+            if let Some(theme) = id.and_then(Theme::from_id) {
+                s.set_theme(theme, tx);
+            }
+        });
+    });
     // Beside the tabs, so that it stays in sight when they do not fit.
     row()
         .w_full()
@@ -708,6 +878,8 @@ fn tabs(s: &App, k: &Kit) -> El {
         .fill(k.c.page)
         .child(strip)
         .child(add)
+        .child(el().grow(1.0))
+        .child(theme)
 }
 
 fn side(s: &App, folder: &Folder, k: &Kit, dark: bool) -> El {
@@ -745,7 +917,7 @@ fn side(s: &App, folder: &Folder, k: &Kit, dark: bool) -> El {
                 },
                 move |s: &App, i| changed_file(s, i, &Kit::neutral(dark)),
             )
-            .virtual_rows_version(("changed", c.revision())),
+            .virtual_rows_version(("changed", c.revision(), dark)),
         None => rows
             .key("files")
             .virtual_rows(
@@ -757,7 +929,7 @@ fn side(s: &App, folder: &Folder, k: &Kit, dark: bool) -> El {
                 },
                 move |s: &App, i| file(s, i, &Kit::neutral(dark)),
             )
-            .virtual_rows_version(("files", folder.revision())),
+            .virtual_rows_version(("files", folder.revision(), dark)),
     };
     let viewport = col()
         .key(if changes.is_some() {
@@ -785,7 +957,7 @@ fn side(s: &App, folder: &Folder, k: &Kit, dark: bool) -> El {
                 .child(text(message.to_owned()).color(k.c.text_muted)),
         );
     }
-    side.child(k.scroll_bar(viewport))
+    side.child(scroll_bar(viewport, k))
 }
 
 fn file(s: &App, i: usize, k: &Kit) -> El {
@@ -872,7 +1044,6 @@ fn changed_file(s: &App, i: usize, k: &Kit) -> El {
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
     use std::sync::mpsc::{Receiver, channel};
     use std::time::Duration;
 
@@ -1147,9 +1318,7 @@ mod tests {
         rt.wheel(400.0, 300.0, -3000.0);
         rt.frame(0.1);
         rt.update(|s, tx| {
-            s.pdf()
-                .unwrap()
-                .on_key(&KeyEvent::from(Key::Command('+')), tx);
+            on_key(s, &KeyEvent::from(Key::Command('+')), tx);
         });
         rt.frame(0.1);
         rt.update(|s, tx| s.activate(0, tx));
@@ -1323,6 +1492,235 @@ mod tests {
         assert_eq!((session.tabs.len(), session.active), (5, 4));
     }
 
+    #[test]
+    fn the_theme_is_chosen_and_kept() {
+        let dir = TempDir::new("theme-menu");
+        let store = dir.0.join("session.json");
+        let (mut rt, _rx) = begin(&store, Vec::new());
+        assert_eq!(rt.state.settings.theme, Theme::System);
+        for theme in [Theme::Light, Theme::Dark] {
+            rt.click_by_role("button", THEME);
+            rt.frame(0.1);
+            rt.resolve_popup(Some(theme.id())).unwrap();
+            rt.frame(0.1);
+            assert_eq!(rt.state.settings.theme, theme);
+        }
+        // A menu that is closed without a choice.
+        rt.click_by_role("button", THEME);
+        rt.frame(0.1);
+        rt.resolve_popup(None).unwrap();
+        drop(rt);
+        let (rt, _rx) = begin(&store, Vec::new());
+        assert_eq!(rt.state.settings.theme, Theme::Dark);
+    }
+
+    #[test]
+    fn the_size_can_be_changed_in_a_narrow_window() {
+        let dir = TempDir::new("narrow");
+        std::fs::write(dir.0.join("a.txt"), "글").unwrap();
+        let store = dir.0.join("session.json");
+        let start = [dir.0.clone(), dir.0.join("a.txt")].map(Location::Local);
+        let (mut rt, rx) = begin(&store, start.to_vec());
+        until(&mut rt, &rx, loaded);
+        rt.set_viewport((640.0, 480.0), 1.0);
+        rt.frame(0.1);
+        let button = rt.find_by_role("button", "확대").unwrap().rect;
+        assert!(button[0] + button[2] <= 640.0, "{button:?}");
+        rt.click_by_role("button", "확대");
+        assert_eq!(rt.state.settings.code.now, 10.5);
+    }
+
+    #[test]
+    fn a_zoom_is_chosen_from_the_menu() {
+        let dir = TempDir::new("zoom-menu");
+        let path = dir.0.join("a.pdf");
+        std::fs::write(&path, crate::render::tests::pdf(3)).unwrap();
+        let store = dir.0.join("session.json");
+        let (mut rt, rx) = begin(&store, vec![Location::Local(path)]);
+        until(&mut rt, &rx, loaded);
+        let zoom = |rt: &Runtime<App>| match rt.state.session().tabs[0].place {
+            Place::Page { zoom, .. } => zoom,
+            ref other => panic!("{other:?}"),
+        };
+        assert_eq!(zoom(&rt), None, "the width of the window");
+        for percent in crate::layout::ZOOMS {
+            rt.click_by_role("button", crate::pdf::ZOOM);
+            rt.frame(0.1);
+            rt.resolve_popup(Some(&percent.to_string())).unwrap();
+            rt.frame(0.1);
+            assert_eq!(zoom(&rt), Some(f32::from(percent) / 100.0));
+        }
+        rt.click_by_role("button", crate::pdf::ZOOM);
+        rt.frame(0.1);
+        rt.resolve_popup(None).unwrap();
+        assert_eq!(zoom(&rt), Some(5.0), "closed without a choice");
+        // The next start shows the middle of the page, not its left edge.
+        rt.update(on_quit);
+        drop(rt);
+        let (mut rt, rx) = begin(&store, Vec::new());
+        until(&mut rt, &rx, loaded);
+        let page = rt.find_by_role("img", "페이지 1").unwrap().rect;
+        let middle = page[0] + page[2] / 2.0;
+        assert!((middle - 450.0).abs() < 2.0, "{page:?}");
+    }
+
+    /// Turns the wheel at the point `(x, y)` with Ctrl held.
+    fn ctrl_wheel(rt: &mut Runtime<App>, x: f32, y: f32, notches: f32) {
+        let mods = rune::Mods {
+            ctrl: true,
+            cmd: true,
+            ..rune::Mods::NONE
+        };
+        let turn = WheelEvent::new(0.0, notches * 100.0).at(x, y).mods(mods);
+        rt.wheel_event(turn.ticks(Some(notches)));
+        rt.frame(0.1);
+        rt.frame(0.1);
+    }
+
+    #[test]
+    fn ctrl_and_the_wheel_zoom_a_pdf_around_the_pointer() {
+        let dir = TempDir::new("zoom-wheel");
+        let path = dir.0.join("a.pdf");
+        std::fs::write(&path, crate::render::tests::pdf(9)).unwrap();
+        let (mut rt, rx) = begin(
+            &dir.0.join("session.json"),
+            vec![Location::Local(path.clone())],
+        );
+        until(&mut rt, &rx, loaded);
+        rt.wheel(400.0, 300.0, -3000.0);
+        rt.frame(1.0);
+        rt.frame(1.0);
+        let (x, y) = (650.0, 420.0);
+        // The page under the pointer, and which part of it.
+        let under = |rt: &Runtime<App>| {
+            (0..9).find_map(|i| {
+                let [left, top, width, height] = rt
+                    .find_by_role("img", &format!("페이지 {}", i + 1))
+                    .ok()?
+                    .rect;
+                let at = ((x - left) / width, (y - top) / height);
+                (0.0..1.0).contains(&at.1).then_some((i, at, width))
+            })
+        };
+        let before = under(&rt).expect("a page");
+        for (turns, notch) in [(8, 1.0), (3, -1.0)] {
+            for _ in 0..turns {
+                ctrl_wheel(&mut rt, x, y, notch);
+            }
+            let after = under(&rt).expect("a page");
+            assert_eq!(after.0, before.0);
+            assert!((after.2 - before.2).abs() > 100.0, "{before:?} {after:?}");
+            let moved = (after.1.0 - before.1.0, after.1.1 - before.1.1);
+            assert!(
+                moved.0.abs() * after.2 < 2.0 && moved.1.abs() * after.2 < 3.0,
+                "{before:?} {after:?}"
+            );
+        }
+        // Parts of a turn add up to one, and turning back starts again.
+        let width = |rt: &Runtime<App>| under(rt).expect("a page").2;
+        let before = width(&rt);
+        ctrl_wheel(&mut rt, x, y, 0.5);
+        ctrl_wheel(&mut rt, x, y, -0.25);
+        ctrl_wheel(&mut rt, x, y, 0.75);
+        assert_eq!(width(&rt), before);
+        ctrl_wheel(&mut rt, x, y, 0.25);
+        assert!((width(&rt) / before - 1.1).abs() < 0.01);
+    }
+
+    #[test]
+    fn text_changes_its_size_and_keeps_its_place() {
+        let dir = TempDir::new("text-size");
+        let (store, code, document) = (
+            dir.0.join("session.json"),
+            dir.0.join("a.txt"),
+            dir.0.join("b.md"),
+        );
+        let lines: String = (0..3000).map(|i| format!("line {i}\n")).collect();
+        let blocks: String = (0..300)
+            .map(|i| format!("## 절 {i}\n\n{}\n\n", "긴 문단 ".repeat(1 + i % 97)))
+            .collect();
+        std::fs::write(&code, lines).unwrap();
+        std::fs::write(&document, blocks).unwrap();
+        let files = [&document, &code].map(|p| Location::Local(p.clone()));
+        let (mut rt, rx) = begin(&store, files.to_vec());
+        until(&mut rt, &rx, loaded);
+        rt.update(|s, tx| s.text().unwrap().scroll_to(1500, tx));
+        rt.frame(0.1);
+        let place = |rt: &Runtime<App>| rt.state.shown_text().unwrap().top_line().to_owned();
+        let press = |rt: &mut Runtime<App>, key| {
+            rt.update(|s, tx| {
+                on_key(s, &KeyEvent::from(Key::Command(key)), tx);
+            });
+            rt.frame(0.1);
+            rt.frame(0.1);
+        };
+        for key in ['+', '+', '+', '-', '0', '-'] {
+            press(&mut rt, key);
+            assert_eq!(place(&rt), "line 1500", "{key}");
+        }
+        assert_eq!(rt.state.settings.code.now, 8.0);
+        for points in SIZES {
+            rt.update(|s, tx| s.resize(|size| size.now = points, tx));
+            rt.frame(0.1);
+            rt.frame(0.1);
+            assert_eq!(place(&rt), "line 1500", "{points}");
+        }
+        rt.update(|s, tx| s.resize(|size| size.now = 8.0, tx));
+        rt.frame(0.1);
+        ctrl_wheel(&mut rt, 400.0, 300.0, 2.0);
+        assert_eq!(rt.state.settings.code.now, 10.5);
+        assert_eq!(place(&rt), "line 1500");
+        // Without Ctrl the wheel scrolls.
+        rt.wheel(400.0, 300.0, -300.0);
+        rt.frame(1.0);
+        assert_eq!(rt.state.settings.code.now, 10.5);
+        assert_ne!(place(&rt), "line 1500");
+
+        rt.update(|s, tx| s.activate(0, tx));
+        until(&mut rt, &rx, loaded);
+        for _ in 0..80 {
+            rt.wheel(400.0, 300.0, -300.0);
+            rt.frame(0.1);
+        }
+        // The first heading below the top, and how far down it is.
+        let heading = |rt: &Runtime<App>| {
+            (0..300_usize)
+                .filter_map(|i| Some((i, rt.find_by_role("heading", &format!("절 {i}")).ok()?)))
+                .map(|(i, e)| (i, e.rect[1]))
+                .find(|h| h.1 >= TOP)
+                .expect("a heading")
+        };
+        let before = heading(&rt);
+        assert!(before.0 > 5, "{before:?}");
+        press(&mut rt, '+');
+        let larger = heading(&rt);
+        assert_eq!(rt.state.settings.document.now, 12.0);
+        assert!(larger.0.abs_diff(before.0) <= 1, "{before:?} {larger:?}");
+        press(&mut rt, '0');
+        let after = heading(&rt);
+        assert_eq!(after.0, before.0);
+        assert!((after.1 - before.1).abs() < 40.0, "{before:?} {after:?}");
+
+        // The menu, and a new default.
+        let mut choose = |what: &str| {
+            rt.click_by_role("button", SIZE);
+            rt.frame(0.1);
+            rt.resolve_popup(Some(what)).unwrap();
+            rt.frame(0.1);
+            rt.state.settings.document
+        };
+        assert_eq!(choose("16").now, 16.0);
+        assert_eq!(choose(AS_DEFAULT).default, 16.0);
+        assert_eq!(choose("9").now, 9.0);
+        press(&mut rt, '0');
+        assert_eq!(rt.state.settings.document.now, 16.0);
+        let settings = rt.state.settings;
+        drop(rt);
+        let (rt, _rx) = begin(&store, Vec::new());
+        assert_eq!(rt.state.settings, settings);
+        assert_eq!((settings.code.now, settings.code.default), (10.5, 9.0));
+    }
+
     /// Opens the changes of the work tree at `path` and waits for Git.
     fn open_changes(path: &Path) -> (Runtime<App>, Receiver<()>) {
         let (tx, rx) = channel();
@@ -1419,6 +1817,14 @@ mod tests {
         let after = place(&mut rt);
         assert_eq!(after.0, "b.txt");
         assert_eq!(after.1, before.1);
+
+        // So it does at every size of text.
+        for points in SIZES {
+            rt.update(|s, tx| s.resize(|size| size.now = points, tx));
+            rt.frame(0.1);
+            rt.frame(0.1);
+            assert_eq!(place(&mut rt), before, "{points}");
+        }
 
         // A file without a diff opens in a tab, and the list stays.
         rt.click_by_role("button", "추적 안 함 추가.txt");

@@ -186,37 +186,26 @@ fn server_folders_are_found() {
     );
     let find = |path: &str| find(&server.host, path);
     let start = Instant::now();
-    let Ok(Found::Folder(home, entries)) = find("") else {
-        panic!("no home folder")
-    };
+    let home = find("").expect("the home folder");
     println!(
-        "the home folder, {} entries: {:?}",
-        entries.len(),
+        "the home folder, {} folders: {:?}",
+        home.folders.len(),
         start.elapsed()
     );
-    assert!(home.starts_with('/'));
-    let Ok(Found::Folder(path, entries)) = find(&server.folder) else {
-        panic!("no folder")
+    assert!(home.path.starts_with('/'));
+    // The pipe is not a file, and a link to a folder is a folder.
+    let folder = Found {
+        path: server.folder.clone(),
+        folders: ["z", "가 나", ".b"].map(str::to_owned).to_vec(),
+        files: 3,
     };
-    assert_eq!(path, server.folder);
-    let entries: Vec<_> = entries.iter().map(|e| (e.path.as_str(), e.dir)).collect();
-    // Neither the pipe, nor a link to a folder shown as a file.
-    let expected = [
-        ("z", true),
-        ("가 나", true),
-        ("it's.md", false),
-        ("Makefile", false),
-        (".b", true),
-        (".a", false),
-    ];
-    assert_eq!(entries, expected);
+    assert_eq!(find(&server.folder), Ok(folder.clone()));
     let file = format!("{}/it's.md", server.folder);
     let indirect = format!("{}/가 나/../it's.md", server.folder);
-    assert_eq!(find(&file), Ok(Found::File(file.clone())));
-    assert!(matches!(find(&indirect), Ok(Found::File(_))));
-    assert_eq!(find(&format!("{}/가 나", server.folder)), {
-        Ok(Found::Folder(format!("{}/가 나", server.folder), vec![]))
-    });
+    assert_eq!(find(&file), Ok(folder));
+    assert!(find(&indirect).is_ok_and(|f| f.files == 3));
+    let empty = find(&format!("{}/가 나", server.folder)).expect("a folder");
+    assert_eq!((empty.folders.len(), empty.files), (0, 0));
     let error = find("/없는 폴더").unwrap_err();
     assert!(error.contains("열 수 없습니다"), "{error}");
 }

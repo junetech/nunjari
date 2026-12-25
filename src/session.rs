@@ -63,15 +63,8 @@ impl Session {
         Self::parse(&text).unwrap_or_default()
     }
 
-    /// Writes a new file and puts it in place of the old one, so that the file is never half
-    /// written.
     pub fn write(&self, file: &Path) -> std::io::Result<()> {
-        if let Some(folder) = file.parent() {
-            std::fs::create_dir_all(folder)?;
-        }
-        let new = file.with_extension("new");
-        std::fs::write(&new, self.text())?;
-        std::fs::rename(new, file)
+        replace(file, &self.text())
     }
 
     fn text(&self) -> String {
@@ -139,6 +132,16 @@ impl Session {
         self.active = self.active.min(self.tabs.len().saturating_sub(1));
         self
     }
+}
+
+/// Writes a new file and puts it in place of the old one, so that the file is never half written.
+pub fn replace(file: &Path, text: &str) -> std::io::Result<()> {
+    if let Some(folder) = file.parent() {
+        std::fs::create_dir_all(folder)?;
+    }
+    let new = file.with_extension("new");
+    std::fs::write(&new, text)?;
+    std::fs::rename(new, file)
 }
 
 /// Whether the drive is there and the file is not.

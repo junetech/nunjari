@@ -6,6 +6,10 @@ const MARGIN: f32 = 12.0;
 const POINTS_PER_PT: f32 = 96.0 / 72.0;
 const MIN_ZOOM: f32 = 0.25;
 const MAX_ZOOM: f32 = 5.0;
+/// The zooms offered in the menu, in percent.
+pub const ZOOMS: [u16; 17] = [
+    25, 33, 50, 67, 75, 80, 90, 100, 110, 125, 150, 175, 200, 250, 300, 400, 500,
+];
 /// The renderer takes page sizes up to `u16::MAX / 128 * 128` pixels.
 const MAX_PIXELS: f32 = 65_408.0;
 
@@ -125,6 +129,16 @@ impl Layout {
             page,
             fraction: (top - rect.y as f32) / rect.h as f32,
         })
+    }
+
+    /// How far `x` (points) is to the right of the middle of the pages, at a zoom of 100%.
+    pub fn across(&self, x: f32) -> f32 {
+        (x - self.width as f32 / self.scale / 2.0) / self.factor
+    }
+
+    /// The opposite of [`Self::across`].
+    pub fn right_of_middle(&self, across: f32) -> f32 {
+        across * self.factor + self.width as f32 / self.scale / 2.0
     }
 
     /// The scroll offset in points that shows `anchor` at the top.

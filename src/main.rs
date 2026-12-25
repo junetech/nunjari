@@ -7,6 +7,7 @@ mod changes;
 mod document;
 mod folder;
 mod layout;
+mod look;
 mod markdown;
 mod pdf;
 mod render;
@@ -53,13 +54,18 @@ fn main() {
     let start = start.map(|a| Location::parse(&a, None)).collect();
     let window = Rc::new(OnceCell::new());
     let later = window.clone();
+    let state = app::App::new(session::file(), start);
+    let scheme = state.settings().theme.scheme();
     let app = AppSpec {
+        families: look::FONTS,
         setup: Some(app::setup),
         poll: Some(app::poll),
         on_key: Some(app::on_key),
         ..AppSpec::without_init("Natjang", SIZE, app::view)
     }
-    .with_state(app::App::new(session::file(), start))
+    .with_state(state)
+    .color_scheme(scheme)
+    .font_smoothing(look::SMOOTHING)
     .on_quit(app::on_quit)
     .on_open_args(move |s, launch, tx| {
         app::on_open_args(s, launch, tx);

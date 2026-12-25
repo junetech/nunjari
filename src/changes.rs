@@ -13,16 +13,20 @@ use rune_kit::diff::{
 use rune_kit::headless::diff::word_diff_ranges;
 use rune_kit::{Kit, SegmentedControl};
 
-use crate::app::{App, BAR, Wake, button};
+use crate::app::{App, SIZE, Wake, bar, button, sizes};
+use crate::look::{scroll_style, sized};
 use crate::source::Location;
 use crate::ssh::{self, CREATE_NO_WINDOW};
 
 /// Narrower than this, both sides are shown in one column.
 const SPLIT_WIDTH: f32 = 700.0;
+/// The size that `DiffView` gives to code, in points of the screen.
+pub const FONT: f32 = 13.0;
 /// Unchanged lines around a change, as Git shows.
 const CONTEXT: u32 = 3;
-/// The height of the row that stands for unchanged lines, in Rune.
-const GAP: f32 = 32.0;
+/// Where the first line after hidden lines goes, in points below the top. The row of the hidden
+/// lines is higher than this at every size of text, so it stays the first row on screen.
+const GAP: f32 = 24.0;
 /// Where the line of a change lands: below the name of its file, with some room.
 const LANDING: f32 = 64.0;
 
@@ -379,9 +383,14 @@ impl Changes {
     }
 
     pub fn show(&mut self, tx: &mut Tx) {
+        self.resized(tx);
+        self.refresh();
+    }
+
+    /// Goes back to the place, also when the size of the text has changed.
+    pub fn resized(&mut self, tx: &mut Tx) {
         let place = self.place();
         self.go(place, tx);
-        self.refresh();
     }
 
     pub fn go_to_file(&mut self, file: usize, tx: &mut Tx) {
@@ -424,7 +433,7 @@ impl Changes {
                     c.arrange();
                 }
             })
-            .child(self.bar(k));
+            .child(self.bar(k, s.settings().code.now));
         if self.state.files().is_empty() {
             let message = match &self.message {
                 Some(m) => m,
@@ -439,19 +448,20 @@ impl Changes {
                     .child(text(message.to_owned()).color(k.c.text_muted)),
             );
         }
+        let print = sized(k, FONT, s.settings().code.now);
         let diff = DiffView::new(App::diff, App::diff_mut)
-            .scroll_bar(true)
+            .scroll_bar_styled(scroll_style(k))
             .labels(label)
             .on_fetch_text(|s: &mut App, file, _| {
                 if let Some(c) = s.changes_mut() {
                     c.fetch(file);
                 }
             })
-            .build(s, k);
+            .build(s, &print);
         root.child(col().w_full().grow(1.0).min_h(0.0).child(diff))
     }
 
-    fn bar(&self, k: &Kit) -> El {
+    fn bar(&self, k: &Kit, size: f32) -> El {
         let scope = SCOPES.iter().position(|&s| s == self.scope);
         let scopes = SegmentedControl::new(&["전체", "스테이징함", "스테이징 안 함"], scope)
             .label("비교 범위")
@@ -480,24 +490,19 @@ impl Changes {
                 }
             })
         };
-        let bar = row()
-            .w_full()
-            .h(BAR)
-            .px(12.0)
-            .gap(12.0)
-            .items_center()
-            .fill(k.c.page)
+        let items = row()
             .child(scopes.build(k))
             .child(modes.build(k))
             .child(step("이전", "이전 변경", false))
             .child(step("다음", "다음 변경", true));
-        match &self.message {
+        let items = match &self.message {
             Some(m) if self.loaded => {
                 let m = format!("{m} 이전 내용을 표시합니다.");
-                bar.child(text(m).nowrap().color(k.c.text_muted))
+                items.child(text(m).nowrap().color(k.c.text_muted))
             }
-            _ => bar,
-        }
+            _ => items,
+        };
+        bar(k, items, sizes(k, SIZE, format!("{size} pt")))
     }
 }
 

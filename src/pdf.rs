@@ -2,11 +2,12 @@
 
 use std::collections::HashMap;
 
-use rune::{El, Key, KeyEvent, Pixels, ScrollPos, Tx, col, el, row, text};
-use rune_kit::Kit;
+use rune::{El, Pixels, PopupMenu, ScrollPos, Tx, col, el, row, text};
+use rune_kit::{Kit, ScrollBar};
 
-use crate::app::{App, BAR, Wake, button, note};
-use crate::layout::{Anchor, Layout, Zoom, step};
+use crate::app::{App, BAR, Wake, button, note, sizes};
+use crate::layout::{Anchor, Layout, ZOOMS, Zoom, step};
+use crate::look::{Step, scroll_style};
 use crate::render::{Event, Job, Renderer};
 use crate::session::Place;
 use crate::source::Location;
@@ -14,6 +15,9 @@ use crate::watch::Watch;
 
 /// Limit for the rendered pages kept. Only the pages on screen may exceed it.
 const CACHE_BYTES: u64 = 64 << 20;
+
+/// The button that shows the zoom and offers others.
+pub const ZOOM: &str = "확대 비율";
 
 struct Image {
     job: Job,
@@ -33,6 +37,8 @@ pub struct Pdf {
     layout: Layout,
     viewport: (f32, f32),
     scale: f32,
+    /// How far the pages are scrolled to the left and up.
+    across: f32,
     scroll: f32,
     page: usize,
     images: HashMap<usize, Image>,
@@ -71,6 +77,7 @@ impl Pdf {
             // The first drawing reports the real size.
             viewport: (900.0, 900.0),
             scale: 1.0,
+            across: 0.0,
             scroll: 0.0,
             page: 0,
             images: HashMap::new(),
@@ -99,22 +106,30 @@ impl Pdf {
 
     /// Places the pages again and keeps the part of the document at the top of the window.
     fn relayout(&mut self, tx: &mut Tx) {
+        self.relayout_around((self.viewport.0 / 2.0, 0.0), tx);
+    }
+
+    /// Places the pages again and keeps the part of the document at `at` in the window.
+    fn relayout_around(&mut self, at: (f32, f32), tx: &mut Tx) {
         let new = Layout::new(&self.sizes, self.zoom, self.viewport.0, self.scale);
         if new == self.layout {
             return;
         }
-        let anchor = self.layout.anchor(self.scroll);
+        let anchor = self.layout.anchor(self.scroll + at.1);
+        let across = self.layout.across(self.across + at.0);
         self.layout = new;
         if let Some(anchor) = anchor {
-            self.go(anchor, tx);
+            let y = self.layout.offset(anchor) - at.1;
+            self.go(self.layout.right_of_middle(across) - at.0, y, tx);
         }
         self.page = self.layout.current(self.scroll, self.viewport.1);
     }
 
-    fn go(&mut self, anchor: Anchor, tx: &mut Tx) {
-        let limit = self.layout.height as f32 / self.scale - self.viewport.1;
-        self.scroll = self.layout.offset(anchor).min(limit).max(0.0);
-        tx.scroll_to_y(self.key.as_str(), self.scroll);
+    fn go(&mut self, x: f32, y: f32, tx: &mut Tx) {
+        let limit = |size: u32, viewport: f32| (size as f32 / self.scale - viewport).max(0.0);
+        self.across = x.clamp(0.0, limit(self.layout.width, self.viewport.0));
+        self.scroll = y.clamp(0.0, limit(self.layout.height, self.viewport.1));
+        tx.scroll_to_instant(self.key.as_str(), self.across, self.scroll);
         self.page = self.layout.current(self.scroll, self.viewport.1);
     }
 
@@ -151,20 +166,47 @@ impl Pdf {
         }
     }
 
-    fn set_zoom(&mut self, zoom: Zoom, tx: &mut Tx) {
+    fn set_zoom(&mut self, zoom: Zoom, at: Option<(f32, f32)>, tx: &mut Tx) {
         self.zoom = zoom;
-        self.relayout(tx);
+        self.relayout_around(at.unwrap_or((self.viewport.0 / 2.0, 0.0)), tx);
         self.request();
+    }
+
+    /// Keeps what is at `at` in place, or else what is at the top.
+    pub fn step(&mut self, by: Step, at: Option<(f32, f32)>, tx: &mut Tx) {
+        let zoom = match by {
+            Step::Larger => Zoom::Factor(step(self.layout.factor, true)),
+            Step::Smaller => Zoom::Factor(step(self.layout.factor, false)),
+            Step::Reset => Zoom::FitWidth,
+        };
+        self.set_zoom(zoom, at, tx);
+    }
+
+    fn percent(&self) -> String {
+        format!("{:.0}", self.layout.factor * 100.0)
+    }
+
+    /// The zooms to choose from. The names are for [`Self::choose`].
+    pub fn menu(&self) -> PopupMenu {
+        let zooms = ZOOMS.map(|z| (z.to_string(), format!("{z}%")));
+        PopupMenu::picker(zooms, &self.percent())
+    }
+
+    pub fn choose(&mut self, percent: &str, tx: &mut Tx) {
+        if let Ok(percent) = percent.parse::<u16>() {
+            self.set_zoom(Zoom::Factor(f32::from(percent) / 100.0), None, tx);
+        }
     }
 
     fn scrolled(&mut self, at: ScrollPos, tx: &mut Tx) {
         let viewport = (at.viewport[0], at.viewport[1]);
-        self.scroll = at.offset[1];
+        [self.across, self.scroll] = at.offset;
         if let Some(anchor) = self.start.take() {
             // The first drawing: only now is the size of the window known.
             self.viewport = viewport;
             self.relayout(tx);
-            self.go(anchor, tx);
+            let middle = self.layout.right_of_middle(0.0) - self.viewport.0 / 2.0;
+            self.go(middle, self.layout.offset(anchor), tx);
             self.request();
             return;
         }
@@ -240,21 +282,7 @@ impl Pdf {
 
     /// Goes back to the position from before [`Self::hide`].
     pub fn show(&mut self, tx: &mut Tx) {
-        tx.scroll_to_y(self.key.as_str(), self.scroll);
-    }
-
-    pub fn on_key(&mut self, key: &KeyEvent, tx: &mut Tx) -> bool {
-        match key.key {
-            Key::Command('+' | '=') => {
-                self.set_zoom(Zoom::Factor(step(self.layout.factor, true)), tx);
-            }
-            Key::Command('-') => {
-                self.set_zoom(Zoom::Factor(step(self.layout.factor, false)), tx);
-            }
-            Key::Command('0') => self.set_zoom(Zoom::FitWidth, tx),
-            _ => return false,
-        }
-        true
+        tx.scroll_to_instant(self.key.as_str(), self.across, self.scroll);
     }
 
     pub fn view(&self, k: &Kit) -> El {
@@ -268,6 +296,8 @@ impl Pdf {
         for (i, r) in self.layout.pages.iter().enumerate() {
             let page = el()
                 .key(format!("page{i}"))
+                .role("img")
+                .label(format!("페이지 {}", i + 1))
                 .absolute(pt(r.x), pt(r.y))
                 .size(pt(r.w), pt(r.h))
                 .fill(k.c.white);
@@ -288,17 +318,23 @@ impl Pdf {
                 }
             })
             .child(pages);
-        root.child(self.bar(k)).child(k.scroll_bar(viewport))
+        // Enlarged pages reach below the bars, and white would hide them.
+        let style = scroll_style(k).track(k.c.bg_deep).track_inset(0.0);
+        let over = |size: u32, shown| size as f32 / self.scale > shown;
+        let corner = (over(self.layout.width, self.viewport.0)
+            && over(self.layout.height, self.viewport.1))
+        .then(|| {
+            // Neither bar covers the corner where they meet.
+            el().pin(None, None, Some(0.0), Some(0.0))
+                .size(style.strip(), style.strip())
+                .fill(k.c.bg_deep)
+        });
+        root.child(self.bar(k))
+            .child(viewport.scroll_bars_xy_styled(style, style))
+            .children(corner)
     }
 
     fn bar(&self, k: &Kit) -> El {
-        let zoom = |label, help, zoom: fn(&Pdf) -> Zoom| {
-            button(k, help, label).on_press(move |s: &mut App, tx: &mut Tx| {
-                if let Some(pdf) = s.pdf() {
-                    pdf.set_zoom(zoom(pdf), tx);
-                }
-            })
-        };
         let status = |t: String| text(t).color(k.c.text_muted);
         let mut bar = row()
             .w_full()
@@ -312,14 +348,12 @@ impl Pdf {
                 self.page + 1,
                 self.layout.pages.len()
             )))
-            .child(zoom("−", "축소", |p| {
-                Zoom::Factor(step(p.layout.factor, false))
-            }))
-            .child(status(format!("{:.0}%", self.layout.factor * 100.0)))
-            .child(zoom("+", "확대", |p| {
-                Zoom::Factor(step(p.layout.factor, true))
-            }))
-            .child(zoom("폭 맞춤", "폭 맞춤", |_| Zoom::FitWidth));
+            .child(sizes(k, ZOOM, format!("{}%", self.percent())))
+            .child(
+                button(k, "폭 맞춤", "폭 맞춤").on_press(|s: &mut App, tx: &mut Tx| {
+                    s.step(Step::Reset, None, tx);
+                }),
+            );
         if let Some(message) = &self.message {
             bar = bar.child(status(format!("{message} 이전 내용을 표시합니다.")));
         }

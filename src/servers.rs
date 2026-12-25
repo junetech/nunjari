@@ -1,5 +1,5 @@
-//! Chooses a file or a folder on a server: first the server, then a folder at a time. Each folder
-//! is read over a new connection, and only when the user goes there.
+//! Chooses a folder on a server: first the server, then a folder at a time. Each folder is read over
+//! a new connection, and only when the user goes there.
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -9,42 +9,38 @@ use rune::{El, GrowthSpec, ScrollSpec, TextEdit, Tx, col, el, row, text, text_in
 use rune_kit::Kit;
 
 use crate::app::{App, BAR, ROW, Wake, button};
-use crate::folder::Entry;
+use crate::look::scroll_bar;
 use crate::source::Location;
 use crate::ssh;
 
 const HOST: &str = "server name";
 const PATH: &str = "server path";
 
-/// Finds what `$1` names, from the home folder: `file` and its path, or `folder`, its path and
-/// what is in it, with the type before each name.
+/// Prints the path of the folder that `$1` names, from the home folder, and what is in it, with the
+/// type before each name. A file stands for the folder that it is in.
 const FIND: &str = r#"at=${1:-.}
-if [ -f "$at" ]; then
-    cd -- "$(dirname -- "$at")" && printf 'file\0%s\0' "${PWD%/}/${at##*/}"
-    exit
-fi
+[ -f "$at" ] && at=$(dirname -- "$at")
 cd -- "$at" || exit 1
-printf 'folder\0%s\0' "$PWD"
+printf '%s\0' "$PWD"
 find . -mindepth 1 -maxdepth 1 -printf '%Y%f\0'"#;
 
-#[derive(Debug, PartialEq)]
-pub enum Found {
-    File(String),
-    Folder(String, Vec<Entry>),
-}
-
-/// The folder on screen.
-struct Shown {
-    path: String,
-    entries: Vec<Entry>,
+/// A folder on a server.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Found {
+    pub path: String,
+    /// The names of the folders in it.
+    pub folders: Vec<String>,
+    /// The number of files in it.
+    pub files: usize,
 }
 
 pub struct Servers {
     hosts: Vec<String>,
     host: Option<String>,
-    shown: Option<Shown>,
+    /// The folder on screen.
+    shown: Option<Found>,
     /// The folders read so far on this server.
-    read: HashMap<String, Vec<Entry>>,
+    read: HashMap<String, Found>,
     name: TextEdit,
     path: TextEdit,
     message: Option<String>,
@@ -115,9 +111,8 @@ impl Servers {
         };
         self.request += 1;
         self.path = TextEdit::new(path.as_str());
-        if let Some(entries) = self.read.get(&path) {
-            let entries = entries.clone();
-            self.show(path, entries);
+        if let Some(found) = self.read.get(&path) {
+            self.show(found.clone());
             return;
         }
         self.message = Some("읽는 중입니다.".to_owned());
@@ -157,58 +152,51 @@ impl Servers {
         }
     }
 
-    fn show(&mut self, path: String, entries: Vec<Entry>) {
-        self.message = entries.is_empty().then(|| "빈 폴더입니다.".to_owned());
-        self.path = TextEdit::new(path.as_str());
-        self.shown = Some(Shown { path, entries });
+    fn show(&mut self, found: Found) {
+        let none = found.folders.is_empty();
+        self.message = none.then(|| "하위 폴더가 없습니다.".to_owned());
+        self.path = TextEdit::new(found.path.as_str());
+        self.shown = Some(found);
         self.revision += 1;
     }
 
-    /// Takes the answers that have arrived. Returns whether something changed, and the file that
-    /// the typed path names.
-    pub fn poll(&mut self) -> (bool, Option<Location>) {
-        let (mut changed, mut file) = (false, None);
+    /// Takes the answers that have arrived. Returns whether something changed.
+    pub fn poll(&mut self) -> bool {
+        let mut changed = false;
         while let Ok((request, found)) = self.rx.try_recv() {
             if request != self.request {
                 continue;
             }
             changed = true;
             match found {
-                Ok(Found::Folder(path, entries)) => {
-                    self.read.insert(path.clone(), entries.clone());
-                    self.show(path, entries);
-                }
-                Ok(Found::File(path)) => {
-                    self.message = None;
-                    file = self.at(&path);
+                Ok(found) => {
+                    self.read.insert(found.path.clone(), found.clone());
+                    self.show(found);
                 }
                 Err(e) => self.message = Some(e),
             }
         }
-        (changed, file)
-    }
-
-    fn at(&self, path: &str) -> Option<Location> {
-        Location::remote(self.host.as_deref()?, path)
+        changed
     }
 
     /// The folder above comes first, except at the top.
     fn rows(&self) -> usize {
         self.shown
             .as_ref()
-            .map_or(0, |s| s.entries.len() + usize::from(s.path != "/"))
+            .map_or(0, |s| s.folders.len() + usize::from(s.path != "/"))
     }
 
-    fn entry(&self, i: usize) -> Option<(String, &str, bool)> {
+    /// The path and the name of the folder in row `i`.
+    fn folder(&self, i: usize) -> Option<(String, &str)> {
         let shown = self.shown.as_ref()?;
         let up = usize::from(shown.path != "/");
         if i < up {
             let parent = shown.path.rsplit_once('/').map_or("", |(p, _)| p);
             let parent = if parent.is_empty() { "/" } else { parent };
-            return Some((parent.to_owned(), "..", true));
+            return Some((parent.to_owned(), ".."));
         }
-        let entry = shown.entries.get(i - up)?;
-        Some((join(&shown.path, &entry.path), &entry.path, entry.dir))
+        let name = shown.folders.get(i - up)?;
+        Some((join(&shown.path, name), name))
     }
 
     pub fn view(&self, k: &Kit, dark: bool) -> El {
@@ -242,6 +230,15 @@ impl Servers {
                 s.go_to_typed();
             },
         );
+        let open = button(k, "이 폴더 열기", "이 폴더 열기")
+            .fill(k.c.bg_base)
+            .radius(4.0)
+            .on_press(|s: &mut App, tx: &mut Tx| {
+                let place = s.servers().and_then(|v| v.place());
+                if let Some(at) = place.and_then(|(host, path)| Location::remote(&host, &path)) {
+                    s.open_server_folder(at, tx);
+                }
+            });
         let mut bar = row()
             .w_full()
             .h(BAR)
@@ -253,33 +250,29 @@ impl Servers {
             .child(text(host.clone()).nowrap().color(k.c.text_base))
             .child(path.grow(1.0).min_w(0.0))
             .child(act("새로 고침", "폴더 새로 고침", Servers::refresh));
-        if self.shown.is_some() {
-            bar = bar.child(button(k, "이 폴더 열기", "이 폴더 열기").on_press(
-                |s: &mut App, tx: &mut Tx| {
-                    let at = s.servers().and_then(|v| v.at(&v.shown.as_ref()?.path));
-                    if let Some(at) = at {
-                        s.open_from_server(at, true, tx);
-                    }
-                },
-            ));
+        if let Some(shown) = &self.shown {
+            let files = format!("파일 {}개", shown.files);
+            bar = bar
+                .child(text(files).nowrap().color(k.c.text_muted))
+                .child(open);
         }
         let rows = col()
-            .key("server files")
+            .key("server folders")
             .w_full()
             .growth(GrowthSpec::default())
             .virtual_rows(
                 self.rows(),
                 ROW,
                 |s: &App, i| {
-                    let entry = s.shown_servers().and_then(|v| v.entry(i));
-                    entry.map_or("".into(), |e| format!("server:{}", e.0).into())
+                    let folder = s.shown_servers().and_then(|v| v.folder(i));
+                    folder.map_or("".into(), |f| format!("server:{}", f.0).into())
                 },
-                move |s: &App, i| match s.shown_servers().and_then(|v| v.entry(i)) {
-                    Some((path, name, dir)) => line(path, name, dir, &Kit::neutral(dark)),
+                move |s: &App, i| match s.shown_servers().and_then(|v| v.folder(i)) {
+                    Some((path, name)) => line(path, name, &Kit::neutral(dark)),
                     None => el(),
                 },
             )
-            .virtual_rows_version(("server files", self.revision));
+            .virtual_rows_version(("server folders", self.revision, dark));
         let viewport = col()
             // Each folder starts at its top.
             .key(format!("server folder{}", self.revision))
@@ -290,7 +283,7 @@ impl Servers {
                 stick_bottom: false,
             })
             .child(rows);
-        note(root.child(bar)).child(k.scroll_bar(viewport))
+        note(root.child(bar)).child(scroll_bar(viewport, k))
     }
 
     /// The servers to choose from.
@@ -346,7 +339,7 @@ impl Servers {
                 stick_bottom: false,
             })
             .child(list);
-        k.scroll_bar(viewport)
+        scroll_bar(viewport, k)
     }
 }
 
@@ -376,7 +369,7 @@ fn field(
     )
 }
 
-fn line(path: String, name: &str, dir: bool, k: &Kit) -> El {
+fn line(path: String, name: &str, k: &Kit) -> El {
     row()
         .w_full()
         .h(ROW)
@@ -385,19 +378,12 @@ fn line(path: String, name: &str, dir: bool, k: &Kit) -> El {
         .role("button")
         .label(name.to_owned())
         .focusable(true)
-        .on_press(move |s: &mut App, tx: &mut Tx| {
-            let Some(servers) = s.servers() else { return };
-            if dir {
+        .on_press(move |s: &mut App| {
+            if let Some(servers) = s.servers() {
                 servers.go(path.clone());
-            } else if let Some(at) = servers.at(&path) {
-                s.open_from_server(at, false, tx);
             }
         })
-        .child(
-            col()
-                .w(16.0)
-                .child(text(if dir { "▸" } else { "" }).color(k.c.text_muted)),
-        )
+        .child(col().w(16.0).child(text("▸").color(k.c.text_muted)))
         .child(text(name.to_owned()).nowrap().color(k.c.text_base))
 }
 
@@ -409,25 +395,24 @@ pub fn find(host: &str, path: &str) -> Result<Found, String> {
     let done = ssh::run(host, FIND, &[path])?;
     let output = String::from_utf8_lossy(&done.output);
     let mut names = output.split_terminator('\0');
-    match (names.next(), names.next()) {
-        (Some("file"), Some(path)) => Ok(Found::File(path.to_owned())),
-        (Some("folder"), Some(path)) => {
-            let entry = |name: &str| {
-                let (kind, name) = name.split_at_checked(1)?;
-                // Reading anything else, such as a pipe, might never end.
-                matches!(kind, "d" | "f").then(|| Entry {
-                    path: name.to_owned(),
-                    dir: kind == "d",
-                })
-            };
-            let mut entries: Vec<Entry> = names.filter_map(entry).collect();
-            // Names that start with a dot come last: a home folder has many of them.
-            entries
-                .sort_by_cached_key(|e| (e.path.starts_with('.'), !e.dir, e.path.to_lowercase()));
-            Ok(Found::Folder(path.to_owned(), entries))
+    let Some(path) = names.next() else {
+        return Err(format!("열 수 없습니다: {}", done.error));
+    };
+    let (mut folders, mut files) = (Vec::new(), 0);
+    for name in names {
+        match name.split_at_checked(1) {
+            Some(("d", name)) => folders.push(name.to_owned()),
+            Some(("f", _)) => files += 1,
+            _ => {}
         }
-        _ => Err(format!("열 수 없습니다: {}", done.error)),
     }
+    // Names that start with a dot come last: a home folder has many of them.
+    folders.sort_by_cached_key(|f| (f.starts_with('.'), f.to_lowercase()));
+    Ok(Found {
+        path: path.to_owned(),
+        folders,
+        files,
+    })
 }
 
 /// The names of the servers in the settings of `ssh`, without patterns.
@@ -468,6 +453,35 @@ pub fn config() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lists_the_folder_above_and_the_folders_in_it() {
+        let mut servers = Servers::open(None, std::sync::Arc::new(|| {}));
+        assert_eq!((servers.rows(), servers.place()), (0, None));
+        servers.host = Some("server".to_owned());
+        let found = |path: &str, folders: &[&str]| Found {
+            path: path.to_owned(),
+            folders: folders.iter().map(|f| f.to_string()).collect(),
+            files: 2,
+        };
+        servers.show(found("/home/a b", &["논문"]));
+        assert_eq!(servers.rows(), 2);
+        assert_eq!(servers.folder(0), Some(("/home".to_owned(), "..")));
+        assert_eq!(
+            servers.folder(1),
+            Some(("/home/a b/논문".to_owned(), "논문"))
+        );
+        assert_eq!(servers.folder(2), None);
+        let place = ("server".to_owned(), "/home/a b".to_owned());
+        assert_eq!(servers.place(), Some(place));
+        assert_eq!(servers.message, None);
+        // Nothing is above the top.
+        servers.show(found("/", &["home"]));
+        assert_eq!(servers.folder(0), Some(("/home".to_owned(), "home")));
+        servers.show(found("/home", &[]));
+        assert_eq!(servers.folder(0), Some(("/".to_owned(), "..")));
+        assert!(servers.message.is_some());
+    }
 
     #[test]
     fn lists_the_servers_of_the_settings() {

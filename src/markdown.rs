@@ -14,6 +14,7 @@ use rune_kit::{Kit, Markdown};
 
 use crate::app::{App, Wake};
 use crate::document::Text;
+use crate::look::scroll_bar;
 use crate::session::Place;
 use crate::source::{self, Loaded, Location};
 
@@ -109,6 +110,17 @@ impl Rendered {
         self.returning = self.top.is_some();
     }
 
+    /// Keeps the text at the top of the window there while all text gets `ratio` times as large.
+    pub fn resized(&mut self, ratio: f32, tx: &mut Tx) {
+        match &mut self.top {
+            Some(top) => {
+                top.local_offset *= f64::from(ratio);
+                tx.scroll_to_anchor(top.clone());
+            }
+            None => tx.scroll_to_y(self.key.as_str(), self.scroll * ratio),
+        }
+    }
+
     fn scrolled(&mut self, y: f32, tx: &mut Tx) {
         self.scroll = y;
         if std::mem::take(&mut self.returning)
@@ -156,7 +168,7 @@ impl Rendered {
                 }
             })
             .child(col().w_full().padding(24.0).child(document));
-        k.scroll_bar(viewport)
+        scroll_bar(viewport, k)
     }
 }
 
