@@ -338,7 +338,7 @@ fn read_remote(host: &str, root: &str, path: String, try_git: bool) -> Listing {
             Listing::Folder(path, Ok(entries))
         }
         _ => {
-            let error = format!("폴더를 읽을 수 없습니다: {}", done.error);
+            let error = crate::command_error("폴더를 읽을 수 없습니다", &done.error);
             Listing::Folder(path, Err(error))
         }
     }
@@ -402,7 +402,7 @@ fn below_remote(host: &str, root: &str) -> Result<Below, String> {
     // The empty name and one file more than are kept, to know whether there are more.
     let done = ssh::run(host, BELOW, &[root, &(MOST + 2).to_string()])?;
     if done.code != 0 {
-        return Err(format!("폴더를 읽을 수 없습니다: {}", done.error));
+        return Err(crate::command_error("폴더를 읽을 수 없습니다", &done.error));
     }
     let output = String::from_utf8_lossy(&done.output);
     let mut below = Below::default();

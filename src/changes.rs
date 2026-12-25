@@ -601,7 +601,7 @@ fn git(at: &Location, calls: &[Vec<&str>]) -> Vec<Output> {
 }
 
 fn git_error(line: &str) -> String {
-    format!("Git이 오류를 보고했습니다: {line}")
+    crate::command_error("Git 명령이 실패했습니다", line)
 }
 
 fn decode_base64(text: &[u8]) -> Option<Vec<u8>> {
@@ -938,6 +938,17 @@ pub mod tests {
     }
 
     #[test]
+    fn git_errors_omit_the_separator_when_details_are_empty() {
+        for detail in ["", "  \r\n"] {
+            assert_eq!(git_error(detail), "Git 명령이 실패했습니다.");
+        }
+        assert_eq!(
+            git_error("fatal: no repository"),
+            "Git 명령이 실패했습니다: fatal: no repository"
+        );
+    }
+
+    #[test]
     fn works_before_the_first_commit_and_explains_a_folder_without_git() {
         let dir = TempDir::new("변경 3");
         run(&dir.0, &["init", "-q"]);
@@ -949,6 +960,6 @@ pub mod tests {
         std::fs::create_dir(dir.0.join("밖")).unwrap();
         std::fs::write(dir.0.join("밖/.git"), "gitdir: 없음").unwrap();
         let error = read(&at(&dir.0.join("밖")), Scope::All).unwrap_err();
-        assert!(error.starts_with("Git이 오류를"), "{error}");
+        assert!(error.starts_with("Git 명령이 실패했습니다"), "{error}");
     }
 }

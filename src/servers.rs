@@ -373,7 +373,7 @@ pub fn find(host: &str, path: &str) -> Result<Found, String> {
     let output = String::from_utf8_lossy(&done.output);
     let mut names = output.split_terminator('\0');
     let Some(path) = names.next() else {
-        return Err(format!("열 수 없습니다: {}", done.error));
+        return Err(crate::command_error("폴더를 열 수 없습니다", &done.error));
     };
     let (mut folders, mut files) = (Vec::new(), 0);
     for name in names {

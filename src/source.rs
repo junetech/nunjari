@@ -233,8 +233,8 @@ fn load_remote(
     match done.code {
         0 => {}
         44 => return Err(MISSING.to_owned()),
-        45 => return Err("폴더입니다. 폴더를 열려면 경로 끝에 /를 붙입니다.".to_owned()),
-        _ => return Err(format!("파일을 읽을 수 없습니다: {}", done.error)),
+        45 => return Err("폴더를 열려면 경로 끝에 /를 붙이세요.".to_owned()),
+        _ => return Err(crate::command_error("파일을 읽을 수 없습니다", &done.error)),
     }
     let broken = || "서버의 응답을 읽을 수 없습니다.".to_owned();
     let end = done.output.iter().position(|&b| b == b'\n');

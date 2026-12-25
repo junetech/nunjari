@@ -78,7 +78,7 @@ fn server_files_load_once() {
     let missing = load(&server.at("없음"), None, None).err().unwrap();
     assert!(missing.contains("찾을 수 없습니다"), "{missing}");
     let folder = load(&server.at(""), None, None).err().unwrap();
-    assert!(folder.contains("폴더입니다"), "{folder}");
+    assert!(folder.contains("폴더를 열려면"), "{folder}");
     // The file name did not run as a command.
     assert_eq!(server.run("ls x 2>/dev/null; true"), "");
     let nowhere = Location::parse("natjang-no-such-host.invalid:/a.b".as_ref(), None);

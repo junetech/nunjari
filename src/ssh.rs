@@ -52,7 +52,7 @@ pub fn run(host: &str, script: &str, args: &[&str]) -> Result<Finished, String> 
     let error = String::from_utf8_lossy(&output.stderr);
     let error = without_escapes(error.lines().last().unwrap_or_default());
     match output.status.code() {
-        Some(DISCONNECTED) | None => Err(format!("서버에 연결할 수 없습니다: {error}")),
+        Some(DISCONNECTED) | None => Err(connection_error(&error)),
         Some(code) => Ok(Finished {
             code,
             output: output.stdout,
@@ -61,8 +61,12 @@ pub fn run(host: &str, script: &str, args: &[&str]) -> Result<Finished, String> 
     }
 }
 
-/// `ssh` writes each byte of a message that Windows has translated as `\` and three digits, which
-/// nobody can read. What it says itself comes before that.
+fn connection_error(detail: &str) -> String {
+    crate::command_error("서버에 연결할 수 없습니다", detail)
+}
+
+/// Windows OpenSSH can print localized error text as octal escape sequences. Keep the readable
+/// prefix.
 fn without_escapes(line: &str) -> String {
     let escape = |at: usize| {
         let digits = line.as_bytes().get(at + 1..at + 4);
@@ -97,6 +101,18 @@ pub fn end_with_natjang(child: &Child) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn connection_errors_include_only_readable_details() {
+        assert_eq!(
+            connection_error(&without_escapes(r"\276\313")),
+            "서버에 연결할 수 없습니다."
+        );
+        assert_eq!(
+            connection_error("Permission denied"),
+            "서버에 연결할 수 없습니다: Permission denied"
+        );
+    }
 
     #[test]
     fn leaves_out_what_nobody_can_read() {

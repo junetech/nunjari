@@ -37,6 +37,15 @@ use crate::source::Location;
 
 const SIZE: (f32, f32) = (900.0, 1000.0);
 
+fn command_error(message: &str, detail: &str) -> String {
+    let detail = detail.trim();
+    if detail.is_empty() {
+        format!("{message}.")
+    } else {
+        format!("{message}: {detail}")
+    }
+}
+
 // Rune loads both title bar and taskbar icons when it creates the window.
 // Windows can use a different theme for the taskbar than for app content.
 fn icon_resource() -> u16 {
