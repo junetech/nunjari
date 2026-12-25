@@ -5,6 +5,10 @@
 //! TeX can assign the last source line of the paragraph to line-end spaces and gaps between Korean
 //! syllables. To estimate the source line of a word, use the smallest relevant line number to its
 //! right.
+//!
+//! TeX does not know about rotation: packages such as graphics and rotating turn a box with commands
+//! for the PDF, and SyncTeX records its contents as if they were level. [`turn`] recognizes these
+//! boxes by their sizes.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::Read;
@@ -13,6 +17,9 @@ use std::path::Path;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
 use flate2::read::GzDecoder;
+use hayro::hayro_interpret::TransformExt;
+use hayro::hayro_syntax::page;
+use hayro::kurbo::{Affine, Point, Rect};
 
 use crate::app::Wake;
 use crate::source::{Loaded, Location, MISSING, load};
@@ -51,13 +58,36 @@ struct Piece {
 
 #[derive(Default)]
 struct Page {
-    lines: Vec<Area>,
+    lines: Vec<Placed>,
     pieces: Vec<Piece>,
+}
+
+/// A printed line. Its area is where TeX put it, and `turn` leads from there to the page.
+struct Placed {
+    area: Area,
+    turn: Affine,
+}
+
+impl Placed {
+    /// Where TeX put what is at a point of the page.
+    fn before_turn(&self, (x, y): (f32, f32)) -> (f32, f32) {
+        let at = self.turn.inverse() * Point::new(x.into(), y.into());
+        (at.x as f32, at.y as f32)
+    }
+
+    /// The area on the page of a part of the line, from its left to its right end.
+    fn part(&self, [left, right]: [f32; 2]) -> Area {
+        let [_, top, _, bottom] = self.area;
+        let [x0, y0, x1, y1] = [left, top, right, bottom].map(f64::from);
+        let area = self.turn.transform_rect_bbox(Rect { x0, y0, x1, y1 });
+        [area.x0, area.y0, area.x1, area.y1].map(|v| v as f32)
+    }
 }
 
 /// A horizontal box in a vertical one: a printed line, or a box around some.
 struct Line {
     area: Area,
+    turn: Affine,
     base: f64,
     /// The file and the line that TeX read when it made the box. For the lines of a paragraph, this is
     /// the last line of the paragraph.
@@ -74,6 +104,79 @@ struct Mark {
     at: (u32, u32),
     /// Ends a letter or a word, and has the line of the one before.
     passed: bool,
+}
+
+/// A box that TeX has not closed yet, in points where TeX put it. A box that cannot be read is at the
+/// origin and has no size.
+#[derive(Clone, Copy, Default)]
+struct Open {
+    /// The left end of the baseline.
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+    depth: f64,
+    /// The printed line it is in, and whether the box is that line. A vertical box starts new ones.
+    line: Option<(usize, bool)>,
+    /// Leads to the page.
+    turn: Affine,
+    /// Whether this box is turned, and not only one around it.
+    turned: bool,
+}
+
+impl Open {
+    fn tall(&self) -> f64 {
+        self.height + self.depth
+    }
+}
+
+/// Recognize a box that a package has turned by 90 degrees. Return the rotation, and the width of the
+/// box.
+///
+/// The packages set the width of such a box to 0 and put it into one of the size it has after the
+/// rotation. `outer` is the boxes around `inner`, the closest one last.
+fn turn(outer: &[Open], inner: &Open) -> Option<(Affine, f64)> {
+    let same = |a: f64, b: f64| (a - b).abs() < 0.01;
+    let parent = outer.last()?;
+    // Text that runs up starts at the bottom of the box around it, and text that runs down at the top.
+    let runs_up = |around: &Open| {
+        let up = same(inner.y, around.y + around.depth);
+        (up || same(inner.y, around.y - around.height)).then_some(up)
+    };
+    let sized = parent.tall() > 0.0 && inner.tall() > 0.0;
+    let (up, width) = if inner.width == 0.0 && sized && same(parent.width, inner.tall()) {
+        let up = runs_up(parent)?;
+        let beside = if up { inner.height } else { inner.depth };
+        (
+            same(inner.x, parent.x + beside).then_some(up)?,
+            parent.tall(),
+        )
+    } else if inner.width > 0.0
+        && [parent.width, parent.height, parent.depth] == [0.0; 3]
+        && [parent.x, parent.y] == [inner.x, inner.y]
+    {
+        // For sidewaystable and sidewaysfigure, rotating also sets the height to 0. These are as wide
+        // as the text of a page is high.
+        let around = outer.iter().rev().take_while(|o| !o.turned);
+        let mut around = around.filter(|o| same(o.tall(), inner.width));
+        (runs_up(around.next()?)?, inner.width)
+    } else {
+        return None;
+    };
+    let (x, y) = (inner.x, inner.y);
+    let turn = match up {
+        true => [0.0, -1.0, 1.0, 0.0, x - y, y + x],
+        false => [0.0, 1.0, -1.0, 0.0, x + y, y - x],
+    };
+    Some((Affine::new(turn), width))
+}
+
+/// Lead from the points of TeX, which start at the top left corner of the paper, to the page as it is
+/// shown. A PDF can show a page turned, as pdflscape does, and cut off its margins.
+pub fn shown(page: &page::Page<'_>) -> Affine {
+    let paper = page.media_box();
+    let to_pdf = Affine::new([1.0, 0.0, 0.0, -1.0, paper.x0, paper.y1]);
+    page.initial_transform(true).to_kurbo() * to_pdf
 }
 
 /// Parsed SyncTeX data.
@@ -149,9 +252,7 @@ impl Sync {
         let mut sync = Sync::default();
         let (mut unit, mut magnification) = (1.0, 1000.0);
         let mut offset = (0.0, 0.0);
-        // The printed line that each open box is in, and whether the box is that line. A vertical box
-        // starts new ones.
-        let mut open: Vec<(Option<usize>, bool)> = Vec::new();
+        let mut open: Vec<Open> = Vec::new();
         let mut lines: Vec<Line> = Vec::new();
         // The number of the page, and the line that TeX read when it finished the page.
         let mut page: Option<(usize, Option<(u32, u32)>)> = None;
@@ -190,7 +291,7 @@ impl Sync {
                     }
                 }
                 ')' | ']' => {
-                    if let Some((Some(line), true)) = open.pop() {
+                    if let Some((line, true)) = open.pop().and_then(|o| o.line) {
                         lines[line].end = lines.len();
                     }
                 }
@@ -198,38 +299,56 @@ impl Sync {
                     let Some((_, made)) = &mut page else { continue };
                     let Some(node) = Node::parse(rest.as_str(), &mut last_y) else {
                         if matches!(kind, '(' | '[') {
-                            open.push((None, false));
+                            open.push(Open::default());
                         }
                         continue;
                     };
                     let scale = unit * magnification / 1000.0 / UNITS;
-                    let x = ((node.x + offset.0) * scale) as f32;
-                    let line = open.last().and_then(|o| o.0);
-                    match (kind, line) {
-                        ('[', _) => {
-                            made.get_or_insert(node.at);
-                            open.push((None, false));
-                        }
-                        ('(', Some(line)) => open.push((Some(line), false)),
-                        ('(', None) => {
-                            let y = (node.y + offset.1) * scale;
-                            let [w, h, d] = node.size.map(|v| v * scale);
-                            open.push((Some(lines.len()), true));
-                            lines.push(Line {
-                                area: [x, (y - h) as f32, x + w as f32, (y + d) as f32],
-                                base: y,
-                                made: node.at,
-                                end: usize::MAX,
-                                marks: Vec::new(),
+                    let x = (node.x + offset.0) * scale;
+                    let around = open.last().copied().unwrap_or_default();
+                    if !matches!(kind, '(' | '[') {
+                        if let Some((line, _)) = around.line {
+                            lines[line].marks.push(Mark {
+                                x: x as f32,
+                                at: node.at,
+                                passed: kind == 'x',
                             });
                         }
-                        (_, Some(line)) => lines[line].marks.push(Mark {
-                            x,
-                            at: node.at,
-                            passed: kind == 'x',
-                        }),
-                        _ => {}
+                        continue;
                     }
+                    let [width, height, depth] = node.size.map(|v| v * scale);
+                    let mut inner = Open {
+                        x,
+                        y: (node.y + offset.1) * scale,
+                        width,
+                        height,
+                        depth,
+                        turn: around.turn,
+                        ..Open::default()
+                    };
+                    if let Some((turn, width)) = turn(&open, &inner) {
+                        inner.width = width;
+                        inner.turn = around.turn * turn;
+                        inner.turned = true;
+                    }
+                    if kind == '[' {
+                        made.get_or_insert(node.at);
+                    } else if let (Some((line, _)), false) = (around.line, inner.turned) {
+                        inner.line = Some((line, false));
+                    } else {
+                        inner.line = Some((lines.len(), true));
+                        let Open { y, width, .. } = inner;
+                        let area = [x, y - height, x + width, y + depth];
+                        lines.push(Line {
+                            area: area.map(|v| v as f32),
+                            turn: inner.turn,
+                            base: y,
+                            made: node.at,
+                            end: usize::MAX,
+                            marks: Vec::new(),
+                        });
+                    }
+                    open.push(inner);
                 }
                 _ => {}
             }
@@ -245,7 +364,7 @@ impl Sync {
         // Weight vertical distance four times as heavily as horizontal distance. Break ties by
         // choosing the smaller box.
         let rank = |line: usize| {
-            let a = page.lines[line];
+            let (a, (x, y)) = (page.lines[line].area, page.lines[line].before_turn((x, y)));
             let distance = away(a[0], a[2], x) + 4.0 * away(a[1], a[3], y);
             (distance, (a[2] - a[0]) * (a[3] - a[1]))
         };
@@ -255,6 +374,7 @@ impl Sync {
         })?;
         let mut pieces = page.pieces.iter().filter(|p| p.line == line);
         let last = pieces.clone().next_back();
+        let x = page.lines[line].before_turn((x, y)).0;
         let piece = pieces.find(|p| x < p.right).or(last)?;
         Some((piece.file, piece.from, piece.to))
     }
@@ -347,21 +467,20 @@ impl Sync {
         }
         let mut areas = Vec::new();
         for (&number, page) in &self.pages {
-            let mut last: Option<(usize, Area)> = None;
+            let mut last: Option<(usize, [f32; 2])> = None;
             let pieces = page.pieces.iter().filter(ours);
             for piece in pieces.filter(|p| [p.from, p.to].contains(&next)) {
-                let [_, top, _, bottom] = page.lines[piece.line];
                 match &mut last {
-                    Some((l, area)) if *l == piece.line && area[2] >= piece.left => {
-                        area[2] = piece.right;
+                    Some((l, [_, right])) if *l == piece.line && *right >= piece.left => {
+                        *right = piece.right;
                     }
                     _ => {
-                        areas.extend(last.map(|(_, a)| (number, a)));
-                        last = Some((piece.line, [piece.left, top, piece.right, bottom]));
+                        areas.extend(last.map(|(l, part)| (number, page.lines[l].part(part))));
+                        last = Some((piece.line, [piece.left, piece.right]));
                     }
                 }
             }
-            areas.extend(last.map(|(_, a)| (number, a)));
+            areas.extend(last.map(|(l, part)| (number, page.lines[l].part(part))));
         }
         areas
     }
@@ -435,7 +554,10 @@ impl Page {
                 top = top.max((line.base - ABOVE) as f32);
                 bottom = bottom.min((line.base + BELOW) as f32);
             }
-            page.lines.push([left, top, right, bottom]);
+            page.lines.push(Placed {
+                area: [left, top, right, bottom],
+                turn: line.turn,
+            });
             // The next line of the same paragraph.
             let next = (end..lines.len()).find(|&n| !marks[n].is_empty());
             let next = next.filter(|&n| lines[n].made == line.made);
@@ -474,7 +596,7 @@ impl Page {
         end: f32,
     ) -> Option<u32> {
         let last = marks.last()?;
-        let [left, _, right, _] = self.lines[line];
+        let [left, _, right, _] = self.lines[line].area;
         // Spaces with the last line of the paragraph say nothing about the word before them: the one at
         // the edge of the printed line, and those between Korean syllables.
         let telling = marks.iter().rfind(|m| m.at != made);
@@ -800,11 +922,14 @@ pub mod tests {
         let mut in_pdf = Vec::new();
         for (page, p) in pdf.pages().iter().enumerate() {
             let (w, h) = p.render_dimensions();
+            let to_tex = shown(p).inverse();
             let on_page = Words::of(&pdf, page, &cache).unwrap();
             let text = on_page.text.as_str();
             in_pdf.extend(words(text).map(|range| {
                 let a = on_page.areas(range.clone())[0];
                 let at = ((a[0] + a[2]) / 2.0 * w, (a[1] + a[3]) / 2.0 * h);
+                let at = to_tex * Point::new(at.0.into(), at.1.into());
+                let at = (at.x as f32, at.y as f32);
                 let around = Around::new(text, range.start);
                 (text[range].to_owned(), (page, at, around))
             }));
@@ -933,8 +1058,13 @@ pub mod tests {
 
     #[test]
     fn words_of_the_samples_lead_to_their_lines_and_back() {
-        // TeX makes the title when it reads \maketitle, so its words lead there.
-        for (name, title, known) in [("paper", 5..7_usize, 3000), ("korean", 6..8, 700)] {
+        // TeX makes the title when it reads \maketitle, so its words lead there. The last word of a
+        // table cell can lead to the next cell.
+        for (name, title, known, most) in [
+            ("paper", 5..7_usize, 3000, 1),
+            ("korean", 6..8, 700, 1),
+            ("turned", 5..7, 500, 4),
+        ] {
             let file = |extension| sample(&format!("{name}.{extension}"));
             let checked = check(&file("pdf"), &[file("tex")]);
             assert!(checked.len() > known);
@@ -942,7 +1072,7 @@ pub mod tests {
             let astray = others.clone().filter(|c| c.beside != Outcome::Right);
             let left_out = others.filter(|c| !c.shown);
             for wrong in [astray.collect::<Vec<_>>(), left_out.collect()] {
-                assert!(wrong.len() <= 1, "{name}: {wrong:?}");
+                assert!(wrong.len() <= most, "{name}: {wrong:?}");
             }
         }
     }

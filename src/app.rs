@@ -2848,7 +2848,7 @@ pub mod tests {
             let Some(pdf) = rt.state.pdf() else {
                 panic!("not the PDF")
             };
-            let area = pdf.first("Nulla nisi inflexit").expect("the word");
+            let area = pdf.find_on(0, "Nulla nisi inflexit").expect("the word");
             on_page(rt, 1, area[0] + 0.01, (area[1] + area[3]) / 2.0)
         };
         rt.wheel(400.0, 300.0, -400.0);
@@ -2900,6 +2900,51 @@ pub mod tests {
         press(&mut rt, Key::Escape);
         assert_eq!(rt.state.notice, None);
         assert!(!rt.state.pdf().unwrap().is_marked(0));
+    }
+
+    #[test]
+    fn turned_tables_are_found_in_both_directions() {
+        let dir = TempDir::new("turned");
+        copy_samples(&dir, &["turned.pdf", "turned.tex", "turned.synctex.gz"]);
+        let pdf = Location::Local(dir.0.join("turned.pdf"));
+        let (mut rt, rx) = begin(&dir.0.join("session.json"), vec![pdf]);
+        until(&mut rt, &rx, loaded);
+        for (page, text, line) in [
+            // The heading of a column, tables that run down and up the page, and a page that is
+            // turned as a whole.
+            (1, "Grinding machine", 31),
+            (2, "three legs and", 54),
+            (3, "Frame 50 58", 79),
+            (5, "Each plank needs", 112),
+        ] {
+            rt.update(|s, tx| s.activate(0, 0, tx));
+            rt.frame(0.1);
+            // The search reads all pages and goes to the text.
+            press(&mut rt, Key::Command('f'));
+            type_text(&mut rt, text);
+            until(&mut rt, &rx, |s| read_pages(s) == 6);
+            press(&mut rt, Key::Enter);
+            for _ in 0..3 {
+                rt.frame(1.0);
+            }
+            let found = rt.state.pdf().and_then(|p| p.find_on(page - 1, text));
+            let area = found.unwrap_or_else(|| panic!("{text}"));
+            let (x, y) = ((area[0] + area[2]) / 2.0, (area[1] + area[3]) / 2.0);
+            let at = on_page(&rt, page, x, y);
+            assert!((TOP..600.0).contains(&at.1), "{text}: {at:?}");
+            ctrl_click(&mut rt, at);
+            until(&mut rt, &rx, |s| s.jump.is_none() && loaded(s));
+            let word = text.split(' ').next().unwrap();
+            let marked = shown_text(&rt).unwrap().marked();
+            assert_eq!(marked, Some((line, word)), "{text}");
+
+            rt.update(|s, tx| go_to_page(s, line, tx));
+            until(&mut rt, &rx, |s| s.jump.is_none() && loaded(s));
+            assert!(
+                rt.state.pdf().unwrap().is_marked_at(page - 1, area),
+                "{text}"
+            );
+        }
     }
 
     #[test]

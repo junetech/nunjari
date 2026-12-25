@@ -1,0 +1,133 @@
+\documentclass[11pt,twoside]{article}
+\usepackage[T1]{fontenc}
+\usepackage[a4paper,margin=25mm]{geometry}
+\usepackage{booktabs,graphicx,rotating,pdflscape,longtable}
+
+\title{Eight Pieces of Furniture in One Workshop}
+\author{Natjang sample document}
+\date{December 2026}
+
+\begin{document}
+\maketitle
+
+\section{The workshop}
+
+A small workshop makes eight pieces of furniture. Every piece visits the same
+five machines in the same order, and a machine works on one piece at a time.
+The workshop and its numbers are invented for this document.
+Table~\ref{tab:times} on the next pages lists how long each piece stays on each
+machine. It is wide, so it is printed sideways.
+
+The owner first wants to know how much work each machine has.
+Table~\ref{tab:sum} adds up the minutes of all eight pieces.
+
+\begin{table}[ht]
+\centering
+\caption{Minutes of work on each machine.}
+\label{tab:sum}
+\begin{tabular}{lrrrrr}
+\toprule
+ & \rotatebox{90}{Cutting machine}
+ & \rotatebox{90}{Drilling machine}
+ & \rotatebox{90}{Grinding machine}
+ & \rotatebox{90}{Painting machine}
+ & \rotatebox{90}{Packing machine} \\
+\midrule
+Total & 65 & 52 & 53 & 75 & 30 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+If the pieces start in the order of Table~\ref{tab:times}, the last one is
+packed after 109 minutes. Table~\ref{tab:listed} shows when each piece leaves each
+machine in that case.
+
+\begin{sidewaystable}
+\centering
+\caption{Minutes that each piece spends on each machine. A piece has to leave one
+machine before it can go to the next.}
+\label{tab:times}
+\begin{tabular}{llrrrrr}
+\toprule
+Piece & Material & Cutting & Drilling & Grinding & Painting & Packing \\
+\midrule
+Shelf & six oak boards & 9 & 4 & 7 & 12 & 3 \\
+Stool & three legs and a round seat & 6 & 8 & 5 & 7 & 4 \\
+Bench & two long planks & 11 & 5 & 9 & 10 & 5 \\
+Drawer & five thin panels & 7 & 10 & 3 & 6 & 2 \\
+Table & one top and four legs & 13 & 9 & 11 & 14 & 6 \\
+Frame & four narrow strips & 4 & 3 & 6 & 8 & 2 \\
+Chest & a lid with two hinges & 12 & 11 & 8 & 13 & 7 \\
+Tray & a single flat sheet & 3 & 2 & 4 & 5 & 1 \\
+\bottomrule
+\end{tabular}
+\end{sidewaystable}
+
+\begin{sidewaystable}
+\centering
+\caption{Time at which each piece leaves each machine when the pieces start in
+the order of the list. The clock starts at zero.}
+\label{tab:listed}
+\begin{tabular}{lrrrrr}
+\toprule
+Finished piece & Cutting & Drilling & Grinding & Painting & Packing \\
+\midrule
+Shelf & 9 & 13 & 20 & 32 & 35 \\
+Stool & 15 & 23 & 28 & 39 & 43 \\
+Bench & 26 & 31 & 40 & 50 & 55 \\
+Drawer & 33 & 43 & 46 & 56 & 58 \\
+Table & 46 & 55 & 66 & 80 & 86 \\
+Frame & 50 & 58 & 72 & 88 & 90 \\
+Chest & 62 & 73 & 81 & 101 & 108 \\
+Tray & 65 & 75 & 85 & 106 & 109 \\
+\bottomrule
+\end{tabular}
+\end{sidewaystable}
+
+\clearpage
+
+\section{A better order}
+
+There are 40,320 ways to order eight pieces. A computer can try all of them in a
+moment. The best order that it finds is the shelf, the stool, the frame, the tray, the chest, the table, the bench,
+and the drawer.
+With this order the last piece is packed after 99 minutes, which is 10 minutes
+earlier than before.
+
+The remarks in Table~\ref{tab:notes} come from the workers. They explain why some
+pieces need more time than others. That table is printed on pages of its own that
+are turned as a whole.
+
+\begin{landscape}
+\begin{longtable}{lrp{12cm}}
+\caption{Total minutes of each piece and what the workers say about it.}
+\label{tab:notes}\\
+\toprule
+Name & Minutes & Remark \\
+\midrule
+\endhead
+Shelf & 35 & The boards are sanded on both sides,
+so grinding takes longer than drilling. \\
+Stool & 30 & The holes for the legs are slanted,
+which slows the drill. \\
+Bench & 40 & Each plank needs a second worker at the saw. \\
+Drawer & 28 & The panels are joined with dowels,
+and every dowel needs its own hole. \\
+Table & 53 & The top gets two coats of paint
+and has to dry between them. \\
+Frame & 23 & The strips are short enough to be cut together. \\
+Chest & 51 & The hinges are fitted while the paint dries. \\
+Tray & 15 & The sheet passes through every machine once. \\
+\bottomrule
+\end{longtable}
+
+The text around this table is turned as well. Readers who hold the page upright
+have to tilt their heads to read this paragraph.
+\end{landscape}
+
+\section{What remains to be done}
+
+The owner now knows the best order for these eight pieces. Next month there will
+be new pieces with other times, and the search has to be repeated.
+
+\end{document}

@@ -4,6 +4,7 @@ use std::collections::HashMap;
 use std::ops::Range;
 use std::time::Duration;
 
+use hayro::kurbo::{Affine, Point, Rect};
 use rune::{
     BlendMode, Cursor, Drag, El, Key, KeyEvent, Phase, Pixels, PopupMenu, ScrollPos, TextEdit, Tx,
     WakeKey, col, el, row, text,
@@ -74,6 +75,8 @@ pub struct Pdf {
     replaced: bool,
     document: u64,
     sizes: Vec<(f32, f32)>,
+    /// Lead from the points of TeX to the pages as they are shown.
+    turns: Vec<Affine>,
     zoom: Zoom,
     layout: Layout,
     viewport: (f32, f32),
@@ -145,6 +148,7 @@ impl Pdf {
             replaced: false,
             document: 0,
             sizes: Vec::new(),
+            turns: Vec::new(),
             zoom: zoom.map_or(Zoom::FitWidth, Zoom::Factor),
             layout: Layout::default(),
             // The first drawing reports the real size.
@@ -200,11 +204,21 @@ impl Pdf {
         self.marked.iter().any(|m| m.0 == page)
     }
 
-    /// Find the text on the first page and return its normalized coordinates.
+    /// Find the text on a page and return the normalized coordinates of its first word.
     #[cfg(test)]
-    pub fn first(&self, text: &str) -> Option<Area> {
-        let words = self.words[0].as_ref()?;
-        Some(words.areas(words.find(text).first()?.clone())[0])
+    pub fn find_on(&self, page: usize, text: &str) -> Option<Area> {
+        let words = self.words[page].as_ref()?;
+        let start = words.find(text).first()?.start;
+        let length = text.find(' ').unwrap_or(text.len());
+        Some(words.areas(start..start + length)[0])
+    }
+
+    /// Whether a mark covers the middle of an area.
+    #[cfg(test)]
+    pub fn is_marked_at(&self, page: usize, area: Area) -> bool {
+        let (x, y) = ((area[0] + area[2]) / 2.0, (area[1] + area[3]) / 2.0);
+        let covers = |m: &Area| (m[0]..m[2]).contains(&x) && (m[1]..m[3]).contains(&y);
+        self.marked.iter().any(|m| m.0 == page && covers(&m.1))
     }
 
     pub fn place(&self) -> Place {
@@ -464,16 +478,24 @@ impl Pdf {
             let words = self.words.get(p.page)?.as_ref()?;
             Some(Around::new(&words.text, p.at))
         });
-        let at = (across * size.0, down * size.1);
-        Some((page, at, words.unwrap_or_default()))
+        let at = Point::new((across * size.0).into(), (down * size.1).into());
+        let at = self.turns.get(page)?.inverse() * at;
+        Some((page, (at.x as f32, at.y as f32), words.unwrap_or_default()))
     }
 
     /// Marks places, given in points of their pages, and goes to the first.
     pub fn mark(&mut self, areas: Vec<(usize, synctex::Area)>, tx: &mut Tx) {
-        // A rotated table can have SyncTeX coordinates outside the page.
+        // SyncTeX can have coordinates outside the page.
         let part = |(page, a): (usize, synctex::Area)| {
-            let &(w, h) = self.sizes.get(page)?;
-            let part = [a[0] / w, a[1] / h, a[2] / w, a[3] / h];
+            let (&(w, h), turn) = (self.sizes.get(page)?, self.turns.get(page)?);
+            let [x0, y0, x1, y1] = a.map(f64::from);
+            let a = turn.transform_rect_bbox(Rect { x0, y0, x1, y1 });
+            let part = [
+                a.x0 as f32 / w,
+                a.y0 as f32 / h,
+                a.x1 as f32 / w,
+                a.y1 as f32 / h,
+            ];
             Some((page, part.map(|p| p.clamp(0.0, 1.0))))
         };
         self.marked = areas.into_iter().filter_map(part).collect();
@@ -753,7 +775,11 @@ impl Pdf {
             }
             changed = true;
             match event {
-                Event::Loaded { document, sizes } => {
+                Event::Loaded {
+                    document,
+                    sizes,
+                    turns,
+                } => {
                     self.reading = false;
                     self.replaced = !self.sizes.is_empty();
                     self.marked.clear();
@@ -769,6 +795,7 @@ impl Pdf {
                     self.current = None;
                     self.search();
                     self.sizes = sizes;
+                    self.turns = turns;
                     self.relayout(tx);
                 }
                 Event::Rendered(p) if p.job.document == self.document => {

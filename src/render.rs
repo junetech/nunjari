@@ -10,10 +10,12 @@ use std::time::{Duration, Instant};
 
 use hayro::hayro_interpret::{InterpreterCache, InterpreterSettings};
 use hayro::hayro_syntax::Pdf;
+use hayro::kurbo::Affine;
 use hayro::vello_cpu::color::palette::css::WHITE;
 use hayro::{PixmapSettings, RenderCache, RenderSettings};
 
 use crate::source::{self, Loaded, Location, RETRY, SETTLE, Stamp};
+use crate::synctex;
 use crate::words::Words;
 
 /// Time limit for each batch of text extraction so that rendering can resume between batches.
@@ -37,10 +39,12 @@ pub struct Page {
 }
 
 pub enum Event {
-    /// A document is ready; `sizes` holds the page sizes in PDF points.
+    /// A document is ready; `sizes` holds the page sizes in PDF points, and `turns` leads from the
+    /// points of TeX to the pages as they are shown.
     Loaded {
         document: u64,
         sizes: Vec<(f32, f32)>,
+        turns: Vec<Affine>,
     },
     Rendered(Page),
     /// The text of some pages.
@@ -176,11 +180,13 @@ impl Worker {
         while let ControlFlow::Continue(pdf) = next {
             self.documents += 1;
             let sizes = pdf.pages().iter().map(|p| p.render_dimensions()).collect();
+            let turns = pdf.pages().iter().map(synctex::shown).collect();
             if self
                 .out
                 .send(Event::Loaded {
                     document: self.documents,
                     sizes,
+                    turns,
                 })
                 .is_break()
             {
@@ -468,7 +474,10 @@ pub mod tests {
         let path = dir.0.join("원고 1.pdf");
         std::fs::write(&path, pdf(2)).unwrap();
         let r = Renderer::start(Location::Local(path.clone()), || {}).unwrap();
-        let Event::Loaded { document, sizes } = event(&r) else {
+        let Event::Loaded {
+            document, sizes, ..
+        } = event(&r)
+        else {
             panic!("not loaded")
         };
         assert_eq!(sizes, [(200.0, 100.0); 2]);
@@ -495,6 +504,7 @@ pub mod tests {
         let Event::Loaded {
             document: second,
             sizes,
+            ..
         } = event(&r)
         else {
             panic!("not reloaded")
