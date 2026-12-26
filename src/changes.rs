@@ -263,7 +263,7 @@ impl Changes {
         let ends = ends.and_then(|(a, b)| Some((self.row_with(a)?, self.row_with(b)?)));
         let (first, last) = ends.ok_or_else(changed)?;
         let rows = first..last + 1;
-        let sides = match side_of(selected) {
+        let sides = match side_of(texts) {
             Side::Old => [Side::Old, Side::New],
             Side::New => [Side::New, Side::Old],
         };
@@ -536,8 +536,13 @@ impl Changes {
         let seen = self.seen(anchors);
         // Rune keeps selected text while its row has the same key and the same text.
         let part = match texts {
-            [one] => seen.iter().find_map(|(key, line, _)| {
+            [one] => seen.iter().find_map(|(key, _, _)| {
                 let (above, below) = one.path().split_once(&format!("/{key}/"))?;
+                // A context line that changed may still exist as a deletion. Restore the
+                // selection only on the side it came from, even if both sides are selectable.
+                let side = side_of(texts);
+                let mut line = self.line(self.row_with(one)?, side)?;
+                line.sides.retain(|(at, _)| at.side == side);
                 Some((above.to_owned(), key, line, below.to_owned(), one.range()))
             }),
             _ => None,
@@ -607,7 +612,7 @@ impl Changes {
             end: end.at,
         }));
         if let Some((above, key, line, below, range)) = part
-            && let Some(line) = self.find(line)
+            && let Some(line) = self.find(&line)
             && let Some(new) = self.row_key(line)
             && new != *key
         {
@@ -1091,7 +1096,7 @@ impl Changes {
 
 /// The side of the selected lines. In one column, the key of a row starts with `o` for a removed
 /// line and with `n` for an added line. In two columns, the key of the column follows.
-fn side_of(selected: &TextSelection) -> Side {
+fn side_of(texts: &[SelectedText]) -> Side {
     let side = |t: &SelectedText| {
         let (row, column) = row_of(t)?;
         match (column, row.split_once('.')?.1.chars().next()?) {
@@ -1103,7 +1108,7 @@ fn side_of(selected: &TextSelection) -> Side {
         }
     };
     // Unchanged lines are the same on both sides.
-    selected.texts().iter().find_map(side).unwrap_or(Side::New)
+    texts.iter().find_map(side).unwrap_or(Side::New)
 }
 
 /// The key of the row of a selected text, and the key of the element in it.

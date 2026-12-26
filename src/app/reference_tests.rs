@@ -44,7 +44,6 @@ fn drag(rt: &mut Runtime<App>, from: (f32, f32), to: (f32, f32)) {
     rt.pointer_down(other.0, other.1);
     rt.pointer_up(other.0, other.1);
     rt.frame(2.0);
-    // Rune chooses the side of a diff before the button is pressed.
     rt.pointer_move(from.0, from.1);
     rt.frame(0.1);
     rt.pointer_down(from.0, from.1);
@@ -892,7 +891,6 @@ fn select_lines(rt: &mut Runtime<App>, from: (&str, usize), to: (&str, usize)) -
 /// The reference to these lines.
 #[track_caller]
 fn refer_lines(rt: &mut Runtime<App>, from: (&str, usize), to: (&str, usize)) -> String {
-    // The pointer stays on this side: Rune drops the selection on the other side.
     let end = select_lines(rt, from, to);
     let shortcut = ctrl_shift_c(rt);
     let menu = refer(rt, end).unwrap_or_else(|| panic!("{}", notice(rt)));
@@ -921,6 +919,50 @@ fn compare_with(rt: &mut Runtime<App>, rx: &Receiver<()>, scope: usize) {
     // The rows move to their places.
     rt.frame(2.0);
     frames(rt);
+}
+
+#[test]
+fn crossing_the_diff_keeps_the_selected_text_and_its_reference() {
+    use rune_kit::diff::DiffMode;
+
+    let (dir, mut rt, _rx) = repository("diff selection");
+    rt.set_viewport((2200.0, 2600.0), 1.0);
+    rt.update(|s, tx| {
+        s.add(Location::Local(dir.0.join("a.txt")));
+        s.split(tx);
+        assert_eq!(s.half, 1);
+    });
+    for mode in [DiffMode::Unified, DiffMode::Split] {
+        rt.update(|s, _| s.diff_mut().set_mode(mode));
+        rt.frame(2.0);
+        frames(&mut rt);
+        for (first, last, other, text, version) in [
+            (
+                "줄 7",
+                "줄 8",
+                "행 8",
+                "줄 7\n줄 8",
+                "HEAD (removed lines, uncommitted changes)",
+            ),
+            (
+                "행 8",
+                "행 8.",
+                "줄 7",
+                "행 8\n\t행 8.5",
+                "worktree (uncommitted changes)",
+            ),
+        ] {
+            let end = select_lines(&mut rt, (first, 0), (last, 0));
+            let path = path_of(&rt, other, 0);
+            let (x, y) = point(&mut rt, &path, 3);
+            rt.pointer_move(x, y);
+            frames(&mut rt);
+            assert_eq!(ctrl_c(&mut rt).as_deref(), Some(text));
+            let reference = ctrl_shift_c(&mut rt).expect("a reference");
+            starts(&reference, &format!("a.txt:7-8 in {version}\n"));
+            assert_eq!(refer(&mut rt, end).as_ref(), Some(&reference));
+        }
+    }
 }
 
 #[test]

@@ -10,11 +10,11 @@ Nunjari는 [Rune 원본](https://github.com/anomalyco/rune)의 `dev`에 필요�
 | 구분 | 커밋 또는 태그 |
 | --- | --- |
 | 원본 기준 커밋 | `fe9b5cfd5409a32d66958d3ecad4645197ae2c75` |
-| Nunjari에서 사용하는 커밋 | `c971c8c813e9f57c35d9ec7736164c8be8fbc8bf` |
-| 보존 태그 | `nunjari-c971c8c81` |
+| Nunjari에서 사용하는 커밋 | `4ef93af7f315938b02094a8a584d1caf1d66d115` |
+| 보존 태그 | `nunjari-4ef93af7f` |
 
 Rune 저장소에서 `upstream`은 원본, `origin`은 포크입니다. `origin/dev`는
-원본을 따라갑니다. 아래 네 커밋은 위에서부터 차례로 적용했습니다.
+원본을 따라갑니다. 아래 다섯 커밋은 위에서부터 차례로 적용했습니다.
 
 ## 포크에 남겨 둔 변경
 
@@ -24,6 +24,7 @@ Rune 저장소에서 `upstream`은 원본, `origin`은 포크입니다. `origin/
 | `d17b8f016` | [한글을 어절 단위로 줄바꿈](https://github.com/anomalyco/rune/issues/12025)할 수 있게 합니다. | 어절과 글자 중 선택한 기준이 적용되고 일본어와 중국어의 줄바꿈이 그대로인지 확인합니다. 원본 API가 다르면 Nunjari의 호출부도 바꿉니다. |
 | `cfef9e9d6` | Windows에서 보조 창이 받은 닫기 요청을 앱 창에 전달합니다. | 최소화한 창을 다른 프로그램에서 닫았을 때 앱이 종료되고 다시 열면 탭과 읽던 위치가 복원되는지 확인합니다. |
 | `c971c8c81` | 두 가상 목록의 순서가 바뀌어도 [그리기 캐시](https://github.com/anomalyco/rune/issues/11867)를 올바르게 갱신하도록 슬롯 번호를 정렬합니다. | 두 목록의 순서를 바꾸고 스크롤한 뒤 각 목록의 캐시 키가 맞는지 확인합니다. Nunjari의 탭 이동 테스트도 디버그와 릴리스에서 실행합니다. |
+| `4ef93af7f` | diff에서 마우스 단추를 누른 쪽을 기준으로 텍스트를 선택합니다. 반대쪽 줄로 포인터를 옮겨도 선택이 유지됩니다. | 합쳐 보기와 나눠 보기에서 추가한 줄과 삭제한 줄을 번갈아 선택합니다. 일반 복사와 참조 복사가 모두 되고, 화면 밖의 줄까지 선택해도 양쪽 내용이 섞이지 않는지 확인합니다. |
 
 BibTeX 구문 강조는 포크에서 따로 고치지 않습니다.
 [PR #12028](https://github.com/anomalyco/rune/pull/12028)이 원본에 병합되면
@@ -56,6 +57,8 @@ BibTeX 구문 강조는 포크에서 따로 고치지 않습니다.
    cargo test --locked -p rune --test runtime_paint keep::scan::clean_spans_tests
    cargo test --locked -p rune-text --lib hangul_words_tests
    cargo test --locked -p rune-window --features windows --lib wm_close_on_helper_window
+   cargo test --locked -p rune-kit-core --lib diff::
+   cargo test --locked -p rune --test runtime_scroll_sel_web selection::
    ```
 
 5. 검증한 커밋에 새 보존 태그를 만들고 먼저 포크에 푸시합니다. 포크의
