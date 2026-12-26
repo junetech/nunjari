@@ -21,15 +21,31 @@ I also want to keep documents open all day without draining my battery.
 
 Nunjari is **read-only by design**.
 
+![Copy reference for two selected lines in a Git diff beside the rendered README](assets/screenshots/copy-reference-diff.png)
+
 ## Features
 
 ### Read what AI wrote
 
 - Follow uncommitted Git changes as you work.
-- Select text and copy a reference to share with your AI agent.
 - Read code with syntax highlighting.
 - Open two files side by side.
 - When a file changes, Nunjari reloads it and keeps your place.
+
+### Point out what you mean
+
+Select text and press `Ctrl+Shift+C`, or right-click the selection and choose **Copy reference**.
+
+Nunjari copies the file path, the location of your selection, and a short excerpt. Use `Ctrl+C` to copy just the text.
+
+Paste the reference into your AI agent's chat along with your question.
+
+```text
+Why did you choose 80 and 40?
+
+src/reference.rs:22-23 in worktree (uncommitted changes)
+Text: "const WHOLE: usize = 80; const PART: usize = 40;"
+```
 
 ### Stay light
 
@@ -49,6 +65,17 @@ Nunjari does almost nothing when idle.
 - Switch between Markdown source and its rendered view.
 - Select and search for text in PDFs.
 - `Ctrl`-click to jump between TeX and PDF with SyncTeX.
+
+![Copy reference for a paragraph in a PDF beside its TeX source](assets/screenshots/copy-reference-pdf.png)
+
+For PDFs, **Copy reference** includes the page number and the coordinates of the selected text.
+
+```text
+Can you make this paragraph more concise?
+
+samples/turned.pdf, page 1, upper, bbox=(0.1190,0.2877,0.8810,0.3497)
+Text: "A small workshop makes eight pieces of" … "It is wide, so it is printed sideways."
+```
 
 ### Navigation and preferences
 
