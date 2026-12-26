@@ -1,14 +1,20 @@
 //! Translate only comments and images in the rendered view. Source view and search
 //! continue to use the file as read.
 use std::fmt::Write;
+use std::iter::Peekable;
 use std::ops::Range;
 use std::rc::Rc;
 
-use rune_markdown::{Event, Options, Parser, Tag};
+use rune_markdown::{Event, Options, Parser, Tag, TagEnd};
 
 /// Keep attribute values out of Markdown link syntax. The image callback looks up
 /// the actual source at draw time, so changing the theme needs no new parse.
 const PREFIX: &str = "nunjari-image:";
+
+/// Elements that only place an image or link it. Around an image, their tags are hidden.
+const AROUND: [&str; 12] = [
+    "a", "center", "div", "figure", "h1", "h2", "h3", "h4", "h5", "h6", "p", "span",
+];
 
 #[derive(Default)]
 pub(super) struct Preview {
@@ -24,54 +30,43 @@ struct Edit {
 
 impl Preview {
     pub fn new(source: &str) -> Self {
-        let mut result = Self::default();
+        let result = Self::default();
         // Most documents need neither a second parse nor a copy of the source.
         if !source.split('<').skip(1).any(|s| {
             s.starts_with("!--") || s.get(..3).is_some_and(|n| n.eq_ignore_ascii_case("img"))
         }) {
             return result;
         }
-        let mut images = Vec::new();
-        let mut from = 0;
-        let tags = html_ranges(source);
-        for (i, span) in tags.iter().enumerate() {
-            if span.start < from {
-                continue;
+        let (tags, blocks) = read_html(source);
+        let mut writer = Writer {
+            source,
+            from: 0,
+            preview: result,
+            images: Vec::new(),
+        };
+        let mut hidden = hidden(source, &tags).into_iter().peekable();
+        for block in &blocks {
+            while let Some((span, image)) = hidden.next_if(|h| h.0.start < block.span.start) {
+                writer.copy(span.start);
+                writer.hide(span.end, image);
             }
-            let mut original = span.clone();
-            let raw = &source[span.clone()];
-            let image = if raw.starts_with("<!--") {
-                None
-            } else if let Some((pic, alt, end)) = picture(source, &tags[i..]) {
-                original.end = end;
-                Some((pic, alt))
-            } else {
-                continue;
-            };
-            result.body.push_str(&source[from..original.start]);
-            let start = result.body.len();
-            if let Some((pic, alt)) = image {
-                result.body.push_str("![");
-                for ch in alt.chars() {
-                    if ch.is_ascii_punctuation() {
-                        result.body.push('\\');
-                    }
-                    result.body.push(if ch.is_control() { ' ' } else { ch });
-                }
-                write!(result.body, "]({PREFIX}{})", images.len()).unwrap();
-                images.push(pic);
+            // The last picture can end in this block.
+            if writer.from < block.span.end
+                && (writer.from > block.span.start
+                    || hidden.peek().is_some_and(|h| h.0.start < block.span.end))
+            {
+                writer.block(block, &mut hidden);
             }
-            from = original.end;
-            result.edits.push(Edit {
-                original,
-                preview: start..result.body.len(),
-            });
         }
-        if !result.edits.is_empty() {
-            result.body.push_str(&source[from..]);
+        for (span, image) in hidden {
+            writer.copy(span.start);
+            writer.hide(span.end, image);
         }
-        result.images = images.into();
-        result
+        if !writer.preview.edits.is_empty() {
+            writer.copy(source.len());
+        }
+        writer.preview.images = writer.images.into();
+        writer.preview
     }
 
     pub fn body<'a>(&'a self, original: &'a str) -> &'a str {
@@ -97,13 +92,201 @@ impl Preview {
     }
 }
 
-/// Rune distinguishes HTML from escaped text, code spans and fenced code. It
-/// emits whole blocks for raw HTML, so tokenize their contents separately.
-fn html_ranges(source: &str) -> Vec<Range<usize>> {
+type Hidden<'a> = (Range<usize>, Option<(Picture, &'a str)>);
+
+struct Writer<'a> {
+    source: &'a str,
+    /// The source before this byte is written or hidden.
+    from: usize,
+    preview: Preview,
+    images: Vec<Picture>,
+}
+
+impl Writer<'_> {
+    fn copy(&mut self, to: usize) {
+        self.preview.body.push_str(&self.source[self.from..to]);
+        self.from = to;
+    }
+
+    fn replace(&mut self, to: usize, text: &str) {
+        if self.from == to && text.is_empty() {
+            return;
+        }
+        let start = self.preview.body.len();
+        self.preview.body.push_str(text);
+        self.preview.edits.push(Edit {
+            original: self.from..to,
+            preview: start..self.preview.body.len(),
+        });
+        self.from = to;
+    }
+
+    fn hide(&mut self, to: usize, image: Option<(Picture, &str)>) {
+        let mut link = String::new();
+        if let Some((pic, alt)) = image {
+            link.push_str("![");
+            for ch in alt.chars() {
+                if ch.is_ascii_punctuation() {
+                    link.push('\\');
+                }
+                link.push(if ch.is_control() { ' ' } else { ch });
+            }
+            write!(link, "]({PREFIX}{})", self.images.len()).unwrap();
+            self.images.push(pic);
+        }
+        self.replace(to, &link);
+    }
+
+    /// Markdown is not read inside an HTML block, so an image needs a paragraph instead.
+    /// Escape the rest of the block, because its text is not Markdown.
+    fn block<'a>(
+        &mut self,
+        block: &Block,
+        hidden: &mut Peekable<impl Iterator<Item = Hidden<'a>>>,
+    ) {
+        let source = self.source;
+        if self.from < block.span.start {
+            self.copy(block.span.start);
+        }
+        let mut before = Before::Nothing;
+        let mut at = self.from;
+        for line in &block.lines {
+            // A comment or picture can end in a later line.
+            at = at.max(line.start);
+            while at < line.end {
+                if let Some((span, image)) = hidden.next_if(|h| h.0.start <= at) {
+                    at = span.end;
+                    if image.is_some() {
+                        let gap = self.gap(block, before, true);
+                        self.replace(span.start, &gap);
+                        self.hide(span.end, image);
+                        before = Before::Image;
+                    }
+                    continue;
+                }
+                let ch = source[at..].chars().next().unwrap();
+                if !ch.is_ascii_whitespace() {
+                    let gap = self.gap(block, before, false);
+                    // Keep plain spaces, so that they are copied and not changed.
+                    if gap == " " && source[self.from..at].bytes().all(|b| b == b' ') {
+                        self.copy(at);
+                    } else {
+                        self.replace(at, &gap);
+                    }
+                    let end = at + ch.len_utf8();
+                    if ch.is_ascii_punctuation() {
+                        // Not a backslash, because `\[` and `\(` start a formula.
+                        self.replace(end, &format!("&#{};", u32::from(ch)));
+                    } else {
+                        self.copy(end);
+                    }
+                    before = Before::Text;
+                } else if before == Before::Text || before == Before::Space {
+                    before = match ch {
+                        '\n' | '\r' => Before::Break,
+                        _ => Before::Space,
+                    };
+                }
+                at += ch.len_utf8();
+            }
+        }
+        // The last line break stays, so that the blocks around this one stay apart.
+        let end = source[..block.span.end]
+            .trim_end_matches(['\r', '\n'])
+            .len();
+        if self.from < end {
+            self.replace(end, "");
+        }
+    }
+
+    fn gap(&self, block: &Block, before: Before, is_image: bool) -> String {
+        match before {
+            Before::Nothing => {
+                // An HTML block can follow a paragraph directly. A paragraph needs an empty line.
+                let start = self.source[..block.span.start]
+                    .rfind('\n')
+                    .map_or(0, |i| i + 1);
+                let marks = &self.source[start..block.span.start];
+                let is_mark = |c: char| c == '>' || c.is_ascii_whitespace();
+                let last = self.source[..start].lines().next_back();
+                if marks.chars().all(is_mark) && last.is_some_and(|l| !l.chars().all(is_mark)) {
+                    format!("\n{marks}")
+                } else {
+                    String::new()
+                }
+            }
+            // Rune draws an image on a line of its own.
+            Before::Break if !is_image => "\\\n".to_owned(),
+            Before::Space if !is_image => " ".to_owned(),
+            _ => String::new(),
+        }
+    }
+}
+
+/// What a block has in front of the next text or image.
+#[derive(Clone, Copy, PartialEq)]
+enum Before {
+    Nothing,
+    Image,
+    Text,
+    Space,
+    Break,
+}
+
+/// Comments, pictures, and the tags around pictures, in the order of the source.
+fn hidden<'a>(source: &'a str, tags: &[Range<usize>]) -> Vec<Hidden<'a>> {
+    let mut found = Vec::new();
+    // For each element, its open tags and the number of pictures before them.
+    let mut open: [Vec<(Range<usize>, usize)>; AROUND.len()] = Default::default();
+    let mut pictures = 0;
+    let mut from = 0;
+    for (i, span) in tags.iter().enumerate() {
+        if span.start < from {
+            continue;
+        }
+        let raw = &source[span.clone()];
+        if raw.starts_with("<!--") {
+            found.push((span.clone(), None));
+        } else if let Some((pic, alt, end)) = picture(source, &tags[i..]) {
+            found.push((span.start..end, Some((pic, alt))));
+            pictures += 1;
+            from = end;
+        } else {
+            let name = raw.trim_matches(['<', '/', '>']).split_ascii_whitespace();
+            let name = name.into_iter().next().unwrap_or_default();
+            let Some(n) = AROUND.iter().position(|a| a.eq_ignore_ascii_case(name)) else {
+                continue;
+            };
+            if !raw.starts_with("</") {
+                open[n].push((span.clone(), pictures));
+            } else if let Some((start, before)) = open[n].pop()
+                && before < pictures
+            {
+                found.push((start, None));
+                found.push((span.clone(), None));
+            }
+        }
+    }
+    found.sort_by_key(|h| h.0.start);
+    found
+}
+
+struct Block {
+    span: Range<usize>,
+    /// The text of the block without the marks of the quotes and lists around it.
+    lines: Vec<Range<usize>>,
+}
+
+/// Finds the comments and tags, and the HTML blocks they can be in. Rune distinguishes
+/// HTML from escaped text, code spans and fenced code. It emits whole blocks for raw
+/// HTML, so tokenize their contents separately.
+fn read_html(source: &str) -> (Vec<Range<usize>>, Vec<Block>) {
     let options =
         Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TABLES | Options::ENABLE_TASKLISTS;
     let mut tags = Vec::new();
-    for (event, span) in Parser::new_ext(source, options).into_offset_iter() {
+    let mut blocks = Vec::new();
+    let mut events = Parser::new_ext(source, options).into_offset_iter();
+    while let Some((event, span)) = events.next() {
         match event {
             Event::InlineHtml(_) => tags.push(span),
             Event::Start(Tag::HtmlBlock) => {
@@ -125,11 +308,17 @@ fn html_ranges(source: &str) -> Vec<Range<usize>> {
                         tags.push(span.start + local.start..span.start + local.end);
                     }
                 }
+                let lines = events
+                    .by_ref()
+                    .take_while(|(e, _)| !matches!(e, Event::End(TagEnd::HtmlBlock)))
+                    .map(|(_, range)| range)
+                    .collect();
+                blocks.push(Block { span, lines });
             }
             _ => {}
         }
     }
-    tags
+    (tags, blocks)
 }
 
 /// Accept a standalone img, or a complete picture containing sources and one img.
@@ -305,6 +494,87 @@ mod tests {
             Picture::source(&preview.images, "normal.png", false),
             "normal.png"
         );
+    }
+
+    #[test]
+    fn hides_the_tags_around_an_image() {
+        let image = "![logo](nunjari-image:0)";
+        for (doc, expected) in [
+            (
+                "<p align=\"center\">\n    <img src=a alt=logo width=200>\n</p>\n\nEnd",
+                "IMAGE\n\nEnd",
+            ),
+            (
+                "<div><a href=\"https://example.org\">\n<picture>\n<img src=a alt=logo>\n</picture>\n</a></div>",
+                "IMAGE",
+            ),
+            ("<H1><img src=a alt=logo> Name</H1>\n", "IMAGEName\n"),
+            (
+                "See <a href=x><img src=a alt=logo></a> end",
+                "See IMAGE end",
+            ),
+            (
+                "<div>\n\n<img src=a alt=logo>\n\n# Title\n\n</div>",
+                "\n\nIMAGE\n\n# Title\n\n",
+            ),
+            // The image does not join the paragraph above it or leave the quote or list.
+            ("text\n<p><img src=a alt=logo></p>", "text\n\nIMAGE"),
+            (
+                "> text\n> <p>\n> <img src=a alt=logo>\n> </p>\n",
+                "> text\n> \n> IMAGE\n",
+            ),
+            (
+                "- a\n\n  <p>\n  <img src=a alt=logo>\n  </p>\n- b",
+                "- a\n\n  IMAGE\n- b",
+            ),
+            // Other tags, and tags that are not a pair around the image.
+            (
+                "<details>\n<img src=a alt=logo>\n</details>",
+                "<details>IMAGE</details>",
+            ),
+            ("<p>one</p> <img src=a alt=logo>", "<p>one</p>IMAGE"),
+            ("Use <p>. <img src=a alt=logo>", "Use <p>. IMAGE"),
+        ] {
+            let preview = Preview::new(doc);
+            let body = decoded(preview.body(doc));
+            assert_eq!(body, expected.replace("IMAGE", image), "{doc}");
+        }
+    }
+
+    /// The text without the character references for punctuation.
+    fn decoded(body: &str) -> String {
+        let mut text = body.to_owned();
+        for c in (0..128u8)
+            .map(char::from)
+            .filter(char::is_ascii_punctuation)
+        {
+            text = text.replace(&format!("&#{};", u32::from(c)), &c.to_string());
+        }
+        text
+    }
+
+    #[test]
+    fn does_not_read_the_rest_of_an_html_block_as_markdown() {
+        for (doc, expected) in [
+            ("<!-- c --># Title", "# Title"),
+            ("<!-- c -->    text", "text"),
+            ("<!-- a\n\n`b` [c](d)\n\ne --> f\n\ng", "f\n\ng"),
+            (
+                "<div>\n<!-- c\nd -->\n    *a*  <b>b</b>\n1. [e](f)\n</div>\n\n*g*",
+                "<div>\\\n*a*  <b>b</b>\\\n1. [e](f)\\\n</div>\n\n*g*",
+            ),
+        ] {
+            let preview = Preview::new(doc);
+            let body = preview.body(doc);
+            assert_eq!(decoded(body), expected, "{doc}");
+            // The text of HTML has no marks of Markdown.
+            let html = body.split("\n\n").next().unwrap();
+            assert!(!html.contains(['*', '[', '<', '`']), "{body}");
+            // Every letter leads back to itself in the file.
+            for (i, c) in body.char_indices().filter(|c| c.1.is_alphabetic()) {
+                assert!(doc[preview.original(i)..].starts_with(c), "{doc}: {i}");
+            }
+        }
     }
 
     #[test]

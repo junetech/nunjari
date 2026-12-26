@@ -617,11 +617,11 @@ fn a_reference_to_rendered_markdown_has_the_lines_of_the_file() {
 fn a_markdown_reference_keeps_source_lines_after_html() {
     let dir = TempDir::new("reference html");
     let path = dir.0.join("a.md");
-    let doc = "<!-- first\nhidden -->\n\n<picture>\n<source srcset='icon.png'>\n<img src='base.png'>\n</picture>\n\n# 여기\n\n가<!-- hidden -->나\n";
+    let doc = "<!-- first\nhidden -->\n\n<picture>\n<source srcset='icon.png'>\n<img src='base.png'>\n</picture>\n\n# 여기\n\n가<!-- hidden -->나\n\n<div align='center'>\n  <img src='base.png'>\n  <b>*다* \\[라\\] (마)</b>\n  바\n</div>\n";
     std::fs::write(&path, doc).unwrap();
     let (mut rt, _rx) = open(&[&path], &dir.0.join("session.json"));
     frames(&mut rt);
-    for (text, line) in [("여기", 9), ("가나", 11)] {
+    for (text, line) in [("여기", 9), ("가나", 11), ("<b>*다* \\[라\\] (마)</b>", 15)] {
         let path_on_screen = path_of(&rt, text, 0);
         select(&mut rt, &path_on_screen, 0..text.len());
         assert_eq!(ctrl_c(&mut rt).as_deref(), Some(text));
