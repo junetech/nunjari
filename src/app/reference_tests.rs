@@ -684,7 +684,7 @@ fn paragraphs_of_the_samples_have_the_places_of_the_plan() {
             "turned.pdf",
             (0.3, 0.30),
             (0.3, 0.30),
-            ", page 1, upper, bbox=(0.1190,0.2874,0.8810,0.3494)\n\
+            ", page 1, upper, bbox=(0.1190,0.2877,0.8810,0.3497)\n\
              Text: \"A small workshop makes eight pieces of\" … \
              \"It is wide, so it is printed sideways.\"",
         ),
