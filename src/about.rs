@@ -11,9 +11,9 @@ use crate::session::replace;
 
 pub const REPOSITORY: &str = env!("CARGO_PKG_REPOSITORY");
 /// The commit that the program was built from, from `build.rs`. Empty without a Git repository.
-const COMMIT: &str = env!("NATJANG_COMMIT");
+const COMMIT: &str = env!("NUNJARI_COMMIT");
 /// `true` if the source differed from that commit.
-const CHANGED: &str = env!("NATJANG_CHANGED");
+const CHANGED: &str = env!("NUNJARI_CHANGED");
 const LICENSE: &str = include_str!("../LICENSE");
 /// `tools/notices.py` writes this file.
 const NOTICES: &str = include_str!("../THIRD-PARTY-NOTICES.txt");
@@ -29,10 +29,10 @@ fn build() -> Option<String> {
     })
 }
 
-/// Write the license of Natjang and those of the works in it to a file in `folder`, for a tab.
+/// Write the license of Nunjari and those of the works in it to a file in `folder`, for a tab.
 pub fn write_licenses(folder: &Path) -> std::io::Result<std::path::PathBuf> {
     let file = folder.join(LICENSES_FILE);
-    let all = format!("Natjang\n\n{LICENSE}\n{NOTICES}");
+    let all = format!("Nunjari\n\n{LICENSE}\n{NOTICES}");
     if !std::fs::read(&file).is_ok_and(|held| held == all.as_bytes()) {
         replace(&file, &all)?;
     }
@@ -71,7 +71,7 @@ pub fn view(settings: Option<&Path>, k: &Kit) -> El {
         .radius(8.0)
         .fill(k.c.bg_base)
         .modal_tx(true, App::choose_nothing)
-        .child(text("Natjang").font(k.ty.body_medium).color(k.c.text_base))
+        .child(text("Nunjari").font(k.ty.body_medium).color(k.c.text_base))
         .child(quiet(language::version(env!("CARGO_PKG_VERSION"))))
         .children(build().map(quiet))
         .child(quiet(language::licensed().to_owned()))
@@ -117,7 +117,7 @@ mod tests {
         // with "(*)" if the package occurs again.
         let tree = String::from_utf8(tree.stdout).unwrap();
         let used: BTreeSet<String> = (tree.lines())
-            .filter(|line| !line.is_empty() && !line.starts_with("natjang "))
+            .filter(|line| !line.is_empty() && !line.starts_with("nunjari "))
             .map(|line| {
                 let mut words = line.split(' ');
                 let (name, version) = (words.next().unwrap(), words.next().unwrap());

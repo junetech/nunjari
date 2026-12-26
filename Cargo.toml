@@ -1,12 +1,16 @@
 [package]
-name = "natjang"
+name = "nunjari"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.99"
 license = "MIT"
-repository = "https://github.com/junetech/natjang"
+repository = "https://github.com/junetech/nunjari"
 description = "A read-only document viewer designed to minimize idle power consumption"
 publish = false
+
+[[bin]]
+name = "nunj"
+path = "src/main.rs"
 
 [dependencies]
 flate2 = "1.1"
@@ -15,7 +19,7 @@ hayro = { git = "https://github.com/LaurenzV/hayro", rev = "b2a41ae0ee82d0c7bc4e
 # It caches formula images to reduce idle CPU use, supports Korean word wrapping, and lets other
 # programs close a minimized window.
 #
-# Enable only the Rune features that Natjang needs on Windows. This excludes developer tools,
+# Enable only the Rune features that Nunjari needs on Windows. This excludes developer tools,
 # media playback, and spell checking. Keep the default image formats except Lottie.
 rune = { git = "https://github.com/junetech/rune", rev = "cfef9e9d68ee463607e96085f2dda12176c432a4", default-features = false, features = [
     "a11y-tree",
@@ -56,7 +60,7 @@ win32job = "2.1.0"
 windows = { version = "0.62", features = ["Win32_System_Com", "Win32_System_Registry", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 windows-registry = "0.6"
 # Pin zune-jpeg to 0.5.17 because this revision of hayro fails to compile with 0.5.19.
-# Natjang does not call zune-jpeg directly.
+# Nunjari does not call zune-jpeg directly.
 zune-jpeg = { version = "=0.5.17", default-features = false }
 
 [dev-dependencies]

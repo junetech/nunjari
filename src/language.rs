@@ -175,11 +175,11 @@ texts! {
     path_not_written() "파일 경로에 텍스트로 적을 수 없는 문자가 있습니다.", "The path of the file has characters that cannot be written as text.";
 
     // About this program.
-    about() "Natjang 정보", "About Natjang";
+    about() "Nunjari 정보", "About Nunjari";
     version(number: &str) "버전 {number}", "Version {number}";
     built_from(commit: &str) "커밋 {commit}에서 빌드했습니다.", "Built from commit {commit}.";
     built_after(commit: &str) "커밋 {commit}에 커밋하지 않은 변경을 더해 빌드했습니다.", "Built from commit {commit} with uncommitted changes.";
-    licensed() "Natjang은 MIT 라이선스로 배포합니다.", "Natjang is distributed under the MIT License.";
+    licensed() "Nunjari는 MIT 라이선스로 배포합니다.", "Nunjari is distributed under the MIT License.";
     settings_at(path: &str) "설정 파일: {path}", "Settings file: {path}";
     open_repository() "GitHub 저장소 열기", "Open GitHub repository";
     show_licenses() "라이선스 보기", "Show licenses";

@@ -1,4 +1,4 @@
-"""Write THIRD-PARTY-NOTICES.txt: the licenses of everything that natjang.exe contains.
+"""Write THIRD-PARTY-NOTICES.txt: the licenses of everything that nunj.exe contains.
 
 Run this from anywhere after Cargo.lock changes:
 
@@ -162,7 +162,7 @@ def main():
     lines = [
         "Third-party notices",
         "",
-        "natjang.exe is built from the works below. Their license texts follow the list.",
+        "nunj.exe is built from the works below. Their license texts follow the list.",
         "tools/notices.py wrote this file from Cargo.lock. Do not edit it by hand.",
         "",
         f"Packages ({count})",

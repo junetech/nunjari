@@ -266,7 +266,7 @@ impl Server {
             .stderr(Stdio::null())
             .spawn()
             .ok()?;
-        ssh::end_with_natjang(&child);
+        ssh::end_with_nunjari(&child);
         let input = child.stdin.take();
         let output = child.stdout.take()?;
         let server = self.clone();

@@ -49,7 +49,7 @@ pub fn run(host: &str, script: &str, args: &[&str]) -> Result<Finished, String> 
         .stderr(Stdio::piped())
         .spawn()
         .and_then(|child| {
-            end_with_natjang(&child);
+            end_with_nunjari(&child);
             child.wait_with_output()
         })
         .map_err(|e| crate::language::ssh_not_started(&e.to_string()))?;
@@ -88,8 +88,8 @@ pub struct Finished {
     pub error: String,
 }
 
-/// Makes Windows end `child` when Natjang ends, even if Natjang is stopped by force.
-pub fn end_with_natjang(child: &Child) {
+/// Makes Windows end `child` when Nunjari ends, even if Nunjari is stopped by force.
+pub fn end_with_nunjari(child: &Child) {
     static JOB: OnceLock<Option<Job>> = OnceLock::new();
     let job = JOB.get_or_init(|| {
         let mut limits = ExtendedLimitInfo::new();

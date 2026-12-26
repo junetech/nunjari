@@ -1212,9 +1212,9 @@ pub mod tests {
     }
 
     #[test]
-    #[ignore = "reads the PDF that NATJANG_PDF names, and the .tex files in its folder and below"]
+    #[ignore = "reads the PDF that NUNJARI_PDF names, and the .tex files in its folder and below"]
     fn words_of_another_document_lead_to_their_lines_and_back() {
-        let pdf = std::path::PathBuf::from(std::env::var("NATJANG_PDF").unwrap());
+        let pdf = std::path::PathBuf::from(std::env::var("NUNJARI_PDF").unwrap());
         let mut folders = vec![pdf.parent().unwrap().to_owned()];
         let mut sources = Vec::new();
         while let Some(folder) = folders.pop() {

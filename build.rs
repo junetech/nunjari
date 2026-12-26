@@ -3,8 +3,12 @@ use std::process::Command;
 fn main() -> std::io::Result<()> {
     // Keep Light first so Explorer uses it for the executable.
     let mut resources = winresource::WindowsResource::new();
+    resources
+        .set("ProductName", "Nunjari")
+        .set("FileDescription", "Nunjari")
+        .set("OriginalFilename", "nunj.exe");
     for (id, theme) in [("1", "light"), ("2", "dark")] {
-        let path = format!("assets/icons/natjang-{theme}.ico");
+        let path = format!("assets/icons/nunjari-{theme}.ico");
         println!("cargo:rerun-if-changed={path}");
         resources.set_icon_with_id(&path, id);
     }
@@ -35,8 +39,8 @@ fn tell_the_commit() {
     let commit = git(&["rev-parse", "--short=8", "HEAD"]).unwrap_or_default();
     let status = git(&[&["status", "--porcelain", "--"], &SOURCES[..]].concat());
     let changed = status.is_some_and(|s| !s.is_empty());
-    println!("cargo:rustc-env=NATJANG_COMMIT={commit}");
-    println!("cargo:rustc-env=NATJANG_CHANGED={changed}");
+    println!("cargo:rustc-env=NUNJARI_COMMIT={commit}");
+    println!("cargo:rustc-env=NUNJARI_CHANGED={changed}");
     for path in SOURCES {
         println!("cargo:rerun-if-changed={path}");
     }

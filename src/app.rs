@@ -130,7 +130,7 @@ enum Aim {
     Page { line: usize, pdf: Option<u64> },
 }
 
-/// What is open over the document area: a searchable picker, or information about Natjang.
+/// What is open over the document area: a searchable picker, or information about Nunjari.
 enum Panel {
     Files(Files),
     Fonts(Fonts),
@@ -361,10 +361,10 @@ impl App {
         }
     }
 
-    /// Show the licenses of Natjang and of the works in it, in a tab.
+    /// Show the licenses of Nunjari and of the works in it, in a tab.
     pub fn show_licenses(&mut self, tx: &mut Tx) {
         self.close_panel();
-        // Next to the session file, where Natjang keeps its own data.
+        // Next to the session file, where Nunjari keeps its own data.
         let folder = self.store.as_ref().and_then(|s| s.parent());
         let folder = folder.ok_or_else(|| std::io::Error::other("LOCALAPPDATA"));
         match folder.and_then(about::write_licenses) {
@@ -373,7 +373,7 @@ impl App {
         }
     }
 
-    /// Natjang reads the file again when the user comes back to its window.
+    /// Nunjari reads the file again when the user comes back to its window.
     fn edit_settings(&mut self) {
         let (Some(kept), Some(wake)) = (&mut self.kept, &self.wake) else {
             return;
@@ -1273,7 +1273,7 @@ impl App {
     }
 }
 
-/// Handle paths from another instance of Natjang.
+/// Handle paths from another instance of Nunjari.
 pub fn on_open_args(s: &mut App, launch: LaunchArgs, tx: &mut Tx) {
     let folder = launch.cwd();
     let paths = launch.args().iter().map(|a| Location::parse(a, folder));
@@ -1326,8 +1326,8 @@ pub fn poll(s: &mut App, _: f64, tx: &mut Tx) -> bool {
     let drawn = s.math.changed();
     let refused = s.poll_editor();
     let title = match s.here().shown() {
-        Some(tab) => format!("{} - Natjang", title(tab)),
-        None => "Natjang".to_owned(),
+        Some(tab) => format!("{} - Nunjari", title(tab)),
+        None => "Nunjari".to_owned(),
     };
     if s.title != title {
         tx.set_title(title.as_str());
@@ -1954,8 +1954,8 @@ pub mod tests {
     #[test]
     #[ignore = "prints timings"]
     fn times_a_large_file() {
-        let path = std::env::var("NATJANG_LARGE")
-            .expect("Set NATJANG_LARGE to the path of a large text file.");
+        let path = std::env::var("NUNJARI_LARGE")
+            .expect("Set NUNJARI_LARGE to the path of a large text file.");
         let start = std::time::Instant::now();
         let (mut rt, rx) = open(Path::new(&path));
         run(&mut rt, &rx, 1);
@@ -2102,7 +2102,7 @@ pub mod tests {
         assert!((after[1] - before).abs() < 150.0, "{before:?} {after:?}");
     }
 
-    /// Starts Natjang with the session in `store`, as `main` does.
+    /// Starts Nunjari with the session in `store`, as `main` does.
     pub(super) fn begin(store: &Path, start: Vec<Location>) -> (Runtime<App>, Receiver<()>) {
         let (tx, rx) = channel();
         let settings = settings::Store::open(store.with_file_name("settings.json"));
@@ -2502,7 +2502,7 @@ pub mod tests {
         let settings = store.with_file_name("settings.json");
         for part in [
             env!("CARGO_PKG_VERSION"),
-            env!("NATJANG_COMMIT"),
+            env!("NUNJARI_COMMIT"),
             settings.to_str().unwrap(),
         ] {
             assert!(shown.contains(part), "{part}: {shown}");
@@ -2519,7 +2519,7 @@ pub mod tests {
         assert!(rt.state.panel.is_none());
         assert_eq!(names(&rt.state), ["licenses.txt"]);
         let written = std::fs::read_to_string(dir.0.join("licenses.txt")).unwrap();
-        assert!(written.starts_with("Natjang\n\nMIT License"));
+        assert!(written.starts_with("Nunjari\n\nMIT License"));
         assert!(written.contains("- hayro ") && written.contains("SIL OPEN FONT LICENSE"));
         // The tab comes back when the app starts again.
         drop(rt);
@@ -2560,7 +2560,7 @@ pub mod tests {
         let place = |rt: &Runtime<App>| rt.state.here().shown().unwrap().place();
         let schema = || {
             let schema = std::fs::read_to_string(dir.0.join("settings.schema.json"));
-            schema.unwrap().contains("Natjang 설정")
+            schema.unwrap().contains("Nunjari 설정")
         };
         // The search bar covers the lines before this one.
         let before = Place::Line(302);
@@ -2717,7 +2717,7 @@ pub mod tests {
         let path = dir.0.join("a.md");
         std::fs::write(
             &path,
-            "명령 `natjang.exe`는 문서를 열고 `a.rs`와`b.rs`를 함께 보여 준다.\n",
+            "명령 `nunj.exe`는 문서를 열고 `a.rs`와`b.rs`를 함께 보여 준다.\n",
         )
         .unwrap();
         let (mut rt, rx) = begin(&store, vec![Location::Local(path)]);
@@ -2807,7 +2807,7 @@ pub mod tests {
         assert_eq!(rt.state.settings.code.now, 12.0);
         rt.frame(0.1);
         assert_eq!(rt.font_families().1, "\"Courier New\", ui-monospace");
-        // Invalid JSON leaves the current settings intact. Natjang backs up the invalid file
+        // Invalid JSON leaves the current settings intact. Nunjari backs up the invalid file
         // before saving.
         edit(&mut rt, "{\"theme\": dark}");
         assert!(says(&rt, "1번째 줄"), "{:?}", rt.state.notice);
@@ -3592,7 +3592,7 @@ pub mod tests {
     /// Sentences in Hangul, Han and Latin letters, quoted without a change from: 정동경, 「한국어
     /// 대역사전 외래어 연구」, 『한국학』 48-3 (2025), 166~204쪽, © 한국학중앙연구원,
     /// <https://doi.org/10.25024/ksq.48.3.202509.166>. They are under CC BY-ND 4.0
-    /// (<https://creativecommons.org/licenses/by-nd/4.0/>), not under the license of Natjang.
+    /// (<https://creativecommons.org/licenses/by-nd/4.0/>), not under the license of Nunjari.
     const QUOTED: [&str; 3] = [
         "이는 이 시기의 문헌에서 보이는 특징으로, 1908년에 간행된 池錫永의 『兒學編』에서 현대국어와 달리 [z]이 파찰음으로 음역되지 않은 것과 같은 양상을 띠고 있다.",
         "모든 사전에서 외래어로 음역된 서구어는 ‘opium’으로 ‘아편연’ 또는 ‘아편’으로 음역되었다.",
@@ -4119,8 +4119,8 @@ pub mod tests {
     #[test]
     #[ignore = "prints timings"]
     fn times_many_changes() {
-        let path = std::env::var("NATJANG_REPO")
-            .expect("Set NATJANG_REPO to the path of a Git worktree with changes.");
+        let path = std::env::var("NUNJARI_REPO")
+            .expect("Set NUNJARI_REPO to the path of a Git worktree with changes.");
         let start = std::time::Instant::now();
         let (mut rt, _rx) = open_changes(Path::new(&path));
         println!("changes on screen: {:?}", start.elapsed());

@@ -1,6 +1,6 @@
 Third-party notices
 
-natjang.exe is built from the works below. Their license texts follow the list.
+nunj.exe is built from the works below. Their license texts follow the list.
 tools/notices.py wrote this file from Cargo.lock. Do not edit it by hand.
 
 Packages (131)

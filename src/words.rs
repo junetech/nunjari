@@ -855,7 +855,7 @@ mod tests {
     #[ignore = "prints the text of a file"]
     fn prints_the_text() {
         let path =
-            std::env::var("NATJANG_PDF").expect("Set NATJANG_PDF to the path of a PDF file.");
+            std::env::var("NUNJARI_PDF").expect("Set NUNJARI_PDF to the path of a PDF file.");
         let pdf = Pdf::new(std::fs::read(path).unwrap()).ok().unwrap();
         let start = std::time::Instant::now();
         let cache = InterpreterCache::new();
@@ -863,7 +863,7 @@ mod tests {
             .filter_map(|i| Words::of(&pdf, i, &cache))
             .collect();
         let read = start.elapsed();
-        let query = std::env::var("NATJANG_QUERY").unwrap_or("dolor".to_owned());
+        let query = std::env::var("NUNJARI_QUERY").unwrap_or("dolor".to_owned());
         let start = std::time::Instant::now();
         let found: usize = pages.iter().map(|p| p.find(&query).len()).sum();
         let searched = start.elapsed();

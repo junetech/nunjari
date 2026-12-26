@@ -9,7 +9,7 @@ use crate::language::{self, Language};
 use crate::look::{Break, FONTS, SIZES, Size, Theme};
 use crate::session::replace;
 
-/// Editors use this schema to validate `settings.json`, and show its descriptions. Natjang writes both
+/// Editors use this schema to validate `settings.json`, and show its descriptions. Nunjari writes both
 /// files to the same directory.
 const SCHEMA_IN_KOREAN: &str = include_str!("settings.schema.ko.json");
 const SCHEMA_IN_ENGLISH: &str = include_str!("settings.schema.en.json");
@@ -174,7 +174,7 @@ fn read_size(value: &Value, own: Size) -> Option<Size> {
     })
 }
 
-/// Use `~/.config/natjang/settings.json` unless `XDG_CONFIG_HOME` specifies an absolute
+/// Use `~/.config/nunjari/settings.json` unless `XDG_CONFIG_HOME` specifies an absolute
 /// configuration directory.
 pub fn file() -> Option<PathBuf> {
     let named = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from);
@@ -182,7 +182,7 @@ pub fn file() -> Option<PathBuf> {
         Some(folder) => folder,
         None => std::env::home_dir()?.join(".config"),
     };
-    Some(folder.join("natjang").join("settings.json"))
+    Some(folder.join("nunjari").join("settings.json"))
 }
 
 /// Parsed settings, and what is wrong with the file.

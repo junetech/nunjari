@@ -444,7 +444,7 @@ pub mod tests {
             // Use a separate temporary directory for each concurrent test.
             static COUNT: AtomicUsize = AtomicUsize::new(0);
             let (id, n) = (std::process::id(), COUNT.fetch_add(1, Ordering::Relaxed));
-            let dir = std::env::temp_dir().join(format!("natjang-{name}-{id}-{n}"));
+            let dir = std::env::temp_dir().join(format!("nunjari-{name}-{id}-{n}"));
             std::fs::create_dir_all(&dir).unwrap();
             Self(dir)
         }

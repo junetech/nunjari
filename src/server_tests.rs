@@ -1,4 +1,4 @@
-//! Set `NATJANG_SERVER` to the SSH host name.
+//! Set `NUNJARI_SERVER` to the SSH host name.
 //! Run `cargo test --release --locked server -- --ignored`.
 //! The tests create temporary directories under `/tmp` on the server and remove them on exit.
 
@@ -37,11 +37,11 @@ impl Server {
     }
 
     fn with(turn: Box<dyn Any>) -> Self {
-        let host = std::env::var("NATJANG_SERVER")
-            .expect("Set NATJANG_SERVER to the SSH host name for these tests.");
-        let done = ssh::run(&host, "mktemp -d /tmp/natjang-test-XXXXXXXX", &[]).unwrap();
+        let host = std::env::var("NUNJARI_SERVER")
+            .expect("Set NUNJARI_SERVER to the SSH host name for these tests.");
+        let done = ssh::run(&host, "mktemp -d /tmp/nunjari-test-XXXXXXXX", &[]).unwrap();
         let folder = String::from_utf8(done.output).unwrap().trim().to_owned();
-        assert!(folder.starts_with("/tmp/natjang-test-"), "{}", done.error);
+        assert!(folder.starts_with("/tmp/nunjari-test-"), "{}", done.error);
         Server {
             host,
             folder,
@@ -73,7 +73,7 @@ impl Server {
 
 impl Drop for Server {
     fn drop(&mut self) {
-        let script = "case $1 in /tmp/natjang-test-*) rm -rf -- \"$1\" ;; esac";
+        let script = "case $1 in /tmp/nunjari-test-*) rm -rf -- \"$1\" ;; esac";
         let _ = ssh::run(&self.host, script, &[&self.folder]);
     }
 }
@@ -103,7 +103,7 @@ fn server_files_load_once() {
     assert!(folder.contains("폴더를 열려면"), "{folder}");
     // The file name did not run as a command.
     assert_eq!(server.run("ls x 2>/dev/null; true"), "");
-    let nowhere = Location::parse("natjang-no-such-host.invalid:/a.b".as_ref(), None);
+    let nowhere = Location::parse("nunjari-no-such-host.invalid:/a.b".as_ref(), None);
     let error = load(&nowhere, None, None).err().unwrap();
     assert!(error.contains("연결할 수 없습니다"), "{error}");
 }

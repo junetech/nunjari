@@ -1,4 +1,4 @@
-//! Natjang: a read-only document viewer.
+//! Nunjari: a read-only document viewer.
 // Only the editor module uses unsafe code to launch the external editor.
 #![deny(unsafe_code)]
 #![cfg_attr(not(test), windows_subsystem = "windows")]
@@ -69,7 +69,7 @@ fn icon_resource() -> u16 {
 fn main() {
     // Only one instance runs at a time. A second instance forwards its arguments to the first and
     // exits.
-    if !rune::single_instance("natjang") {
+    if !rune::single_instance("nunjari") {
         return;
     }
     rune::set_app_icon_resource(icon_resource());
@@ -88,7 +88,7 @@ fn main() {
         setup: Some(app::setup),
         poll: Some(app::poll),
         on_key: Some(app::on_key),
-        ..AppSpec::without_init("Natjang", SIZE, app::view)
+        ..AppSpec::without_init("Nunjari", SIZE, app::view)
     }
     .with_state(state)
     .color_scheme(scheme)

@@ -74,7 +74,7 @@ impl Default for Session {
 /// Path to session.json. Return None if LOCALAPPDATA is missing or empty.
 pub fn file() -> Option<PathBuf> {
     let folder = std::env::var_os("LOCALAPPDATA").filter(|f| !f.is_empty())?;
-    Some(Path::new(&folder).join("Natjang").join("session.json"))
+    Some(Path::new(&folder).join("Nunjari").join("session.json"))
 }
 
 impl Session {

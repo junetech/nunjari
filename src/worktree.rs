@@ -255,7 +255,7 @@ fn keep_connected(host: &str, args: &[String], link: &(Mutex<Link>, Condvar), se
                 .stderr(Stdio::null())
                 .spawn();
             child.ok().map(|mut child| {
-                ssh::end_with_natjang(&child);
+                ssh::end_with_nunjari(&child);
                 link.input = child.stdin.take();
                 child
             })
@@ -392,8 +392,8 @@ mod tests {
     #[test]
     fn says_so_when_a_folder_cannot_be_watched() {
         let wake: Wake = Arc::new(|| {});
-        let nowhere = Location::Local(r"C:\natjang-no-such-folder".into());
-        let git_dir = r"C:\natjang-no-such-folder\.git";
+        let nowhere = Location::Local(r"C:\nunjari-no-such-folder".into());
+        let git_dir = r"C:\nunjari-no-such-folder\.git";
         assert!(Worktree::start(&nowhere, git_dir, HashSet::new(), wake).is_off());
     }
 }

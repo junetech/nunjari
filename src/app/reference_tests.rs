@@ -361,7 +361,7 @@ fn a_deleted_file_is_not_referred_to() {
     for file in &files {
         std::fs::remove_file(file).unwrap();
     }
-    // Natjang tries several times before it gives up.
+    // Nunjari tries several times before it gives up.
     let start = std::time::Instant::now();
     let is_old = |rt: &Runtime<App>| {
         let mut texts = rt.elements().into_iter().filter_map(|e| e.text);
