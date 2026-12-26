@@ -1,5 +1,5 @@
 //! Nunjari: a read-only document viewer.
-// Only the editor module uses unsafe code to launch the external editor.
+// Only launching the external editor and attaching to a console need unsafe code.
 #![deny(unsafe_code)]
 #![cfg_attr(not(test), windows_subsystem = "windows")]
 
@@ -66,14 +66,16 @@ fn icon_resource() -> u16 {
     }
 }
 
-fn main() {
-    // Only one instance runs at a time. A second instance forwards its arguments to the first and
-    // exits.
+fn main() -> std::io::Result<()> {
+    let mut start = std::env::args_os().skip(1).peekable();
+    // Handle the sole option before Rune can forward it as a file to another instance.
+    if start.len() == 1 && start.peek().is_some_and(|arg| arg == "--version") {
+        return about::print_version();
+    }
     if !rune::single_instance("nunjari") {
-        return;
+        return Ok(());
     }
     rune::set_app_icon_resource(icon_resource());
-    let start = std::env::args_os().skip(1);
     let start = start.map(|a| Location::parse(&a, None)).collect();
     let window = Rc::new(OnceCell::new());
     let later = window.clone();
@@ -103,4 +105,5 @@ fn main() {
     });
     let _ = window.set(app.handle());
     app.run();
+    Ok(())
 }

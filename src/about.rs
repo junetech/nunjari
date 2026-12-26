@@ -10,6 +10,7 @@ use crate::language;
 use crate::session::replace;
 
 pub const REPOSITORY: &str = env!("CARGO_PKG_REPOSITORY");
+const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// The commit that the program was built from, from `build.rs`. Empty without a Git repository.
 const COMMIT: &str = env!("NUNJARI_COMMIT");
 /// `true` if the source differed from that commit.
@@ -19,6 +20,36 @@ const LICENSE: &str = include_str!("../LICENSE");
 const NOTICES: &str = include_str!("../THIRD-PARTY-NOTICES.txt");
 /// The file with both texts.
 const LICENSES_FILE: &str = "licenses.txt";
+
+fn version_line(commit: &str, changed: bool) -> String {
+    if commit.is_empty() {
+        return format!("Nunjari {VERSION}");
+    }
+    let suffix = if changed { "-dirty" } else { "" };
+    format!("Nunjari {VERSION} ({commit}{suffix})")
+}
+
+/// A Windows GUI process may start with no console. Keep redirected stdout intact.
+#[allow(unsafe_code)]
+pub fn print_version() -> std::io::Result<()> {
+    use std::io::{self, Write};
+    use windows::Win32::System::Console::{
+        ATTACH_PARENT_PROCESS, AttachConsole, GetStdHandle, STD_OUTPUT_HANDLE,
+    };
+
+    // SAFETY: Both calls take predefined constants. We only attach on the version
+    // path, before starting any threads or accessing Rust's standard streams.
+    unsafe {
+        if GetStdHandle(STD_OUTPUT_HANDLE).is_err() {
+            AttachConsole(ATTACH_PARENT_PROCESS)?;
+        }
+    }
+    writeln!(
+        io::stdout().lock(),
+        "{}",
+        version_line(COMMIT, CHANGED == "true")
+    )
+}
 
 /// The build that this program came from.
 fn build() -> Option<String> {
@@ -72,7 +103,7 @@ pub fn view(settings: Option<&Path>, k: &Kit) -> El {
         .fill(k.c.bg_base)
         .modal_tx(true, App::choose_nothing)
         .child(text("Nunjari").font(k.ty.body_medium).color(k.c.text_base))
-        .child(quiet(language::version(env!("CARGO_PKG_VERSION"))))
+        .child(quiet(language::version(VERSION)))
         .children(build().map(quiet))
         .child(quiet(language::licensed().to_owned()))
         .children(settings.map(|s| quiet(language::settings_at(&s.display().to_string()))))
@@ -91,6 +122,19 @@ mod tests {
     use std::process::Command;
 
     use super::*;
+
+    #[test]
+    fn version_distinguishes_release_local_and_archive_builds() {
+        assert_eq!(
+            version_line("0123abcd", false),
+            format!("Nunjari {VERSION} (0123abcd)")
+        );
+        assert_eq!(
+            version_line("0123abcd", true),
+            format!("Nunjari {VERSION} (0123abcd-dirty)")
+        );
+        assert_eq!(version_line("", false), format!("Nunjari {VERSION}"));
+    }
 
     /// The notices list exactly the packages in the executable. If not, run `tools/notices.py`.
     #[test]

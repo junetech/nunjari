@@ -109,6 +109,8 @@ cargo install --path . --locked
 
 ## Usage
 
+Run `nunj --version` to check the installed version without opening a window.
+
 Open a file, a folder, or several files at once.
 
 ```powershell
