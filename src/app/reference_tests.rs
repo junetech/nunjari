@@ -511,7 +511,7 @@ fn a_reference_to_rendered_markdown_has_the_lines_of_the_file() {
             ("인용", 0, 7..16, ":27", "이어짐"),
             ("<b>태그", 0, 3..9, ":31", "태그"),
             ("<b>태그", 0, 14..15, ":31", "&"),
-            ("<b>태그", 0, 16..31, ":31", "<!-- 주석 -->"),
+            ("<b>태그", 0, 0..20, ":31", "<b>태그</b> & 끝"),
             ("반복 하나", 0, 0..6, ":33", "반복"),
             ("반복 하나", 0, 0..7, ":33", "반복"),
             ("반복 하나", 0, 3..6, ":33-34 (containing block)", "복"),
@@ -569,6 +569,29 @@ fn a_reference_to_rendered_markdown_has_the_lines_of_the_file() {
         let copy = refer(&mut rt, (at[0] + 5.0, at[1] + 8.0)).unwrap();
         let count = body.lines().count();
         assert!(copy.starts_with(&format!("{name}:1-{count}\n")), "{copy}");
+    }
+}
+
+#[test]
+fn a_markdown_reference_keeps_source_lines_after_html() {
+    let dir = TempDir::new("reference html");
+    let path = dir.0.join("a.md");
+    let doc = "<!-- first\nhidden -->\n\n<picture>\n<source srcset='icon.png'>\n<img src='base.png'>\n</picture>\n\n# 여기\n\n가<!-- hidden -->나\n";
+    std::fs::write(&path, doc).unwrap();
+    let (mut rt, _rx) = open(&[&path], &dir.0.join("session.json"));
+    frames(&mut rt);
+    for (text, line) in [("여기", 9), ("가나", 11)] {
+        let path_on_screen = path_of(&rt, text, 0);
+        select(&mut rt, &path_on_screen, 0..text.len());
+        assert_eq!(ctrl_c(&mut rt).as_deref(), Some(text));
+        let at = point(&mut rt, &path_on_screen, 0);
+        assert_eq!(
+            refer(&mut rt, at),
+            Some(format!(
+                "{}:{line}\nRendered text: \"{text}\"",
+                absolute(&path)
+            ))
+        );
     }
 }
 

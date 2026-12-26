@@ -444,6 +444,7 @@ dependencies = [
  "rune-fs-watch",
  "rune-json",
  "rune-kit",
+ "rune-markdown",
  "win32job",
  "windows",
  "windows-registry",

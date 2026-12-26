@@ -56,6 +56,7 @@ rune = { git = "https://github.com/junetech/rune", rev = "c971c8c813e9f57c35d9ec
 rune-fs-watch = { git = "https://github.com/junetech/rune", rev = "c971c8c813e9f57c35d9ec7736164c8be8fbc8bf" }
 rune-json = { git = "https://github.com/junetech/rune", rev = "c971c8c813e9f57c35d9ec7736164c8be8fbc8bf" }
 rune-kit = { git = "https://github.com/junetech/rune", rev = "c971c8c813e9f57c35d9ec7736164c8be8fbc8bf", default-features = false, features = ["code-editor", "markdown", "math", "shell-layout", "syntax"] }
+rune-markdown = { git = "https://github.com/junetech/rune", rev = "c971c8c813e9f57c35d9ec7736164c8be8fbc8bf" }
 win32job = "2.1.0"
 windows = { version = "0.62", features = ["Win32_System_Com", "Win32_System_Registry", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 windows-registry = "0.6"

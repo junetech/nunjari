@@ -1,6 +1,8 @@
 //! Render only the Markdown blocks in or near the viewport. This keeps selection responsive and
 //! limits the number of formulas rendered at once.
 
+mod html;
+
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -35,6 +37,7 @@ pub struct Rendered {
     /// The key of the scrolled element.
     key: String,
     folder: Location,
+    preview: html::Preview,
     images: Rc<ImageCache>,
     /// Keep references to the images so the cache retains them.
     held: Rc<RefCell<HashMap<ImageId, Image>>>,
@@ -72,6 +75,7 @@ impl Rendered {
             id,
             key: format!("{}-rendered", document_key(id)),
             folder: at.parent(),
+            preview: html::Preview::default(),
             images: Rc::new(ImageCache::new(Arc::new(move || {
                 ready.store(true, Ordering::Release);
                 wake();
@@ -82,6 +86,10 @@ impl Rendered {
             top,
             returning: false,
         }
+    }
+
+    pub fn set_source(&mut self, source: &str) {
+        self.preview = html::Preview::new(source);
     }
 
     /// Whether an image has arrived since the last call.
@@ -140,11 +148,13 @@ impl Rendered {
     pub fn lines(&self, text: &Text, selected: &TextSelection) -> String {
         // As in `view`, so that Rune parses the document once.
         let dialect = Dialect::new().html_as_text(true);
-        let blocks = parse_cached_with(&text.body, dialect);
+        let body = self.preview.body(&text.body);
+        let blocks = parse_cached_with(body, dialect);
         let mut leaves = Vec::new();
         add_leaves(&blocks, "", &mut leaves);
-        let shown = Shown::new_with(&text.body, dialect);
+        let shown = Shown::new_with(body, dialect);
         let map = Map {
+            preview: &self.preview,
             text,
             leaves,
             shown,
@@ -200,16 +210,20 @@ impl Rendered {
         let id = self.id;
         let (images, held) = (self.images.clone(), self.held.clone());
         let folder = self.folder.clone();
-        let document = Markdown::new(text.body.as_str())
+        let pictures = self.preview.images.clone();
+        let dark = k.dark;
+        let document = Markdown::new(self.preview.body(&text.body))
             .windowed(true)
             .selectable(true)
             .html_as_text(true)
             // Long inline code in a table would be cut off otherwise.
             .wrap_anywhere(true)
-            .images(move |source| match target(&folder, source) {
-                Target::File(at) => Some(load(&images, &mut held.borrow_mut(), at)),
-                // Images from the web are not fetched.
-                _ => None,
+            .images(move |source| {
+                match target(&folder, html::Picture::source(&pictures, source, dark)) {
+                    Target::File(at) => Some(load(&images, &mut held.borrow_mut(), at)),
+                    // Images from the web are not fetched.
+                    _ => None,
+                }
             })
             .on_link_tx(move |s: &mut App, link, tx| s.follow(id, link, tx))
             .build(k);
@@ -270,6 +284,7 @@ impl Lines {
 
 /// Leads from the texts on screen to the lines of the Markdown file.
 struct Map<'a> {
+    preview: &'a html::Preview,
     text: &'a Text,
     leaves: Vec<Leaf<'a>>,
     /// The same texts in the same order, without those that are not drawn as text.
@@ -364,10 +379,16 @@ impl Map<'_> {
             true => range,
             false => range.start + part.start..range.start + part.end,
         };
-        let bytes = self.shown.source_ranges(&self.text.body, n, range);
+        let bytes = self
+            .shown
+            .source_ranges(self.preview.body(&self.text.body), n, range);
         Some(Lines {
-            first: self.text.line_at(bytes.first()?.start),
-            last: self.text.line_at(bytes.last()?.end - 1),
+            first: self
+                .text
+                .line_at(self.preview.original(bytes.first()?.start)),
+            last: self
+                .text
+                .line_at(self.preview.original(bytes.last()?.end - 1)),
             is_exact: true,
         })
     }

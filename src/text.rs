@@ -227,6 +227,9 @@ impl TextView {
         } else {
             self.colours.clear();
         }
+        if let Some(r) = &mut self.markdown {
+            r.set_source(&new.body);
+        }
         self.text = Some(new);
         self.message = None;
         self.large = None;
