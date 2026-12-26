@@ -497,7 +497,16 @@ impl App {
 
     /// Copies a reference to the text that was selected when the menu opened.
     pub fn copy_reference(&mut self, menu: &SelectionMenuContext, tx: &mut Tx) {
-        let reference = self.reference(menu.text(), tx);
+        let reference = tx
+            .text_selection()
+            .filter(|s| s.text() == menu.text())
+            .and_then(|s| self.tab_with(s).map(|tab| (tab, s)))
+            .ok_or_else(|| language::selection_changed().to_owned())
+            .and_then(|(tab, selected)| self.reference(tab, selected, tx));
+        self.put_reference(reference, tx);
+    }
+
+    fn put_reference(&mut self, reference: Result<String, String>, tx: &mut Tx) {
         self.notice = match reference {
             Ok(reference) => {
                 tx.copy(reference);
@@ -507,18 +516,43 @@ impl App {
         };
     }
 
-    fn reference(&self, text: &str, tx: &Tx) -> Result<String, String> {
-        let changed = || language::selection_changed().to_owned();
-        let selected = tx.text_selection().filter(|s| s.text() == text);
-        let selected = selected.ok_or_else(changed)?;
-        let tab = self.tab_with(selected).ok_or_else(changed)?;
+    fn reference(&self, tab: &Tab, selected: &TextSelection, tx: &Tx) -> Result<String, String> {
         match &tab.viewer {
             Some(Viewer::Text(t)) => {
                 Ok(self.path_in_reference(&tab.path)? + &t.reference(selected, tx)?)
             }
             Some(Viewer::Changes(c)) => c.reference(selected, |file| self.path_in_reference(file)),
-            Some(Viewer::Pdf(_) | Viewer::Servers(_)) | None => Err(changed()),
+            Some(Viewer::Pdf(_) | Viewer::Servers(_)) | None => {
+                Err(language::selection_changed().to_owned())
+            }
         }
+    }
+
+    /// A keyboard command belongs to the active pane, even if the other pane
+    /// still has a selection.
+    fn copy_selected_reference(&mut self, tx: &mut Tx) {
+        let Some(tab) = self.here().shown() else {
+            return;
+        };
+        if let Some(Viewer::Pdf(pdf)) = &tab.viewer {
+            if let Some(part) = pdf.selected_part() {
+                self.copy_pdf_reference(tab.id, part, tx);
+            }
+        } else if let Some(selected) = tx.text_selection().filter(|s| !s.text().is_empty())
+            && self.tab_with(selected).is_some_and(|t| t.id == tab.id)
+        {
+            let reference = self.reference(tab, selected, tx);
+            self.put_reference(reference, tx);
+        }
+    }
+
+    fn copy_pdf_reference(&mut self, id: u64, part: crate::pdf::Part, tx: &mut Tx) {
+        let path = self.tab(id).map(|t| self.path_in_reference(&t.path));
+        let Some((path, pdf)) = path.zip(self.pdf_in(id)) else {
+            return;
+        };
+        let copied = path.and_then(|path| pdf.copy_reference(part, path, tx));
+        self.notice = copied.err().map(|p| language::reference_not_copied(&p));
     }
 
     /// Opens the menu of a PDF at a point of its pages. Rune does not know the selection there.
@@ -534,15 +568,7 @@ impl App {
                         pdf.copy_text(tx);
                     }
                 }
-                Some(REFERENCE) => {
-                    let path = s.tab(id).map(|t| s.path_in_reference(&t.path));
-                    let Some((path, pdf)) = path.zip(s.pdf_in(id)) else {
-                        return;
-                    };
-                    let copied = path.and_then(|path| pdf.copy_reference(part, path, tx));
-                    let problem = copied.err();
-                    s.notice = problem.map(|p| language::reference_not_copied(&p));
-                }
+                Some(REFERENCE) => s.copy_pdf_reference(id, part, tx),
                 _ => {}
             },
         );
@@ -1334,6 +1360,17 @@ pub fn poll(s: &mut App, _: f64, tx: &mut Tx) -> bool {
         s.title = title;
     }
     listed || shown || jumped || compared || drawn || refused
+}
+
+/// Handle the chord before the diff viewer can treat it as ordinary Copy.
+pub fn on_key_capture(s: &mut App, key: &KeyEvent, tx: &mut Tx) -> bool {
+    if !reference::SHORTCUT.matches_key(key) {
+        return false;
+    }
+    if s.panel.is_none() && !tx.text_focused() && !tx.key_repeat() {
+        s.copy_selected_reference(tx);
+    }
+    true
 }
 
 pub fn on_key(s: &mut App, key: &KeyEvent, tx: &mut Tx) -> bool {
@@ -2870,6 +2907,7 @@ pub mod tests {
 
     /// Sends a key as the window does.
     pub(super) fn press(rt: &mut Runtime<App>, key: impl Into<KeyEvent>) {
+        rt.hooks.on_key_capture = Some(on_key_capture);
         rt.on_key = Some(on_key);
         rt.key(key.into());
         rt.frame(0.1);

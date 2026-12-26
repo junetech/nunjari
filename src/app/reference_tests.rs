@@ -87,6 +87,14 @@ fn ctrl_c(rt: &mut Runtime<App>) -> Option<String> {
     copied(rt)
 }
 
+fn ctrl_shift_c(rt: &mut Runtime<App>) -> Option<String> {
+    let _ = copied(rt);
+    let mut key = KeyEvent::from(Key::Command('c'));
+    key.mods = Mods::CTRL | Mods::CMD | Mods::SHIFT;
+    press(rt, key);
+    copied(rt)
+}
+
 fn notice(rt: &Runtime<App>) -> &str {
     rt.state.notice.as_deref().unwrap_or_default()
 }
@@ -187,6 +195,7 @@ fn a_reference_to_text_has_its_lines_and_an_excerpt() {
         let shown = ctrl_c(&mut rt).unwrap();
         let shown: Vec<_> = shown.split_whitespace().collect();
         assert_eq!(shown.join(" "), excerpt);
+        assert_eq!(ctrl_shift_c(&mut rt).as_ref(), Some(&expected));
         // The menu opens on the selection, beside it, and on another line.
         for at in [to, (to.0 + 200.0, to.1), (to.0, to.1 + 200.0)] {
             assert_eq!(refer(&mut rt, at).as_ref(), Some(&expected));
@@ -202,11 +211,31 @@ fn a_reference_to_text_has_its_lines_and_an_excerpt() {
     all.mods = Mods::CTRL;
     press(&mut rt, all);
     let copy = refer(&mut rt, start).unwrap();
+    assert_eq!(ctrl_shift_c(&mut rt).as_ref(), Some(&copy));
     let (place, excerpt) = copy.split_once('\n').unwrap();
     assert_eq!(place, format!("{name}:1-399"));
     let start = "Text: \"하나 둘 하나 가나 = [1, 2] 😀 다라 마바 끝 줄 줄 6 줄 7\" … \"";
     assert!(excerpt.starts_with(start), "{excerpt}");
     assert!(excerpt.ends_with("줄 397 줄 398 줄 399\""), "{excerpt}");
+}
+
+#[test]
+fn reference_shortcut_needs_a_document_selection() {
+    let dir = TempDir::new("reference shortcut");
+    let path = dir.0.join("a.txt");
+    std::fs::write(&path, "선택한 글").unwrap();
+    let (mut rt, _rx) = open(&[&path], &dir.0.join("session.json"));
+    assert_eq!(ctrl_shift_c(&mut rt), None);
+    let at = path_of(&rt, "선택한", 0);
+    select(&mut rt, &at, 0..9);
+    assert_eq!(ctrl_c(&mut rt).as_deref(), Some("선택한"));
+    press(&mut rt, Key::Command('f'));
+    assert_eq!(ctrl_shift_c(&mut rt), None);
+    press(&mut rt, Key::Escape);
+    select(&mut rt, &at, 0..9);
+    press(&mut rt, Key::Command('p'));
+    assert_eq!(ctrl_shift_c(&mut rt), None);
+    assert_eq!(rt.state.notice, None);
 }
 
 #[test]
@@ -248,6 +277,13 @@ fn the_menu_needs_selected_text() {
         item.unwrap().title().to_owned()
     };
     assert_eq!(title(&rt), "참조 복사");
+    let shortcut = rt
+        .popup_menu()
+        .unwrap()
+        .find(REFERENCE)
+        .unwrap()
+        .key_equivalent_shortcut();
+    assert_eq!(shortcut.unwrap().to_string(), "ctrl+shift+c");
     let _ = rt.resolve_popup(None);
     rt.update(|s, tx| s.change_look("language en", tx));
     frames(&mut rt);
@@ -422,6 +458,11 @@ fn text_in_the_other_pane_is_referred_to_with_its_own_path() {
     ] {
         select(&mut rt, path, 0..6);
         let expected = format!("{}{place}\n{label}", absolute(name));
+        assert_eq!(ctrl_shift_c(&mut rt).as_ref(), Some(&expected));
+        let active = rt.state.half;
+        rt.update(|s, _| s.go_to_half(1 - active));
+        assert_eq!(ctrl_shift_c(&mut rt), None);
+        rt.update(|s, _| s.go_to_half(active));
         for at in [l, r] {
             assert_eq!(refer(&mut rt, at).as_ref(), Some(&expected));
         }
@@ -607,6 +648,7 @@ fn the_source_of_markdown_is_referred_to_as_text() {
     select(&mut rt, &line, 0..17);
     let at = point(&mut rt, &line, 17);
     let expected = format!("{}:3\nText: \"[링크](b.md) **\"", absolute(&path));
+    assert_eq!(ctrl_shift_c(&mut rt).as_ref(), Some(&expected));
     assert_eq!(refer(&mut rt, at), Some(expected));
 }
 
@@ -616,19 +658,36 @@ fn a_reference_to_a_pdf_has_its_page_and_area() {
     let (mut rt, rx) = open_pages(&dir, &[PAGE, "", PAGE]);
     let name = absolute(&dir.0.join("a.pdf"));
     // Nothing is selected.
+    assert_eq!(ctrl_shift_c(&mut rt), None);
     let nearby = on_page(&rt, 1, 0.9, 0.9);
     assert_eq!(refer(&mut rt, nearby), Some(format!("{name}, page 1")));
     let second = on_page(&rt, 2, 0.5, 0.1);
     assert_eq!(refer(&mut rt, second), Some(format!("{name}, page 2")));
     right_click(&mut rt, nearby);
     assert!(!rt.popup_menu().unwrap().find(COPY).unwrap().is_enabled());
+    assert!(
+        rt.popup_menu()
+            .unwrap()
+            .find(REFERENCE)
+            .unwrap()
+            .key_equivalent_shortcut()
+            .is_none()
+    );
     let _ = rt.resolve_popup(None);
 
     let (from, to) = (on_page(&rt, 1, 0.1, 0.18), on_page(&rt, 1, 0.9, 0.42));
     drag(&mut rt, from, to);
     let text = ctrl_c(&mut rt).unwrap();
     assert_eq!(text, "Flow shop\nopti-\nmal makespan");
-    let copy = refer(&mut rt, nearby).unwrap();
+    let shortcut = ctrl_shift_c(&mut rt);
+    right_click(&mut rt, nearby);
+    let item = rt.popup_menu().unwrap().find(REFERENCE).unwrap();
+    assert_eq!(
+        item.key_equivalent_shortcut().unwrap().to_string(),
+        "ctrl+shift+c"
+    );
+    let copy = choose(&mut rt).unwrap();
+    assert_eq!(shortcut.as_ref(), Some(&copy));
     let (place, excerpt) = copy.split_once('\n').unwrap();
     assert_eq!(excerpt, "Text: \"Flow shop opti- mal makespan\"");
     let area = place.strip_prefix(&format!("{name}, page 1, upper left, bbox=("));
@@ -835,7 +894,10 @@ fn select_lines(rt: &mut Runtime<App>, from: (&str, usize), to: (&str, usize)) -
 fn refer_lines(rt: &mut Runtime<App>, from: (&str, usize), to: (&str, usize)) -> String {
     // The pointer stays on this side: Rune drops the selection on the other side.
     let end = select_lines(rt, from, to);
-    refer(rt, end).unwrap_or_else(|| panic!("{}", notice(rt)))
+    let shortcut = ctrl_shift_c(rt);
+    let menu = refer(rt, end).unwrap_or_else(|| panic!("{}", notice(rt)));
+    assert_eq!(shortcut.as_ref(), Some(&menu));
+    menu
 }
 
 #[track_caller]

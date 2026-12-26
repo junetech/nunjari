@@ -3,9 +3,9 @@
 //!
 //! The words in a reference are English in every language of the window.
 
-use std::ops::Range;
+use std::{ops::Range, sync::LazyLock};
 
-use rune::{El, PopupItem, PopupMenu, Tx};
+use rune::{El, PopupItem, PopupMenu, Shortcut, Tx};
 
 use crate::app::App;
 use crate::document::Text;
@@ -26,14 +26,24 @@ const PAGE: u32 = 10_000;
 /// With more ranges or files than this, only the first two and the last are listed.
 const LISTED: usize = 3;
 
-pub fn item(enabled: bool) -> PopupItem {
-    PopupItem::new(REFERENCE, language::copy_reference()).enabled(enabled)
+pub static SHORTCUT: LazyLock<Shortcut> =
+    LazyLock::new(|| "ctrl+shift+c".parse().expect("valid reference shortcut"));
+
+/// A right-click can also refer to a PDF page without a selection. Only the
+/// menu knows which page the pointer was over.
+pub fn item(for_selection: bool) -> PopupItem {
+    let item = PopupItem::new(REFERENCE, language::copy_reference());
+    if for_selection {
+        item.key_equivalent(SHORTCUT.clone())
+    } else {
+        item
+    }
 }
 
 /// Adds the item to the menu that Rune opens on the text of `document`, below "Copy".
 pub fn with_menu(document: El) -> El {
     document.selection_menu(
-        |s: &App, at, menu: PopupMenu| menu.item(item(s.has_reference(at))),
+        |s: &App, at, menu: PopupMenu| menu.item(item(true).enabled(s.has_reference(at))),
         |s: &mut App, chosen, at, tx: &mut Tx| {
             if chosen == REFERENCE {
                 s.copy_reference(at, tx);

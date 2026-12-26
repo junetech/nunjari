@@ -91,6 +91,7 @@ fn main() {
         ..AppSpec::without_init("Nunjari", SIZE, app::view)
     }
     .with_state(state)
+    .on_key_capture(app::on_key_capture)
     .color_scheme(scheme)
     .font_smoothing(look::SMOOTHING)
     .on_quit(app::on_quit)

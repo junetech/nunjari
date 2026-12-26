@@ -64,7 +64,7 @@ enum Wanted {
     Reference(String),
 }
 
-/// What a menu was opened on.
+/// The selection or page to refer to.
 #[derive(Clone, Copy, PartialEq)]
 pub struct Part {
     document: u64,
@@ -747,11 +747,22 @@ impl Pdf {
         })
     }
 
+    pub fn selected_part(&self) -> Option<Part> {
+        let selection = self.selected_range()?;
+        Some(Part {
+            document: self.document,
+            page: selection.0.page,
+            selection: Some(selection),
+        })
+    }
+
     pub fn menu_of_part(&self) -> PopupMenu {
-        let copy = PopupItem::new(COPY, language::copy());
+        let selected = self.has_selection();
+        let copy = PopupItem::new(COPY, language::copy())
+            .key_equivalent("ctrl+c".parse().expect("valid copy shortcut"));
         PopupMenu::new()
-            .item(copy.enabled(self.has_selection()))
-            .item(reference::item(true))
+            .item(copy.enabled(selected))
+            .item(reference::item(selected))
     }
 
     /// Copies a reference to the part that the menu was opened on, or tells why not.
