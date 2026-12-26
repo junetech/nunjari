@@ -28,6 +28,7 @@ Nunjari는 문서와 Git 변경 내용을 읽기 전용으로 표시합니다. �
 검색줄은 검색할 때만 표시합니다. 13단계에서는 언어를 선택하고 앱 정보를 볼 수
 있게 합니다. 14단계에서는 화면에 보이는 diff를 자동으로 새로 고칩니다.
 15단계에서는 선택한 부분의 참조를 복사해 AI 에이전트에 알려 줄 수 있게 합니다.
+16단계에서는 GitHub Releases에 실행 파일을 공개하고 WinGet에 등록합니다.
 
 앱과 명령의 이름은 다음과 같습니다.
 
@@ -325,6 +326,7 @@ Git `ssh`는 Windows의 `ssh-agent`에 등록한 키를 바로 사용하지 못�
 | 13단계 | 언어 선택과 앱 정보 | 로컬, SSH 서버 |
 | 14단계 | diff 자동 새로 고침 | 로컬, SSH 서버 |
 | 15단계 | 참조 복사 | 로컬, SSH 서버 |
+| 16단계 | GitHub Releases 배포와 WinGet 등록 | `nunj.exe` |
 
 ### 0단계: 개발 전에 확인할 사항
 
@@ -839,7 +841,7 @@ Git 변경 내용은 4단계와 같은 옵션의 `git status`와 `git diff`를 �
 | `Ctrl+O` | Windows의 파일 선택 창을 엽니다. 여러 파일을 한 번에 고를 수 있습니다. |
 | 끌어다 놓기 | 파일 탐색기에서 파일을 창으로 끌어다 놓으면 탭으로 추가합니다. 폴더는 왼쪽 파일 목록에 엽니다. |
 | 파일 탐색기에서 더블클릭 | Windows의 "연결 프로그램"에서 Nunjari를 고르면 그 형식의 파일을 Nunjari로 엽니다. |
-| 명령줄 인자 | 명령줄에서 지정한 파일을 탭으로 엽니다. |
+| 명령줄 인자 | 명령줄에서 지정한 파일을 탭으로 엽니다. `--version`만 지정하면 버전을 출력하고 종료합니다. |
 | 왼쪽 파일 목록과 Markdown 링크 | 목록에서 고른 파일이나 상대 경로 링크로 연결된 문서를 탭으로 엽니다. |
 
 - 탭이 하나도 없으면 `+` 단추와 같은 세 가지 선택지를 창 가운데에 표시합니다.
@@ -2285,6 +2287,112 @@ PDF의 페이지 번호와 발췌문은 모두 맞았습니다. `bbox`에서 선
   출력했습니다. 정답 위치와 다른 결과는 각각 1건과 0건이었습니다.
 - [ ] 텍스트가 없는 곳에서도 사각형의 위치를 복사할 수 있고, 배율과 스크롤
   위치를 바꿔 같은 영역을 선택하면 각 좌표의 차이가 0.002를 넘지 않습니다.
+
+### 16단계: Windows용 실행 파일 배포
+
+먼저 GitHub Releases에서 Windows x64용 `nunj.exe`를 배포합니다. 같은 파일을
+WinGet으로도 설치하고 업데이트할 수 있도록 등록합니다. 설치 프로그램을 따로
+만들거나 앱에 자동 업데이트 기능을 추가하지 않습니다.
+
+#### 16-1. 버전과 실행 파일 확인
+
+버전 번호는 `Cargo.toml`의 `package.version` 한 곳에서 관리합니다. 예를 들어
+버전이 `0.1.0`이면 Git 태그는 `v0.1.0`, WinGet의 `PackageVersion`은
+`0.1.0`입니다.
+
+| Windows 파일 속성 | 값 |
+| --- | --- |
+| 회사 이름(`CompanyName`) | JuneTech |
+| 제품 이름(`ProductName`), 파일 설명(`FileDescription`) | Nunjari |
+| 내부 이름(`InternalName`) | `nunj` |
+| 원래 파일 이름(`OriginalFilename`) | `nunj.exe` |
+| 저작권(`LegalCopyright`) | Copyright © 2026 JuneTech |
+| 파일 버전(`FileVersion`), 제품 버전(`ProductVersion`) | `package.version` |
+
+`nunj --version`은 창을 열지 않고 버전과 빌드에 사용한 커밋을 한 줄로 출력한
+뒤 종료합니다. 이미 실행 중인 앱의 탭과 설정은 그대로 둡니다. 빌드에 쓰는
+파일에 커밋하지 않은 변경이 있으면 커밋 뒤에 `-dirty`를 붙입니다. Git 정보를
+얻지 못하면 커밋을 생략합니다.
+
+PowerShell에서 버전 정보를 파일로 저장할 때는 다음 명령을 사용합니다.
+PowerShell 7.7.0에서 `nunj --version > version.txt`를 실행하면 빈 파일이
+생겼습니다.
+
+```powershell
+nunj --version | Set-Content version.txt
+```
+
+1. 배포할 버전과 라이선스 고지문을 확인합니다. 첫 공개 전에는 저장소와 이력에
+   공개하면 안 되는 정보가 없는지 점검합니다.
+2. 작업 트리가 깨끗한 상태에서 배포할 커밋을 정하고 아래 명령을 실행합니다.
+   저장소의 릴리스 설정과 C 런타임 정적 링크 설정을 그대로 사용합니다.
+
+   ```powershell
+   cargo test --locked
+   cargo build --release --locked
+   .\target\release\nunj.exe --version
+   (Get-Item .\target\release\nunj.exe).VersionInfo
+   git rev-parse --short=8 HEAD
+   ```
+
+3. 파일 속성, "Nunjari 정보", 명령 출력의 버전이 같은지 확인합니다. 앱과 명령에
+   표시된 커밋이 배포할 커밋과 같고 명령 출력에 `-dirty`가 없어야 합니다.
+4. 코드 서명을 하는 경우에는 서명을 마친 뒤 최종 파일의 SHA-256을 계산합니다.
+
+   ```powershell
+   $hash = (Get-FileHash .\target\release\nunj.exe -Algorithm SHA256).Hash
+   "$hash  nunj.exe" | Set-Content .\target\release\nunj.exe.sha256 -Encoding ascii
+   ```
+
+#### 16-2. GitHub Releases
+
+1. 확인한 커밋에 버전 태그를 붙이고 원격 저장소에 올립니다. 그 태그로 릴리스
+   초안을 만듭니다.
+2. 변경 내용, 지원하는 Windows 아키텍처, 알려진 제약을 적습니다. `nunj.exe`,
+   `nunj.exe.sha256`, `LICENSE`, `THIRD-PARTY-NOTICES.txt`를 첨부합니다.
+   실행 파일에도 두 라이선스 문서의 내용이 들어 있습니다.
+3. 깨끗한 Windows x64 환경에서 실행 파일 하나만으로 로컬 문서를 열어 봅니다.
+   다른 폴더로 옮긴 뒤에도 설정과 탭이 복원되는지 확인합니다.
+4. 릴리스를 공개하고 로그인하지 않은 상태에서 내려받은 파일의 SHA-256을
+   대조합니다. 첫 정식 릴리스가 공개되면 README의 다운로드 안내를 표시합니다.
+   배포한 파일을 수정할 때는 새 버전과 새 태그를 사용합니다.
+
+#### 16-3. WinGet
+
+[WinGet 커뮤니티 저장소의 제출 절차](https://github.com/microsoft/winget-pkgs/blob/master/doc/FirstContribution.md)에
+따라 진행합니다. 아래는 첫 버전의 등록 예시입니다. 제출 전에 패키지 ID와
+명령 이름이 다른 패키지와 겹치지 않는지 다시 확인합니다.
+
+| 항목 | 값 |
+| --- | --- |
+| 패키지 ID | `JuneTech.Nunjari` |
+| 게시자와 제품 이름 | `JuneTech`, `Nunjari` |
+| 설치 형식과 아키텍처 | `portable`, `x64` |
+| 실행 명령(`Commands`) | `nunj` |
+| 다운로드 주소(`InstallerUrl`) | `https://github.com/junetech/nunjari/releases/download/v0.1.0/nunj.exe` |
+| 해시(`InstallerSha256`) | 16-1에서 계산한 최종 실행 파일의 SHA-256 |
+
+1. `wingetcreate new`로 버전, 설치 정보, 기본 언어 설명을 담은 매니페스트를
+   만듭니다. 기본 언어는 영어(`en-US`)로 하고 한국어(`ko-KR`) 설명을 추가합니다.
+   다운로드 주소는 각 버전의 파일을 가리키도록 고정합니다.
+2. `winget validate --manifest <폴더>`로 검사합니다. Windows Sandbox 등에서
+   설치와 제거를 확인하고, 두 번째 버전부터는 이전 버전에서 업데이트해 봅니다.
+3. 버전마다 매니페스트만 담은 PR을 `microsoft/winget-pkgs`에 제출합니다.
+   승인 후 실제 설치가 가능해지면 README에 WinGet 설치 방법을 추가합니다.
+
+#### 통과 기준
+
+- [x] `nunj --version`을 실행하면 터미널에 표시되는 버전과 커밋이
+  `Set-Content`로 저장한 값과 같습니다. 앱이 이미 열려 있어도 새 탭이 생기지
+  않습니다. 디버그 빌드에서 확인했습니다.
+- [ ] GitHub Releases에서 내려받은 `nunj.exe`의 해시가 공개한 값과 일치하고,
+  Rust와 Visual Studio 빌드 도구가 없는 PC에서 실행됩니다.
+- [ ] `winget install --id JuneTech.Nunjari -e`로 설치한 뒤 새 PowerShell
+  창에서 `nunj --version`과 `nunj README.md`가 동작합니다.
+- [ ] 다음 버전이 나오면 `winget upgrade --id JuneTech.Nunjari -e`로 업데이트한
+  뒤 버전이 바뀌고 사용자 설정과 지난 세션이 유지되는지 확인합니다.
+- [ ] `winget uninstall --id JuneTech.Nunjari -e`로 설치한 앱을 제거할 수
+  있습니다.
 
 ## 6. 시제품 완료 기준과 추가 기능
 
