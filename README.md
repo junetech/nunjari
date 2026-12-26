@@ -51,9 +51,9 @@ Text: "const WHOLE: usize = 80; const PART: usize = 40;"
 
 Nunjari does almost nothing when idle.
 
-> 0.03 seconds of CPU time and no measurable increase in GPU time over 60 seconds with five local files open.
+> At most 0.016 seconds of CPU time and no measurable increase in GPU time over 60 seconds with five local files open.
 >
-> Windows 11, Intel Core i5-7200U.
+> Ten runs: five with the window visible and five with it minimized. Windows 11, Intel Core i5-7200U.
 
 ### Work with your server
 
