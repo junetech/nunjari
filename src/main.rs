@@ -17,6 +17,7 @@ mod layout;
 mod look;
 mod markdown;
 mod pdf;
+mod reference;
 mod render;
 mod search;
 #[cfg(test)]

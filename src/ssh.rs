@@ -10,6 +10,9 @@ use win32job::{ExtendedLimitInfo, Job};
 pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 /// What `ssh` returns when the connection fails.
 const DISCONNECTED: i32 = 255;
+/// Every command so far, for tests that count them.
+#[cfg(test)]
+pub static STARTED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 
 /// The command that runs `script` with `sh` on `host`, whatever the login shell is. The script
 /// reads `args` as `$1`, `$2` and so on.
@@ -21,6 +24,8 @@ pub fn command(host: &str, script: &str, args: &[&str]) -> Command {
         line.push(' ');
         line.push_str(&quote(arg));
     }
+    #[cfg(test)]
+    STARTED.lock().unwrap().push(line.clone());
     command
         .args(["-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10"])
         .args(["-o", "ServerAliveInterval=30"])

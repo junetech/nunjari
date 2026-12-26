@@ -2,14 +2,14 @@
 //! number.
 
 use std::borrow::Cow;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::ops::Range;
 use std::sync::Arc;
 
 use rune::text::{font_epoch, measure};
 use rune::{
-    El, GrowthSpec, Key, KeyEvent, Mods, ScrollSpec, TextEdit, TextHighlight, TextSelection,
-    TextStyle, Tx, col, row, text,
+    El, GrowthSpec, Key, KeyEvent, Mods, ScrollSpec, SelectedText, TextEdit, TextHighlight,
+    TextSelection, TextStyle, Tx, col, row, text,
 };
 use rune_kit::search::Fold;
 use rune_kit::syntax::{Highlight, SyntaxTheme};
@@ -20,6 +20,7 @@ use crate::document::{Event, Loader, Text, without_tabs};
 use crate::language;
 use crate::look::{scroll_bar, scroll_bars, sized};
 use crate::markdown::Rendered;
+use crate::reference;
 use crate::search::{SearchBar, search_button};
 use crate::session::Place;
 use crate::settings::Settings;
@@ -77,6 +78,8 @@ pub struct TextView {
     colours: Vec<Vec<Highlight>>,
     /// Counts the texts loaded.
     revision: u64,
+    /// The one on screen, to which the selection belongs.
+    drawn: Cell<u64>,
     /// Why there is no text, or why it may be out of date.
     message: Option<String>,
     /// The size of a file that needs the user's consent.
@@ -141,6 +144,7 @@ impl TextView {
             next_id: 0,
             colours: Vec::new(),
             revision: 0,
+            drawn: Cell::new(0),
             message: Some(message),
             large: None,
             top: line.unwrap_or_default(),
@@ -294,14 +298,51 @@ impl TextView {
 
     pub fn open_search(&mut self, tx: &mut Tx) {
         // Ignore text selected in the other pane.
-        let here = |s: &&TextSelection| {
-            let mut texts = s.texts().iter();
-            texts.all(|t| t.path().split('/').any(|part| part == self.key))
-        };
-        let selected = tx.text_selection().filter(here);
+        let selected = tx.text_selection();
+        let selected = selected.filter(|s| !self.is_rendered() && self.has(s));
         let selected = selected.map(|s| s.text().to_owned());
         self.search_bar.focus(self.id, selected.as_deref(), tx);
         self.show_search(tx);
+    }
+
+    /// Whether the selected text is in this document.
+    pub fn has(&self, selected: &TextSelection) -> bool {
+        let rendered = self.markdown.as_ref().filter(|_| !self.source);
+        let key = rendered.map_or(self.key.as_str(), Rendered::key);
+        let mut texts = selected.texts().iter();
+        let is_here = |t: &SelectedText| t.path().split('/').any(|part| part == key);
+        texts.next().is_some_and(is_here) && texts.all(is_here)
+    }
+
+    /// The place of the selected text in the file and an excerpt, or why there is none.
+    pub fn reference(&self, selected: &TextSelection, tx: &Tx) -> Result<String, String> {
+        if let Some(message) = &self.message {
+            return Err(message.clone());
+        }
+        let changed = || language::selection_changed().to_owned();
+        let shown = self
+            .text
+            .as_ref()
+            .filter(|_| self.drawn.get() == self.revision);
+        let text = shown.ok_or_else(changed)?;
+        if let Some(r) = self.markdown.as_ref().filter(|_| !self.source) {
+            let place = r.lines(text, selected);
+            return Ok(reference::with_excerpt(
+                place,
+                "Rendered text",
+                selected.text(),
+            ));
+        }
+        let range = tx.virtual_document_selection().ok_or_else(changed)?;
+        let at = |e: &rune::VirtualDocumentEndpoint| (e.row_index(), e.byte_offset());
+        let part = text.part(at(range.start()), at(range.end()));
+        let is_same = |p: &Range<usize>| text.body.get(p.clone()) == Some(selected.text());
+        let part = part.filter(is_same).ok_or_else(changed)?;
+        Ok(reference::with_excerpt(
+            reference::lines(text, part),
+            "Text",
+            selected.text(),
+        ))
     }
 
     /// Open the search bar and keep the text in place. For rendered Markdown, switch to
@@ -488,6 +529,18 @@ impl TextView {
     }
 
     #[cfg(test)]
+    pub fn line_text(&self, line: usize) -> Option<&str> {
+        let text = self.text.as_ref()?;
+        (line < text.count()).then(|| text.line(line))
+    }
+
+    /// Another version of the text, as if it had been loaded.
+    #[cfg(test)]
+    pub fn replace(&mut self, body: &str) {
+        self.set_text(Arc::new(Text::new(body.to_owned())));
+    }
+
+    #[cfg(test)]
     pub fn top_line(&self) -> &str {
         self.text.as_ref().map_or("", |t| t.line(self.top))
     }
@@ -529,6 +582,7 @@ impl TextView {
             }
             return center;
         };
+        self.drawn.set(self.revision);
         if let Some(r) = self.markdown.as_ref().filter(|_| !self.source) {
             let size = settings.document.now;
             let print = sized(k, k.ty.body.size, size);
@@ -599,7 +653,7 @@ impl TextView {
             lines = lines.min_w(width);
             viewport = viewport.scroll_xy();
         }
-        let viewport = viewport.child(lines);
+        let viewport = reference::with_menu(viewport.child(lines));
         let viewport = match wrap {
             true => scroll_bar(viewport, k),
             false => scroll_bars(viewport, k),

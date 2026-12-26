@@ -18,19 +18,29 @@ pub const LARGE: u64 = 10_000_000;
 pub struct Text {
     pub body: String,
     starts: Vec<usize>,
+    /// The file has a carriage return that is not part of `\r\n`. Programs disagree on whether it
+    /// ends a line, so they number the lines of this file in different ways.
+    pub has_lone_cr: bool,
 }
 
 impl Text {
     pub fn new(body: String) -> Self {
-        let body = if body.contains('\r') {
-            body.replace("\r\n", "\n").replace('\r', "\n")
-        } else {
-            body
-        };
+        let mut body = body;
+        if body.contains('\r') {
+            body = body.replace("\r\n", "\n");
+        }
+        let has_lone_cr = body.contains('\r');
+        if has_lone_cr {
+            body = body.replace('\r', "\n");
+        }
         let starts = std::iter::once(0)
             .chain(body.match_indices('\n').map(|(i, _)| i + 1))
             .collect();
-        Text { body, starts }
+        Text {
+            body,
+            starts,
+            has_lone_cr,
+        }
     }
 
     pub fn count(&self) -> usize {
@@ -76,15 +86,19 @@ impl Text {
         (start, end)
     }
 
-    /// The text between two positions, each a line and a byte offset in it.
-    pub fn slice(&self, from: (usize, usize), to: (usize, usize)) -> Option<&str> {
+    /// The part between two positions, each a line and a byte offset in it.
+    pub fn part(&self, from: (usize, usize), to: (usize, usize)) -> Option<std::ops::Range<usize>> {
         let at = |(line, byte): (usize, usize)| {
             (line < self.count()).then(|| {
                 let range = self.range(line);
                 (range.start + byte).min(range.end)
             })
         };
-        self.body.get(at(from)?..at(to)?)
+        Some(at(from)?..at(to)?)
+    }
+
+    pub fn slice(&self, from: (usize, usize), to: (usize, usize)) -> Option<&str> {
+        self.body.get(self.part(from, to)?)
     }
 }
 

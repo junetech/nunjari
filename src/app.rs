@@ -2,6 +2,8 @@
 
 mod halves;
 #[cfg(test)]
+mod reference_tests;
+#[cfg(test)]
 mod search_tests;
 
 use std::path::PathBuf;
@@ -10,8 +12,9 @@ use std::sync::mpsc::Receiver;
 
 use rune::text::set_whole_hangul_words;
 use rune::{
-    Color, Cx, El, FileDialogOptions, GrowthSpec, Key, KeyEvent, LaunchArgs, PopupItem, PopupMenu,
-    ScrollSpec, TextEdit, Tx, Waker, WheelEvent, col, el, row, text, text_input,
+    Color, Cx, El, FileDialogOptions, GrowthSpec, Key, KeyEvent, LaunchArgs, PointerPress,
+    PopupItem, PopupMenu, ScrollSpec, SelectionMenuContext, TextEdit, TextSelection, Tx, Waker,
+    WheelEvent, col, el, row, text, text_input,
 };
 use rune_kit::diff::DiffState;
 use rune_kit::{Kit, math};
@@ -27,6 +30,7 @@ use crate::language::{self, Language};
 use crate::look::{Break, SIZES, Size, Step, Theme, scroll_bar};
 use crate::markdown::Target;
 use crate::pdf::Pdf;
+use crate::reference::{self, COPY, REFERENCE};
 use crate::servers::Servers;
 use crate::session::{Place, Saved, Session, Tabs};
 use crate::settings::{self, Settings};
@@ -464,6 +468,84 @@ impl App {
         }
         tx.instant();
         true
+    }
+
+    /// The path of a file in a reference. Uses only folders that are known already.
+    fn path_in_reference(&self, file: &Location) -> Result<String, String> {
+        let folder = self.folder.as_ref();
+        let roots = [
+            folder.and_then(Folder::top),
+            self.changes().and_then(Changes::top),
+        ];
+        reference::path(file, roots.into_iter().flatten(), folder.map(Folder::root))
+    }
+
+    /// The tab with the selected text. It can be in the other pane.
+    fn tab_with(&self, selected: &TextSelection) -> Option<&Tab> {
+        self.tabs().find(|t| match &t.viewer {
+            Some(Viewer::Text(t)) => t.has(selected),
+            Some(Viewer::Changes(_)) => Changes::has(selected),
+            Some(Viewer::Pdf(_) | Viewer::Servers(_)) | None => false,
+        })
+    }
+
+    /// Whether a menu was opened while text of a document is selected.
+    pub fn has_reference(&self, menu: &SelectionMenuContext) -> bool {
+        let selected = menu.selection().filter(|_| !menu.text().is_empty());
+        selected.is_some_and(|s| self.tab_with(s).is_some())
+    }
+
+    /// Copies a reference to the text that was selected when the menu opened.
+    pub fn copy_reference(&mut self, menu: &SelectionMenuContext, tx: &mut Tx) {
+        let reference = self.reference(menu.text(), tx);
+        self.notice = match reference {
+            Ok(reference) => {
+                tx.copy(reference);
+                None
+            }
+            Err(problem) => Some(language::reference_not_copied(&problem)),
+        };
+    }
+
+    fn reference(&self, text: &str, tx: &Tx) -> Result<String, String> {
+        let changed = || language::selection_changed().to_owned();
+        let selected = tx.text_selection().filter(|s| s.text() == text);
+        let selected = selected.ok_or_else(changed)?;
+        let tab = self.tab_with(selected).ok_or_else(changed)?;
+        match &tab.viewer {
+            Some(Viewer::Text(t)) => {
+                Ok(self.path_in_reference(&tab.path)? + &t.reference(selected, tx)?)
+            }
+            Some(Viewer::Changes(c)) => c.reference(selected, |file| self.path_in_reference(file)),
+            Some(Viewer::Pdf(_) | Viewer::Servers(_)) | None => Err(changed()),
+        }
+    }
+
+    /// Opens the menu of a PDF at a point of its pages. Rune does not know the selection there.
+    pub fn page_menu(&mut self, id: u64, (x, y): (f32, f32), at: PointerPress, tx: &mut Tx) {
+        let Some(pdf) = self.pdf_in(id) else { return };
+        let Some(part) = pdf.part(x, y) else { return };
+        tx.popup_menu(
+            pdf.menu_of_part(),
+            at,
+            move |s: &mut App, chosen, tx| match chosen {
+                Some(COPY) => {
+                    if let Some(pdf) = s.pdf_in(id) {
+                        pdf.copy_text(tx);
+                    }
+                }
+                Some(REFERENCE) => {
+                    let path = s.tab(id).map(|t| s.path_in_reference(&t.path));
+                    let Some((path, pdf)) = path.zip(s.pdf_in(id)) else {
+                        return;
+                    };
+                    let copied = path.and_then(|path| pdf.copy_reference(part, path, tx));
+                    let problem = copied.err();
+                    s.notice = problem.map(|p| language::reference_not_copied(&p));
+                }
+                _ => {}
+            },
+        );
     }
 
     fn tab(&self, id: u64) -> Option<&Tab> {
@@ -1224,6 +1306,9 @@ pub fn poll(s: &mut App, _: f64, tx: &mut Tx) -> bool {
                 let changed = p.poll(tx);
                 if p.take_replaced() {
                     s.links.forget(&tab.path);
+                }
+                if let Some(problem) = p.take_problem() {
+                    s.notice = Some(language::reference_not_copied(&problem));
                 }
                 changed
             }
@@ -3523,7 +3608,7 @@ pub mod tests {
     }
 
     /// Opens the changes of the work tree at `path` and waits for Git.
-    fn open_changes(path: &Path) -> (Runtime<App>, Receiver<()>) {
+    pub(super) fn open_changes(path: &Path) -> (Runtime<App>, Receiver<()>) {
         let (tx, rx) = channel();
         let mut app = App::new(None, None, vec![Location::Local(path.to_owned())]);
         app.begin(Arc::new(move || tx.send(()).unwrap_or_default()));
@@ -3538,7 +3623,7 @@ pub mod tests {
     }
 
     /// Handles wake-ups until Git has answered.
-    fn compare(rt: &mut Runtime<App>, rx: &Receiver<()>) {
+    pub(super) fn compare(rt: &mut Runtime<App>, rx: &Receiver<()>) {
         let mut done = false;
         while !done {
             rx.recv_timeout(Duration::from_secs(20)).expect("a wake-up");
@@ -3553,7 +3638,7 @@ pub mod tests {
         }
     }
 
-    fn git(root: &Path, args: &[&str]) {
+    pub(super) fn git(root: &Path, args: &[&str]) {
         let ok = std::process::Command::new("git")
             .arg("-C")
             .arg(root)
@@ -3646,7 +3731,7 @@ pub mod tests {
     }
 
     /// Lets time pass until `done`, but not longer than `seconds`. Returns whether it was done.
-    fn wait_for(
+    pub(super) fn wait_for(
         rt: &mut Runtime<App>,
         seconds: f32,
         mut done: impl FnMut(&mut Changes) -> bool,

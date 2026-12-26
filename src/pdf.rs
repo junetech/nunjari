@@ -6,8 +6,8 @@ use std::time::Duration;
 
 use hayro::kurbo::{Affine, Point, Rect};
 use rune::{
-    BlendMode, Cursor, Drag, El, Key, KeyEvent, Phase, Pixels, PopupMenu, ScrollPos, TextEdit, Tx,
-    WakeKey, col, el, row, text,
+    BlendMode, Cursor, Drag, El, Key, KeyEvent, Phase, Pixels, PopupItem, PopupMenu, ScrollPos,
+    TextEdit, Tx, WakeKey, col, el, row, text,
 };
 use rune_kit::{Kit, ScrollBar};
 
@@ -15,6 +15,7 @@ use crate::app::{App, Wake, bar, button, document_key, note, sizes};
 use crate::language;
 use crate::layout::{Anchor, Layout, ZOOMS, Zoom, percent, step};
 use crate::look::{Step, scroll_style};
+use crate::reference::{self, COPY};
 use crate::render::{Event, Job, Renderer};
 use crate::search::{SearchBar, search_button};
 use crate::session::Place;
@@ -54,6 +55,21 @@ impl Selection {
         let end = if page == to.page { to.at } else { usize::MAX };
         ((from.page..=to.page).contains(&page) && start < end).then_some(start..end)
     }
+}
+
+/// What to copy once the selected text has been read.
+enum Wanted {
+    Text,
+    /// A reference to it, with this path of the file.
+    Reference(String),
+}
+
+/// What a menu was opened on.
+#[derive(Clone, Copy, PartialEq)]
+pub struct Part {
+    document: u64,
+    page: usize,
+    selection: Option<(Position, Position)>,
 }
 
 /// A search result identified by page index and match index on that page.
@@ -96,8 +112,10 @@ pub struct Pdf {
     selection: Option<Selection>,
     /// The user is selecting text with the mouse button held down.
     selecting: bool,
-    /// Copy the selection once all of its text has been read.
-    copying: bool,
+    /// The pages of the selection are being read.
+    copying: Option<Wanted>,
+    /// Why a reference was not copied.
+    problem: Option<String>,
     /// Pointer coordinates relative to the viewport during a drag outside it.
     pull: Option<(f32, f32)>,
     search_bar: SearchBar,
@@ -163,7 +181,8 @@ impl Pdf {
             on_text: false,
             selection: None,
             selecting: false,
-            copying: false,
+            copying: None,
+            problem: None,
             pull: None,
             search_bar: SearchBar::default(),
             searched: String::new(),
@@ -174,6 +193,12 @@ impl Pdf {
             drawn: false,
             start,
         }
+    }
+
+    /// Counts the versions of the file.
+    #[cfg(test)]
+    pub fn version(&self) -> u64 {
+        self.document
     }
 
     #[cfg(test)]
@@ -555,7 +580,7 @@ impl Pdf {
             Phase::Down => {
                 self.selecting = true;
                 self.marked.clear();
-                self.copying = false;
+                self.copying = None;
                 if tx.mods().shift && self.selection.is_some() {
                     self.select(drag.x, drag.y, 1);
                 } else {
@@ -635,10 +660,13 @@ impl Pdf {
         self.request_words();
     }
 
+    fn selected_range(&self) -> Option<(Position, Position)> {
+        let range = self.selection.as_ref()?.range;
+        (range.0 < range.1).then_some(range)
+    }
+
     fn has_selection(&self) -> bool {
-        self.selection
-            .as_ref()
-            .is_some_and(|s| s.range.0 < s.range.1)
+        self.selected_range().is_some()
     }
 
     /// The selected text. `None` while a page of it has not been read.
@@ -658,19 +686,99 @@ impl Pdf {
         Some(text)
     }
 
-    fn copy(&mut self, tx: &mut Tx) {
-        let text = self.selected();
-        self.copying = text.is_none();
-        if let Some(text) = text.filter(|t| !t.is_empty()) {
+    fn copy(&mut self, wanted: Wanted, tx: &mut Tx) {
+        let Some(text) = self.selected() else {
+            self.copying = Some(wanted);
+            return;
+        };
+        let text = match wanted {
+            Wanted::Text => text,
+            Wanted::Reference(path) => {
+                let place = path + &reference::on_pages(&self.places());
+                reference::with_excerpt(place, "Text", &text)
+            }
+        };
+        if !text.is_empty() {
             tx.copy(text);
         }
+    }
+
+    pub fn copy_text(&mut self, tx: &mut Tx) {
+        self.copy(Wanted::Text, tx);
+    }
+
+    /// Where the selected text starts and ends. The second place is left out if one area has all of
+    /// the text.
+    fn places(&self) -> Vec<(usize, Option<Area>)> {
+        let Some(selection) = &self.selection else {
+            return Vec::new();
+        };
+        let pages = selection.range.0.page..=selection.range.1.page;
+        let regions = |page: usize| {
+            let words = self.words.get(page)?.as_ref()?;
+            let range = selection.on(page)?;
+            let part = words
+                .text
+                .get(range.start..range.end.min(words.text.len()))?;
+            let part = reference::trimmed(part);
+            let range = range.start + part.start..range.start + part.end;
+            (!part.is_empty()).then(|| (page, words.regions(range)))
+        };
+        let Some((first, regions_there)) = pages.clone().find_map(regions) else {
+            // Only white space is selected.
+            return vec![(selection.range.0.page, None)];
+        };
+        let start = regions_there.first().copied();
+        let (last, end) = match pages.rev().find_map(regions) {
+            Some((page, regions)) if page > first => (page, regions.last().copied()),
+            _ => (first, regions_there.get(1).copied()),
+        };
+        let mut places = vec![(first, start)];
+        places.extend((last > first || end.is_some()).then_some((last, end)));
+        places
+    }
+
+    /// What a menu at a point of the content is about: the selection, or else the page.
+    pub fn part(&self, x: f32, y: f32) -> Option<Part> {
+        Some(Part {
+            document: self.document,
+            page: self.layout.at(x, y)?.0,
+            selection: self.selected_range(),
+        })
+    }
+
+    pub fn menu_of_part(&self) -> PopupMenu {
+        let copy = PopupItem::new(COPY, language::copy());
+        PopupMenu::new()
+            .item(copy.enabled(self.has_selection()))
+            .item(reference::item(true))
+    }
+
+    /// Copies a reference to the part that the menu was opened on, or tells why not.
+    pub fn copy_reference(&mut self, part: Part, path: String, tx: &mut Tx) -> Result<(), String> {
+        if let Some(message) = &self.message {
+            return Err(message.clone());
+        }
+        if (part.document, part.selection) != (self.document, self.selected_range()) {
+            return Err(language::selection_changed().to_owned());
+        }
+        match part.selection {
+            Some(_) => self.copy(Wanted::Reference(path), tx),
+            None => tx.copy(path + &reference::on_pages(&[(part.page, None)])),
+        }
+        Ok(())
+    }
+
+    /// Why a reference was not copied after all. Each problem is told once.
+    pub fn take_problem(&mut self) -> Option<String> {
+        self.problem.take()
     }
 
     pub fn on_key(&mut self, key: &KeyEvent, tx: &mut Tx) -> bool {
         match key.key {
             Key::Command('f') => self.open_search(tx),
             Key::Function(3) => self.search_on(!key.mods.shift, tx),
-            Key::Command('c') if self.has_selection() => self.copy(tx),
+            Key::Command('c') if self.has_selection() => self.copy_text(tx),
             Key::Command('a') => self.select_all(),
             Key::Escape if !self.marked.is_empty() => self.marked.clear(),
             Key::Escape if self.has_selection() => self.selection = None,
@@ -790,6 +898,9 @@ impl Pdf {
                     self.words = vec![None; sizes.len()];
                     self.asked.clear();
                     self.selection = None;
+                    if let Some(Wanted::Reference(_)) = self.copying.take() {
+                        self.problem = Some(language::selection_changed().to_owned());
+                    }
                     self.current = None;
                     self.search();
                     self.sizes = sizes;
@@ -813,8 +924,8 @@ impl Pdf {
                         self.found[page] = words.find(self.sought());
                         self.words[page] = Some(words);
                     }
-                    if self.copying {
-                        self.copy(tx);
+                    if let Some(wanted) = self.copying.take() {
+                        self.copy(wanted, tx);
                     }
                 }
                 Event::Rendered(_) | Event::Read { .. } | Event::Same => {}
@@ -878,6 +989,9 @@ impl Pdf {
                 } else if let Some(pdf) = s.pdf_in(id) {
                     pdf.dragged(drag, tx);
                 }
+            })
+            .on_secondary_press_local(move |s: &mut App, at, tx| {
+                s.page_menu(id, (at.x, at.y), at.window(), tx);
             });
         // One page more on each side: scrolling to it does not draw the view again.
         let near = self.shown.start.saturating_sub(1)..self.shown.end + 1;

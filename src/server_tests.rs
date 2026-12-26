@@ -1,10 +1,11 @@
 //! Set `NATJANG_SERVER` to the SSH host name.
-//! Run `cargo test --release --locked server_tests:: -- --ignored`.
+//! Run `cargo test --release --locked server -- --ignored`.
 //! The tests create temporary directories under `/tmp` on the server and remove them on exit.
 
+use std::any::Any;
 use std::collections::HashSet;
-use std::sync::Arc;
 use std::sync::mpsc::{Receiver, channel};
+use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
 use crate::changes::tests::summary;
@@ -16,23 +17,40 @@ use crate::synctex::{Around, Links};
 use crate::watch::Watch;
 use crate::worktree::{self, Worktree};
 
-struct Server {
-    host: String,
-    folder: String,
+/// The files of one server share a connection, which starts again when any test opens or closes one.
+static TURN: RwLock<()> = RwLock::new(());
+
+pub struct Server {
+    pub host: String,
+    pub folder: String,
+    _turn: Box<dyn Any>,
 }
 
 impl Server {
     fn new() -> Self {
+        Self::with(Box::new(TURN.read().unwrap_or_else(|e| e.into_inner())))
+    }
+
+    /// No other test uses a server until this one ends.
+    pub fn alone() -> Self {
+        Self::with(Box::new(TURN.write().unwrap_or_else(|e| e.into_inner())))
+    }
+
+    fn with(turn: Box<dyn Any>) -> Self {
         let host = std::env::var("NATJANG_SERVER")
             .expect("Set NATJANG_SERVER to the SSH host name for these tests.");
         let done = ssh::run(&host, "mktemp -d /tmp/natjang-test-XXXXXXXX", &[]).unwrap();
         let folder = String::from_utf8(done.output).unwrap().trim().to_owned();
         assert!(folder.starts_with("/tmp/natjang-test-"), "{}", done.error);
-        Server { host, folder }
+        Server {
+            host,
+            folder,
+            _turn: turn,
+        }
     }
 
     /// Runs a script in the folder.
-    fn run(&self, script: &str) -> String {
+    pub fn run(&self, script: &str) -> String {
         let script = format!("cd \"$1\" || exit 1\n{script}");
         let done = ssh::run(&self.host, &script, &[&self.folder]).unwrap();
         assert_eq!(done.code, 0, "{}", done.error);
@@ -40,7 +58,7 @@ impl Server {
     }
 
     /// Copy a sample file to the test directory on the server.
-    fn send(&self, name: &str, to: &str) {
+    pub fn send(&self, name: &str, to: &str) {
         let script = "cat > \"$1\"";
         let path = format!("{}/{to}", self.folder);
         let mut command = ssh::command(&self.host, script, &[&path]);
@@ -48,7 +66,7 @@ impl Server {
         assert!(command.stdin(file).status().unwrap().success());
     }
 
-    fn at(&self, path: &str) -> Location {
+    pub fn at(&self, path: &str) -> Location {
         Location::parse(format!("{}:{}", self.host, self.folder).as_ref(), None).join(path)
     }
 }

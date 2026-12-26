@@ -1,13 +1,15 @@
 //! Show uncommitted changes in a Git worktree. Run Git on short-lived threads when the tab opens,
 //! the window regains focus, the worktree changes, or the user requests an update.
 
+use std::cell::Cell;
 use std::collections::{BTreeSet, HashSet};
+use std::ops::Range;
 use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{Receiver, Sender, channel};
 
-use rune::{El, Key, KeyEvent, ScrollAnchor, SelectedText, Tx, col, row, text};
+use rune::{El, Key, KeyEvent, ScrollAnchor, SelectedText, TextSelection, Tx, col, row, text};
 use rune_kit::diff::{
     DiffLine, DiffMode, DiffRowKind, DiffState, DiffView, EXPAND_STEP, Expand, FileDiff, LineKind,
     LineRange, LineRef, Side, parse, parse_folded,
@@ -18,6 +20,7 @@ use rune_kit::{Kit, SegmentedControl};
 use crate::app::{App, Wake, bar, button, sizes};
 use crate::language;
 use crate::look::{scroll_style, sized};
+use crate::reference;
 use crate::source::Location;
 use crate::ssh::{self, CREATE_NO_WINDOW};
 use crate::worktree::Worktree;
@@ -33,6 +36,8 @@ const CONTEXT: u32 = 3;
 const GAP: f32 = 24.0;
 /// Vertical offset for the target line. Leave room for the file header.
 const LANDING: f32 = 64.0;
+/// The key of this view.
+const KEY: &str = "changes";
 /// The list of rows in `DiffView`, and the most rows to look at in it.
 const ROWS: &str = "diff/scroll-scroll-area/scroll/rows";
 const MOST_ROWS: usize = 200;
@@ -46,6 +51,20 @@ enum Scope {
 
 const SCOPES: [Scope; 3] = [Scope::All, Scope::Staged, Scope::Unstaged];
 
+impl Scope {
+    /// Where the lines on a side come from, and what the diff shows, as a reference says it.
+    fn in_reference(self, side: Side) -> (&'static str, &'static str) {
+        match (self, side) {
+            (Scope::All, Side::Old) => ("HEAD", "uncommitted changes"),
+            (Scope::All, Side::New) => ("worktree", "uncommitted changes"),
+            (Scope::Staged, Side::Old) => ("HEAD", "staged changes"),
+            (Scope::Staged, Side::New) => ("index", "staged changes"),
+            (Scope::Unstaged, Side::Old) => ("index", "unstaged changes"),
+            (Scope::Unstaged, Side::New) => ("worktree", "unstaged changes"),
+        }
+    }
+}
+
 /// A changed file that has no diff to show.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Other {
@@ -57,6 +76,7 @@ pub enum Other {
 #[derive(Debug)]
 struct Report {
     /// Root of the Git worktree. File paths are relative to this directory.
+    scope: Scope,
     top: Location,
     /// The Git directory of the worktree, on the same computer.
     git_dir: String,
@@ -106,6 +126,8 @@ struct Place {
 pub struct Changes {
     root: Location,
     scope: Scope,
+    /// The scope of the diff on screen. A new one shows only after Git has answered.
+    compared: Scope,
     /// Whether the user selected a side-by-side diff.
     split: bool,
     /// Whether the view is wide enough for two columns.
@@ -138,6 +160,8 @@ pub struct Changes {
     unseen: Option<Place>,
     /// Counts the changes of the file list.
     revision: u64,
+    /// The rows on screen, to which the selection belongs.
+    drawn: Cell<(u64, usize)>,
     wake: Wake,
     tx: Sender<Message>,
     rx: Receiver<Message>,
@@ -156,6 +180,7 @@ impl Changes {
             off: false,
             root,
             scope: Scope::All,
+            compared: Scope::All,
             split: false,
             wide: false,
             state,
@@ -170,6 +195,7 @@ impl Changes {
             again: false,
             unseen: None,
             revision: 0,
+            drawn: Cell::default(),
             wake,
             tx,
             rx,
@@ -197,6 +223,136 @@ impl Changes {
 
     pub fn full_path(&self, path: &str) -> Location {
         self.top.join(path)
+    }
+
+    /// The root of the worktree, once Git has told it.
+    pub fn top(&self) -> Option<&Location> {
+        self.loaded.then_some(&self.top)
+    }
+
+    /// Whether the selected text is in the diff.
+    pub fn has(selected: &TextSelection) -> bool {
+        let mut texts = selected.texts().iter();
+        texts.any(|t| t.path().split('/').any(|part| part == KEY))
+    }
+
+    fn version(&self) -> (u64, usize) {
+        (self.revision, self.state.row_count())
+    }
+
+    /// The places of the selected text, with a line for each file, and an excerpt. `path` gives the
+    /// path of a file in the reference.
+    pub fn reference(
+        &self,
+        selected: &TextSelection,
+        path: impl Fn(&Location) -> Result<String, String>,
+    ) -> Result<String, String> {
+        if let Some(message) = &self.message {
+            return Err(message.clone());
+        }
+        let changed = || language::selection_changed().to_owned();
+        if self.drawn.get() != self.version() {
+            return Err(changed());
+        }
+        // Blank lines at the ends of the selection are not in its text.
+        let texts = selected.texts();
+        let ends = texts.first().zip(texts.last());
+        let ends = ends.and_then(|(a, b)| Some((self.row_with(a)?, self.row_with(b)?)));
+        let (first, last) = ends.ok_or_else(changed)?;
+        let rows = first..last + 1;
+        let sides = match side_of(selected) {
+            Side::Old => [Side::Old, Side::New],
+            Side::New => [Side::New, Side::Old],
+        };
+        let find = |side| Some((side, self.selected_lines(rows.clone(), side, selected)?));
+        let (side, lines) = sides.into_iter().find_map(find).ok_or_else(changed)?;
+        let (version, compared) = self.compared.in_reference(side);
+        let mut places = Vec::new();
+        for lines in lines.chunk_by(|a, b| a.0 == b.0) {
+            let file = &self.state.files()[lines[0].0];
+            let name = match side {
+                Side::Old => &file.old_path,
+                Side::New => &file.new_path,
+            };
+            let name = name.as_deref().unwrap_or(file.path());
+            let path = path(&self.full_path(name))?;
+            let lines: Vec<u32> = lines.iter().map(|l| l.1).collect();
+            let mut all = file.hunks.iter().flat_map(|h| &h.lines);
+            let is_removed = |l: &rune_kit::diff::Line| {
+                l.new.is_none() && l.old.is_some_and(|n| lines.binary_search(&n).is_ok())
+            };
+            let removed = match side == Side::Old && all.any(is_removed) {
+                true => "removed lines, ",
+                false => "",
+            };
+            let lines = reference::ranges(&lines);
+            places.push(format!("{path}:{lines} in {version} ({removed}{compared})"));
+        }
+        let places = reference::shortened(places, |rest| match rest {
+            1 => "… 1 more file".to_owned(),
+            rest => format!("… {rest} more files"),
+        });
+        Ok(reference::with_excerpt(
+            places.join("\n"),
+            "Text",
+            selected.text(),
+        ))
+    }
+
+    /// The row on screen with the selected text.
+    fn row_with(&self, text: &SelectedText) -> Option<usize> {
+        let (file, at) = line_of(text)?;
+        self.state.row_of_line(file, at.side, at.line)
+    }
+
+    /// The file and the number of each selected line on `side`, without blank lines at both ends.
+    /// `None` if the selected text is not the text of these lines.
+    fn selected_lines(
+        &self,
+        rows: Range<usize>,
+        side: Side,
+        selected: &TextSelection,
+    ) -> Option<Vec<(usize, u32)>> {
+        let rows = rows.filter_map(|r| self.state.row_meta(r));
+        let mut lines: Vec<(usize, u32)> = rows
+            .filter(|r| r.kind == DiffRowKind::Line)
+            .filter_map(|r| {
+                let line = match side {
+                    Side::Old => r.old_line,
+                    Side::New => r.new_line,
+                };
+                Some((r.file, line?))
+            })
+            .collect();
+        let parts: Vec<&str> = selected.text().split('\n').collect();
+        if selected.truncated() {
+            // Rune copies only the first part of a very long selection.
+            lines.truncate(parts.len());
+        }
+        let last = parts.len() - 1;
+        let is_same = |(i, (&(file, line), part)): (usize, (&(usize, u32), &&str))| {
+            let line = self.state.line_text(file, LineRef::new(side, line));
+            line.is_some_and(|line| match i {
+                0 if last == 0 => line.contains(part),
+                0 => line.ends_with(part),
+                i if i == last => line.starts_with(part),
+                _ => line == *part,
+            })
+        };
+        let mut both = lines.iter().zip(&parts).enumerate();
+        if lines.len() != parts.len() || !both.all(is_same) {
+            return None;
+        }
+        let is_text = |part: &&str| !part.trim().is_empty();
+        let range = match (
+            parts.iter().position(is_text),
+            parts.iter().rposition(is_text),
+        ) {
+            (Some(first), Some(last)) => first..last + 1,
+            // Only white space. The selection can end before the first character of a line.
+            _ => 0..parts.len() - usize::from(last > 0 && parts[last].is_empty()),
+        };
+        Some(lines[range].to_vec())
     }
 
     pub fn state(&self) -> &DiffState {
@@ -348,6 +504,7 @@ impl Changes {
         self.loaded = true;
         self.message = None;
         if self.state.files() == report.files {
+            self.compared = report.scope;
             self.others = report.others;
             self.revision += u64::from(!same);
             return !same;
@@ -385,6 +542,13 @@ impl Changes {
             _ => None,
         };
         let state = &self.state;
+        // The key has the position of the file in the list, where another file can be now.
+        let files = state.files();
+        let selected_files: Vec<(usize, String)> = texts
+            .iter()
+            .filter_map(file_of)
+            .filter_map(|i| Some((i, files.get(i)?.path().to_owned())))
+            .collect();
         let line = |at: DiffLine| {
             self.line(
                 state.row_of_line(at.file, at.at.side, at.at.line)?,
@@ -418,6 +582,7 @@ impl Changes {
             .map(|i| state.files()[i].path().to_owned())
             .collect();
 
+        self.compared = report.scope;
         self.others = report.others;
         self.revision += 1;
         self.state.set_files(report.files);
@@ -446,6 +611,13 @@ impl Changes {
             && new != *key
         {
             tx.select_text(format!("{above}/{new}/{below}"), range);
+        } else {
+            let files = self.state.files();
+            let is_same =
+                |(i, path): &(usize, String)| files.get(*i).is_some_and(|f| f.path() == path);
+            if !selected_files.iter().all(is_same) {
+                tx.clear_text_selection();
+            }
         }
         let top = top.and_then(|l| Some((self.find(&l)?, l.path)));
         // The line may have another number now.
@@ -809,8 +981,9 @@ impl Changes {
     }
 
     pub fn view(&self, id: u64, s: &App, k: &Kit) -> El {
+        self.drawn.set(self.version());
         let root = col()
-            .key("changes")
+            .key(KEY)
             .w_full()
             .h_full()
             .fill(k.c.bg_base)
@@ -845,7 +1018,8 @@ impl Changes {
                 }
             })
             .build(s, &print);
-        root.child(col().w_full().grow(1.0).min_h(0.0).child(diff))
+        let diff = col().w_full().grow(1.0).min_h(0.0).child(diff);
+        root.child(reference::with_menu(diff))
     }
 
     fn bar(&self, k: &Kit, id: u64, size: f32) -> El {
@@ -912,6 +1086,47 @@ impl Changes {
             sizes(k, id, language::font_size(), format!("{size} pt")),
         )
     }
+}
+
+/// The side of the selected lines. In one column, the key of a row starts with `o` for a removed
+/// line and with `n` for an added line. In two columns, the key of the column follows.
+fn side_of(selected: &TextSelection) -> Side {
+    let side = |t: &SelectedText| {
+        let (row, column) = row_of(t)?;
+        match (column, row.split_once('.')?.1.chars().next()?) {
+            ("old", _) => Some(Side::Old),
+            ("new", _) => Some(Side::New),
+            (_, 'o') => Some(Side::Old),
+            (_, 'n') => Some(Side::New),
+            _ => None,
+        }
+    };
+    // Unchanged lines are the same on both sides.
+    selected.texts().iter().find_map(side).unwrap_or(Side::New)
+}
+
+/// The key of the row of a selected text, and the key of the element in it.
+fn row_of(text: &SelectedText) -> Option<(&str, &str)> {
+    let mut parts = text.path().split('/').skip_while(|p| *p != "rows").skip(1);
+    Some((parts.next()?, parts.next()?))
+}
+
+/// The position in the list of the file with the selected text.
+fn file_of(text: &SelectedText) -> Option<usize> {
+    Some(line_of(text)?.0)
+}
+
+/// The file and a line of the row with the selected text. The key of a row is `df0.c12`, with the
+/// old number of an unchanged or a removed line, or the new number of an added one.
+fn line_of(text: &SelectedText) -> Option<(usize, LineRef)> {
+    let (file, line) = row_of(text)?.0.strip_prefix("df")?.split_once('.')?;
+    let side = match line.chars().next()? {
+        'c' | 'o' => Side::Old,
+        'n' => Side::New,
+        _ => return None,
+    };
+    let line = line.get(1..)?.parse().ok()?;
+    Some((file.parse().ok()?, LineRef::new(side, line)))
 }
 
 type Output = Result<Vec<u8>, String>;
@@ -1098,6 +1313,7 @@ fn read(at: &Location, scope: Scope, open: &[String]) -> Result<Report, String> 
     let texts = open.iter().zip(texts);
     let texts = texts.filter_map(|(&i, t)| Some((i, t?))).collect();
     Ok(Report {
+        scope,
         top,
         git_dir,
         files,

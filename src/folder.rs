@@ -40,8 +40,8 @@ impl Row {
 type Children = HashMap<String, Vec<Entry>>;
 
 enum Listing {
-    /// Every folder of a Git work tree.
-    Git(Children),
+    /// Every folder of a Git work tree, and the root of the work tree.
+    Git(Children, Option<Location>),
     /// One folder, read when it is opened.
     Folder(String, Result<Vec<Entry>, String>),
     /// Every file below a folder without Git, read when the user looks for one.
@@ -59,6 +59,8 @@ struct Below {
 pub struct Folder {
     root: Location,
     git: bool,
+    /// The root of the Git work tree, which can be above the folder.
+    top: Option<Location>,
     children: Children,
     open: HashSet<String>,
     rows: Vec<Row>,
@@ -79,6 +81,7 @@ impl Folder {
         let mut folder = Folder {
             root,
             git: false,
+            top: None,
             children: HashMap::new(),
             open: HashSet::new(),
             rows: Vec::new(),
@@ -101,6 +104,11 @@ impl Folder {
     /// Whether the list comes from Git.
     pub fn is_git(&self) -> bool {
         self.git
+    }
+
+    /// The root of the Git work tree, once the list has been read.
+    pub fn top(&self) -> Option<&Location> {
+        self.top.as_ref()
     }
 
     pub fn rows(&self) -> &[Row] {
@@ -212,8 +220,9 @@ impl Folder {
             self.message = None;
             match listing {
                 Listing::Files(_) => {}
-                Listing::Git(children) => {
+                Listing::Git(children, top) => {
                     self.git = true;
+                    self.top = top;
                     self.below = Some(Ok(all(&children)));
                     self.children = children;
                 }
@@ -224,6 +233,7 @@ impl Folder {
                             self.below = None;
                         }
                         self.git = false;
+                        self.top = None;
                         if self.finding {
                             self.search();
                         }
@@ -278,7 +288,7 @@ impl Folder {
 fn read(root: &Location, path: String, try_git: bool) -> Listing {
     match root {
         Location::Local(root) => match try_git.then(|| git_files(root)).flatten() {
-            Some(files) => Listing::Git(tree(&files)),
+            Some(files) => Listing::Git(tree(&files), work_tree(root)),
             None => {
                 let entries = read_folder(&root.join(&path), &path);
                 Listing::Folder(path, entries)
@@ -288,12 +298,12 @@ fn read(root: &Location, path: String, try_git: bool) -> Listing {
     }
 }
 
-/// If `$2` is nonempty and Git recognizes the folder, list files and deleted paths under it.
-/// Then list PDFs directly in the folder. An empty name separates the lists. Otherwise, prefix
-/// each entry with its type.
+/// If `$2` is nonempty and Git recognizes the folder, print the root of the work tree, then list
+/// files and deleted paths under the folder. Then list PDFs directly in the folder. An empty name
+/// separates the lists. Otherwise, prefix each entry with its type.
 const LIST: &str = r#"cd -- "$1" || exit 1
-if [ "$2" ] && git -c core.fsmonitor=false rev-parse --show-toplevel >/dev/null 2>&1; then
-    printf 'git\0'
+if [ "$2" ] && top=$(git -c core.fsmonitor=false rev-parse --show-toplevel 2>/dev/null); then
+    printf 'git\0%s\0' "$top"
     git -c core.fsmonitor=false ls-files -z -co --exclude-standard; printf '\0'
     git -c core.fsmonitor=false ls-files -z -d; printf '\0'
     find . -maxdepth 1 -iname '*.pdf' -type f -printf '%f\0'
@@ -317,11 +327,12 @@ fn read_remote(host: &str, root: &str, path: String, try_git: bool) -> Listing {
     let mut names = output.split_terminator('\0');
     match names.next() {
         Some("git") => {
+            let top = names.next().and_then(|top| Location::remote(host, top));
             let mut files: Vec<String> = list(&mut names);
             let deleted: HashSet<String> = list(&mut names);
             files.retain(|f| !deleted.contains(f));
             files.extend(names.map(str::to_owned));
-            Listing::Git(tree(&files))
+            Listing::Git(tree(&files), top)
         }
         Some("folder") => {
             let entry = |name: &str| {
@@ -460,6 +471,13 @@ fn git_files(root: &Path) -> Option<Vec<String>> {
     Some(files)
 }
 
+/// The closest folder with `.git`, which is a file in a submodule or an added work tree.
+fn work_tree(folder: &Path) -> Option<Location> {
+    let mut above = folder.ancestors();
+    let top = above.find(|f| f.join(".git").exists())?;
+    Some(Location::Local(top.to_owned()))
+}
+
 fn read_folder(folder: &Path, path: &str) -> Result<Vec<Entry>, String> {
     let error = |e| format!("{}: {e}", language::folder_not_read());
     let mut entries = Vec::new();
@@ -549,6 +567,7 @@ mod tests {
         std::fs::write(dir.0.join("a.pdf"), "").unwrap();
         let (mut folder, rx) = open(&dir.0);
         wait(&mut folder, &rx);
+        assert_eq!(folder.top(), None);
         assert_eq!(names(&folder), ["절/", "a.pdf", "B.md"]);
         folder.toggle("절");
         wait(&mut folder, &rx);
@@ -627,5 +646,11 @@ mod tests {
             folder.files().unwrap(),
             [".gitignore", "out/본문.tex", "원고.pdf"]
         );
+        // The root of the work tree is above an inner folder.
+        let top = Location::Local(dir.0.clone());
+        assert_eq!(folder.top(), Some(&top));
+        let (mut inner, rx) = open(&dir.0.join("out"));
+        wait(&mut inner, &rx);
+        assert_eq!(inner.top(), Some(&top));
     }
 }

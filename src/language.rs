@@ -167,6 +167,13 @@ texts! {
     break_letters() "글자", "Letters";
     edit_settings() "설정 파일 열기", "Open settings file";
 
+    // The menu of selected text.
+    copy() "복사", "Copy";
+    copy_reference() "참조 복사", "Copy reference";
+    reference_not_copied(problem: &str) "참조를 복사하지 않았습니다. {problem}", "The reference was not copied. {problem}";
+    selection_changed() "메뉴를 연 뒤 문서나 선택한 내용이 바뀌었습니다.", "The document or the selection has changed since the menu opened.";
+    path_not_written() "파일 경로에 텍스트로 적을 수 없는 문자가 있습니다.", "The path of the file has characters that cannot be written as text.";
+
     // About this program.
     about() "Natjang 정보", "About Natjang";
     version(number: &str) "버전 {number}", "Version {number}";
@@ -352,7 +359,7 @@ fn own_label(label: Label<'_>) -> Option<String> {
     }
     let text = match label {
         Label::Cut => "잘라내기",
-        Label::Copy => "복사",
+        Label::Copy => copy(),
         Label::Paste => "붙여넣기",
         Label::SelectAll => "모두 선택",
         Label::Undo => "실행 취소",

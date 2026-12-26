@@ -4,22 +4,30 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
+use std::ops::Range;
 use std::path::{Component, Path};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use rune::{El, Image, ImageCache, ImageError, ImageId, ScrollAnchor, ScrollSpec, Tx, col};
+use rune::{
+    El, Image, ImageCache, ImageError, ImageId, ScrollAnchor, ScrollSpec, SelectedText,
+    TextSelection, Tx, col,
+};
+use rune_kit::markdown::{Block, Dialect, Rendered as Shown, parse_cached_with};
 use rune_kit::{Kit, Markdown};
 
 use crate::app::{App, Wake, document_key};
 use crate::document::Text;
 use crate::look::scroll_bar;
+use crate::reference;
 use crate::session::Place;
 use crate::source::{self, Loaded, Location};
 
 /// The name that Rune gives the list of blocks. A short document has none.
 const BLOCKS: &str = "vblocks";
+/// How many places with the selected characters are compared in one text.
+const MOST_PLACES: usize = 100;
 
 pub struct Rendered {
     /// The tab it is in.
@@ -122,6 +130,39 @@ impl Rendered {
         tx.scroll_to_anchor(ScrollAnchor::new(key, block.local_offset));
     }
 
+    /// The key of the scrolled element.
+    pub fn key(&self) -> &str {
+        &self.key
+    }
+
+    /// The lines of the file that show the selected text, as they follow its path. Empty if they
+    /// are not known.
+    pub fn lines(&self, text: &Text, selected: &TextSelection) -> String {
+        // As in `view`, so that Rune parses the document once.
+        let dialect = Dialect::new().html_as_text(true);
+        let blocks = parse_cached_with(&text.body, dialect);
+        let mut leaves = Vec::new();
+        add_leaves(&blocks, "", &mut leaves);
+        let shown = Shown::new_with(&text.body, dialect);
+        let map = Map {
+            text,
+            leaves,
+            shown,
+        };
+        let lines = map.lines(&self.key, selected.texts());
+        let Some(lines) = lines.filter(|_| !text.has_lone_cr) else {
+            return String::new();
+        };
+        let around = match lines.is_exact {
+            true => "",
+            false => " (containing block)",
+        };
+        format!(
+            ":{}{around}",
+            reference::span(lines.first + 1, lines.last + 1)
+        )
+    }
+
     pub fn show(&mut self, tx: &mut Tx) {
         tx.scroll_to_y(self.key.as_str(), self.scroll);
         self.returning = self.top.is_some();
@@ -186,7 +227,201 @@ impl Rendered {
                 }
             })
             .child(col().w_full().padding(24.0).child(document));
-        scroll_bar(viewport, k)
+        scroll_bar(reference::with_menu(viewport), k)
+    }
+}
+
+/// How the screen shows a text of the document.
+#[derive(Clone, Copy, PartialEq)]
+enum Shape {
+    /// One element has all of it.
+    Whole,
+    /// Each line has its own element.
+    Lines,
+    /// The text describes an image and is not on screen.
+    Image,
+}
+
+/// A text of the document: a paragraph, a heading, a code block or a cell of a table.
+struct Leaf<'a> {
+    /// The keys that Rune gives to its block and to the blocks around it, such as `b2/i1/b0`.
+    at: String,
+    text: &'a str,
+    shape: Shape,
+}
+
+/// The first and the last line, counted from 0.
+#[derive(Clone, Copy)]
+struct Lines {
+    first: usize,
+    last: usize,
+    /// Otherwise the lines are those of the whole text, because the place in it is not known.
+    is_exact: bool,
+}
+
+impl Lines {
+    fn around(self) -> Self {
+        Lines {
+            is_exact: false,
+            ..self
+        }
+    }
+}
+
+/// Leads from the texts on screen to the lines of the Markdown file.
+struct Map<'a> {
+    text: &'a Text,
+    leaves: Vec<Leaf<'a>>,
+    /// The same texts in the same order, without those that are not drawn as text.
+    shown: Shown,
+}
+
+impl Map<'_> {
+    /// The lines from the first to the last selected text.
+    fn lines(&self, key: &str, selected: &[SelectedText]) -> Option<Lines> {
+        let (first, last) = (selected.first()?, selected.last()?);
+        let leaf = |t: &SelectedText| {
+            let at = address(t.path(), key);
+            self.leaves.iter().position(|l| l.at == at)
+        };
+        let (from, to) = (leaf(first)?, leaf(last)?);
+        // The selection can start behind the last character of a text, or end before the first one
+        // of another. Rune does not always give the texts between them.
+        let is_blank = |t: &SelectedText| from < to && t.text().trim().is_empty();
+        let start = match is_blank(first) {
+            true => (from + 1..=to).find_map(|i| self.whole(i)),
+            false => self.find(from, first),
+        }?;
+        let end = match is_blank(last) {
+            true => (from..to).rev().find_map(|i| self.whole(i)),
+            false => self.find(to, last),
+        }?;
+        (start.first <= end.last).then_some(Lines {
+            first: start.first,
+            last: end.last,
+            is_exact: start.is_exact && end.is_exact,
+        })
+    }
+
+    fn whole(&self, leaf: usize) -> Option<Lines> {
+        let (n, shown) = self.shown(leaf)?;
+        self.lines_of(n, shown, 0..shown.len())
+            .filter(|_| self.leaves[leaf].shape != Shape::Image)
+    }
+
+    /// The lines of the selected part of a text.
+    fn find(&self, leaf: usize, selected: &SelectedText) -> Option<Lines> {
+        let (n, shown) = self.shown(leaf)?;
+        let (part, range) = (selected.text(), selected.range());
+        let around = self.lines_of(n, shown, 0..shown.len())?.around();
+        let exact = |range| self.lines_of(n, shown, range).or(Some(around));
+        // Offsets on screen count characters that are not in the file, so only the two ends are
+        // the same.
+        if self.leaves[leaf].shape == Shape::Whole {
+            if range.start == 0 && shown.starts_with(part) {
+                return exact(0..part.len());
+            }
+            if range.end == selected.len() && shown.ends_with(part) {
+                return exact(shown.len() - part.len()..shown.len());
+            }
+        }
+        // The same characters can be at several places. That does not matter on the same lines.
+        let mut found: Option<Lines> = None;
+        let mut from = 0;
+        for _ in 0..MOST_PLACES {
+            let Some(at) = shown[from..].find(part).filter(|_| !part.is_empty()) else {
+                return found.or(Some(around));
+            };
+            let start = from + at;
+            let lines = exact(start..start + part.len())?;
+            if found.is_some_and(|f| (f.first, f.last) != (lines.first, lines.last)) {
+                break;
+            }
+            found = Some(lines);
+            // Two places can overlap.
+            from = shown.ceil_char_boundary(start + 1);
+        }
+        Some(around)
+    }
+
+    /// The number of a text among those on screen, and its characters there.
+    fn shown(&self, leaf: usize) -> Option<(usize, &str)> {
+        let text = self.leaves[leaf].text;
+        visible(text).next()?;
+        let same = |other: &str| visible(other).eq(visible(text));
+        let count = |leaves: &[Leaf]| leaves.iter().filter(|l| same(l.text)).count();
+        let shown: Vec<_> = (self.shown.texts().enumerate())
+            .filter(|(_, other)| same(other))
+            .collect();
+        // A formula drawn as an image is not among them. Then equal texts cannot be told apart.
+        (shown.len() == count(&self.leaves)).then(|| shown[count(&self.leaves[..leaf])])
+    }
+
+    /// The lines that show `range` of the `n`th text on screen.
+    fn lines_of(&self, n: usize, shown: &str, range: Range<usize>) -> Option<Lines> {
+        let part = reference::trimmed(&shown[range.clone()]);
+        let range = match part.is_empty() {
+            true => range,
+            false => range.start + part.start..range.start + part.end,
+        };
+        let bytes = self.shown.source_ranges(&self.text.body, n, range);
+        Some(Lines {
+            first: self.text.line_at(bytes.first()?.start),
+            last: self.text.line_at(bytes.last()?.end - 1),
+            is_exact: true,
+        })
+    }
+}
+
+/// The characters of a text without white space and without those that Rune puts around inline code.
+fn visible(text: &str) -> impl Iterator<Item = char> {
+    let added = |c: char| matches!(c, '\u{200b}' | '\u{2066}' | '\u{2069}');
+    text.chars()
+        .filter(move |&c| !c.is_whitespace() && !added(c))
+}
+
+/// Finds the keys of the blocks in the path of an element in the document with this `key`.
+fn address(path: &str, key: &str) -> String {
+    let is_block = |part: &&str| {
+        let number = part.strip_prefix(['b', 'i', 'r', 'c']);
+        *part == "th" || number.is_some_and(|n| n.parse::<usize>().is_ok())
+    };
+    let inside = path.split('/').skip_while(|part| *part != key).skip(1);
+    let named = inside.filter(|part| !part.starts_with('#') && *part != BLOCKS);
+    named.take_while(is_block).collect::<Vec<_>>().join("/")
+}
+
+/// Lists the texts of `blocks`. Their order is that of `Shown`.
+fn add_leaves<'a>(blocks: &'a [Block], above: &str, leaves: &mut Vec<Leaf<'a>>) {
+    for (n, block) in blocks.iter().enumerate() {
+        let at = match above {
+            "" => format!("b{n}"),
+            above => format!("{above}/b{n}"),
+        };
+        let mut add = |at, text, shape| leaves.push(Leaf { at, text, shape });
+        match block {
+            Block::Para(t) | Block::Heading(_, t) => add(at, &t.text, Shape::Whole),
+            Block::Code(t) | Block::Mermaid(t) => add(at, t, Shape::Whole),
+            Block::Diff(t) => add(at, t, Shape::Lines),
+            Block::Image { alt, .. } => add(at, alt, Shape::Image),
+            Block::Table(table) => {
+                for (c, cell) in table.head.iter().enumerate() {
+                    add(format!("{at}/th/c{c}"), &cell.text, Shape::Whole);
+                }
+                for (r, row) in table.rows.iter().enumerate() {
+                    for (c, cell) in row.iter().enumerate() {
+                        add(format!("{at}/r{r}/c{c}"), &cell.text, Shape::Whole);
+                    }
+                }
+            }
+            Block::List { items, .. } => {
+                for (i, item) in items.iter().enumerate() {
+                    add_leaves(item, &format!("{at}/i{i}"), leaves);
+                }
+            }
+            Block::Quote(inner) => add_leaves(inner, &at, leaves),
+            Block::Rule => {}
+        }
     }
 }
 

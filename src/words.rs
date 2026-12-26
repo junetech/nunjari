@@ -104,13 +104,7 @@ impl Words {
         }
         last.letters.end = line.letters.end;
         last.text.end = line.text.end - 1;
-        let (a, b) = (last.area, line.area);
-        last.area = [
-            a[0].min(b[0]),
-            a[1].min(b[1]),
-            a[2].max(b[2]),
-            a[3].max(b[3]),
-        ];
+        last.area = union(last.area, line.area);
         (last.base, last.em) = (line.base, line.em);
     }
 
@@ -263,6 +257,11 @@ impl Words {
             .take_while(|l| l.text.start < range.end)
             .filter_map(covered)
             .collect()
+    }
+
+    /// The areas of `range` of the text: one, or two if it goes on in the next column.
+    pub fn regions(&self, range: Range<usize>) -> Vec<Area> {
+        regions(&self.areas(range))
     }
 
     /// Find matches for `query`. Treat line breaks as spaces and allow optional hyphens at line
@@ -581,6 +580,38 @@ impl Device<'_> for Reader {
     fn pop_transparency_group(&mut self) {}
 }
 
+fn union(a: Area, b: Area) -> Area {
+    [
+        a[0].min(b[0]),
+        a[1].min(b[1]),
+        a[2].max(b[2]),
+        a[3].max(b[3]),
+    ]
+}
+
+/// Joins the areas of lines. A line that is wholly above the line before it, and beside the lines
+/// so far, starts another region. More than two regions can be a table or a figure instead of
+/// columns, so they become one.
+fn regions(lines: &[Area]) -> Vec<Area> {
+    let mut regions: Vec<Area> = Vec::new();
+    let mut before: Option<Area> = None;
+    for &line in lines {
+        match (regions.last_mut(), before) {
+            (Some(region), Some(before))
+                if line[3] > before[1] || (line[0] < region[2] && region[0] < line[2]) =>
+            {
+                *region = union(*region, line);
+            }
+            _ => regions.push(line),
+        }
+        before = Some(line);
+    }
+    if regions.len() > 2 {
+        return regions.into_iter().reduce(union).into_iter().collect();
+    }
+    regions
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -608,6 +639,33 @@ mod tests {
         assert!(area[1] < 0.2 && area[3] > 0.2, "{area:?}");
         assert_eq!(words.areas(0..words.text.len()).len(), 3);
         assert_eq!(words.areas(3..3).len(), 0);
+    }
+
+    #[test]
+    fn lines_become_one_area_for_each_column() {
+        // Lines of a column. All numbers have an exact binary form.
+        let column = |left: f32, tops: &[f32]| -> Vec<Area> {
+            let line = |top: &f32| [left, *top, left + 0.375, top + 0.0625];
+            tops.iter().map(line).collect()
+        };
+        let left = column(0.0625, &[0.75, 0.875]);
+        let right = column(0.5, &[0.125, 0.25, 0.375]);
+        let (one, two) = ([0.0625, 0.75, 0.4375, 0.9375], [0.5, 0.125, 0.875, 0.4375]);
+        assert!(regions(&[]).is_empty());
+        assert_eq!(regions(&left), [one]);
+        assert_eq!(regions(&[left, right].concat()), [one, two]);
+        // A formula above the end of its line, and a heading over both columns.
+        let formula = [[0.0, 0.5, 0.25, 0.5625], [0.3125, 0.4375, 0.375, 0.515625]];
+        assert_eq!(regions(&formula), [[0.0, 0.4375, 0.375, 0.5625]]);
+        let heading = [[0.0, 0.0625, 1.0, 0.09375], [0.5, 0.125, 0.875, 0.1875]];
+        assert_eq!(regions(&heading), [[0.0, 0.0625, 1.0, 0.1875]]);
+        // The columns of a table.
+        let table = [
+            [0.0, 0.5, 0.25, 0.5625],
+            [0.375, 0.375, 0.5, 0.4375],
+            [0.625, 0.25, 0.75, 0.3125],
+        ];
+        assert_eq!(regions(&table), [[0.0, 0.25, 0.75, 0.5625]]);
     }
 
     #[test]
