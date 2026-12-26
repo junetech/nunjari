@@ -8,7 +8,7 @@
 
 # Nunjari (눈자리)
 
-A **read-only viewer** for Windows. Read code, Markdown, PDFs, and Git diffs on your PC or a Linux server over SSH.
+A **lightweight, read-only viewer** for Windows. Read code, Markdown, PDFs, and Git diffs on your PC or a Linux server over SSH.
 
 > *Nunjari* (눈자리) suggests the spot your eyes settle on.
 > In Korean, *nun* means "eye" and *jari* means "place."
@@ -25,7 +25,7 @@ Nunjari is **read-only by design**.
 
 ## Features
 
-### Read what AI wrote
+### Read what AI writes
 
 - Follow uncommitted Git changes as you work.
 - Read code with syntax highlighting.
