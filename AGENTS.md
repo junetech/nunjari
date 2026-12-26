@@ -1,4 +1,4 @@
-# Natjang 문서 작성 지침
+# Nunjari 문서 작성 지침
 
 ## 메모리 단위
 
@@ -10,7 +10,7 @@
 - 이전 기록은 계산 근거를 확인한 뒤에만 단위를 바꿉니다. 파일 크기와
   전송량은 메모리 사용량과 구분합니다.
 - 측정 명령은
-  [계획서의 자원 측정 절](vault/natjang-plan.md#cpu-gpu-메모리-측정)을
+  [계획서의 자원 측정 절](vault/nunjari-plan.md#cpu-gpu-메모리-측정)을
   참고합니다.
 
 ## Markdown 작성 규칙
@@ -42,8 +42,8 @@ npm ci --prefix .markdownlint/tools
 아래 명령에서 예시 경로를 수정한 파일의 경로로 바꿔 실행합니다.
 
 ```powershell
-node .markdownlint/tools/reflow.mjs vault/natjang-plan.md
-markdownlint-cli2 vault/natjang-plan.md
+node .markdownlint/tools/reflow.mjs vault/nunjari-plan.md
+markdownlint-cli2 vault/nunjari-plan.md
 ```
 
 `reflow.mjs`는 줄 길이 제한을 넘은 문단의 줄바꿈을 조정합니다. 렌더링 결과가
@@ -54,7 +54,7 @@ markdownlint-cli2 vault/natjang-plan.md
 파일 수를 확인합니다.
 
 ```powershell
-node .markdownlint/tools/render-diff.mjs vault/natjang-plan.md
+node .markdownlint/tools/render-diff.mjs vault/nunjari-plan.md
 ```
 
 저장소 전체를 검사할 때는 `markdownlint-cli2 "**/*.md"`를 실행합니다.

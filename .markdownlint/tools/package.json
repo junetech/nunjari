@@ -1,5 +1,5 @@
 {
-  "name": "natjang-markdown-tools",
+  "name": "nunjari-markdown-tools",
   "private": true,
   "description": "Scripts to wrap Markdown text and compare rendered output",
   "type": "module",
