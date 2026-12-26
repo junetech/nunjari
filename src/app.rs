@@ -3688,6 +3688,32 @@ pub mod tests {
     }
 
     #[test]
+    fn a_restored_diff_loads_without_a_focus_event() {
+        let dir = TempDir::new("restore diff");
+        let repo = dir.0.join("repo");
+        let store = dir.0.join("session.json");
+        std::fs::create_dir(&repo).unwrap();
+        git(&repo, &["init", "-q"]);
+        let file = repo.join("a.txt");
+        std::fs::write(&file, "before\n").unwrap();
+        git(&repo, &["add", "a.txt"]);
+        git(&repo, &["commit", "-qm", "a"]);
+        std::fs::write(&file, "after\n").unwrap();
+
+        let (first, _rx) = open_changes(&repo);
+        assert_eq!(first.state.changes().unwrap().requests(), 1);
+        first.state.session().write(&store).unwrap();
+        drop(first);
+
+        let (mut rt, _rx) = begin(&store, Vec::new());
+        rt.poll = Some(poll);
+        assert_eq!(rt.state.changes().unwrap().requests(), 1);
+        assert!(wait_for(&mut rt, 5.0, |c| c.diff_files() == 1 && !c.waiting()));
+        assert!(shows(&rt, "before"));
+        assert!(shows(&rt, "after"));
+    }
+
+    #[test]
     fn shows_changes_and_keeps_the_place_when_they_are_read_again() {
         let dir = TempDir::new("diff");
         git(&dir.0, &["init", "-q"]);

@@ -172,7 +172,7 @@ impl Changes {
         let (tx, rx) = channel();
         let mut state = DiffState::new(Vec::new());
         state.set_wrap(wrap);
-        Changes {
+        let mut changes = Changes {
             top: root.clone(),
             git_dir: String::new(),
             ignored: HashSet::new(),
@@ -199,7 +199,10 @@ impl Changes {
             wake,
             tx,
             rx,
-        }
+        };
+        // Restoring a visible tab at startup does not call show or require a focus event.
+        changes.refresh();
+        changes
     }
 
     pub fn revision(&self) -> u64 {
@@ -396,21 +399,19 @@ impl Changes {
 
     /// Refresh the diff when it comes back on screen.
     pub fn look_again(&mut self) {
-        if self.tree.is_none() {
+        if self.loaded && self.tree.is_none() {
             self.watch();
         } else if self.waiting() && !self.off {
-            // Later changes will be noticed.
+            // Opening a tab can be followed immediately by show or a focus event.
             return;
         }
         self.refresh();
     }
 
+    // The first response tells us which worktree to watch.
     fn watch(&mut self) {
-        // The root of the worktree is unknown before the first response.
-        if self.loaded {
-            let (ignored, wake) = (self.ignored.clone(), self.wake.clone());
-            self.tree = Some(Worktree::start(&self.top, &self.git_dir, ignored, wake));
-        }
+        let (ignored, wake) = (self.ignored.clone(), self.wake.clone());
+        self.tree = Some(Worktree::start(&self.top, &self.git_dir, ignored, wake));
     }
 
     /// Keep the diff up to date while it is on screen. Return whether the view must change.
