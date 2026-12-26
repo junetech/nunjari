@@ -4,9 +4,12 @@ fn main() -> std::io::Result<()> {
     // Keep Light first so Explorer uses it for the executable.
     let mut resources = winresource::WindowsResource::new();
     resources
+        .set("CompanyName", "JuneTech")
         .set("ProductName", "Nunjari")
         .set("FileDescription", "Nunjari")
-        .set("OriginalFilename", "nunj.exe");
+        .set("OriginalFilename", "nunj.exe")
+        .set("InternalName", "nunj")
+        .set("LegalCopyright", "Copyright © 2026 JuneTech");
     for (id, theme) in [("1", "light"), ("2", "dark")] {
         let path = format!("assets/icons/nunjari-{theme}.ico");
         println!("cargo:rerun-if-changed={path}");
