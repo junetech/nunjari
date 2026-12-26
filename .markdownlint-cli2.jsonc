@@ -11,7 +11,7 @@
     "MD050": { "style": "asterisk" },  // 굵은 글씨는 별표 두 개로 통일함(Prettier 기본값)
     "MD060": { "style": "compact" }, // 표는 '| a | b |'. 열 맞춤 공백을 넣지 않음
     "MD013": false,  // MD013은 표시 폭 대신 문자 수로 줄 길이를 계산하므로 끔. line-length-display-width로 표시 폭을 검사함
-    "line-length-display-width": { "tables": false, "headings": false, "code_blocks": false, "stern": true }, // 줄 길이 표시 폭 80칸(한글 2칸). 표와 제목은 줄을 나눌 수 없고, 코드 블록과 수식 블록은 나누면 명령어·출력·수식이 바뀌어 검사하지 않음. stern: 마지막 낱말이 제한을 넘는 경우도 검사함. 공백 없이 이어진 URL 등은 제외함.
+    "line-length-display-width": { "tables": false, "headings": false, "code_blocks": false, "stern": true }, // 줄 길이 표시 폭 80칸(한글 2칸). 표와 제목은 줄을 나눌 수 없고, 코드 블록과 수식 블록은 나누면 명령·출력·수식이 바뀌어 검사하지 않음. stern: 마지막 낱말이 제한을 넘는 경우도 검사함. 공백 없이 이어진 URL 등은 제외함.
     "markdown-syntax-chars": true, // 글자로 쓴 문법 문자(~ $ * _ < [)와 뜻하지 않게 생긴 강조·수식·링크·번호 목록. AGENTS.md의 "Markdown 작성 규칙" 참고
     "MD024": { "siblings_only": true }, // 상위 제목이 다르면 같은 제목을 허용함
     "MD041": false,  // 끔. 프롬프트·LLM 응답 사본과 발췌문은 첫 줄이 제목이 아님
