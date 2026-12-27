@@ -4,11 +4,14 @@ Run this from anywhere after Cargo.lock changes:
 
     python tools/notices.py
 
+Use --check to compare the result with the checked-in file without writing it.
+
 The package list comes from `cargo tree`. Read the license texts from the source directories
 reported by `cargo metadata`, including local checkouts. If a package has no license text,
 the script stops. Add the text to tools/licenses/ and list it in WITHOUT_TEXT.
 """
 
+import argparse
 import html
 import json
 import re
@@ -40,6 +43,15 @@ NOT_LINKED = {"getopts", "rustc-literal-escaper"}
 IS_TEXT = re.compile(r"(licen[cs]e|copying|copyright|notice|unlicense|ofl)", re.I)
 NOT_TEXT = {".rs", ".py", ".toml", ".html", ".json", ".yml", ".sh"}
 RULE = "=" * 80
+REGISTRY_PACKAGE = re.compile(
+    rb"registry[/\\](?:src[/\\])?[^/\\\x00\s]+[/\\]([\w-]+)-(\d+\.\d+\.\d+)[/\\]"
+)
+# Rust line comments, block comments, and nested "//" headers in pic-scale.
+COPYRIGHT = re.compile(
+    rb"^[ \t]*(?://[/!]?|/\*+|\*+)[ \t]*(?://[ \t]*)?"
+    rb"((?:Modifications )?Copyright[ \t]+(?!(?:and permission|notice|holder|license)\b)[^\r\n]+)",
+    re.I | re.M,
+)
 
 
 def run(*command):
@@ -81,6 +93,55 @@ def texts_in(folder):
             yield path
 
 
+def math_notice(path, block):
+    """The Sun and FreeBSD headers in libm require the permission text too."""
+    lines = []
+    for comment in block.decode().splitlines():
+        part = re.match(r"\s*(?://|\*(?!/)) ?(.*)", comment)
+        if not part or part[1].startswith("===="):
+            break
+        lines.append(part[1])
+    text = tidy("\n".join(lines))
+    if not text.endswith(("is preserved.", "SUCH DAMAGE.")):
+        sys.exit(f"Check the permission notice in {path}")
+    return text
+
+
+def source_notices(folder):
+    """Keep individual attributions even when the package license has no author line."""
+    notices = set()
+    for path in (folder / "src").rglob("*.rs"):
+        data = path.read_bytes()
+        for match in COPYRIGHT.finditer(data):
+            line = match[1].decode().removesuffix("*/").strip()
+            line = line.removesuffix(" See the COPYRIGHT")
+            if "Sun Microsystems" in line or "David Schultz" in line:
+                line = math_notice(path, data[match.start():])
+            notices.add(line)
+    return sorted(notices)
+
+
+def unicode_notice(folder):
+    """Read the notice from the pinned Rune tables, including their UCD version."""
+    tables = folder / "src" / "tables"
+    headers = set()
+    for path in sorted(tables.glob("*.rs")):
+        lines = []
+        for line in read(path).splitlines():
+            if not line.startswith("//"):
+                break
+            lines.append(line[2:].removeprefix(" "))
+        header = "\n".join(lines[1:])  # omit the generator command
+        if not (header.startswith("SPDX-License-Identifier: Unicode-3.0")
+                and "Copyright ©" in header and "Unicode Character Database" in header
+                and header.endswith("of the copyright holder.")):
+            sys.exit(f"Check the Unicode license in {path}")
+        headers.add(header)
+    if len(headers) != 1:
+        sys.exit(f"Expected one shared Unicode notice in {tables}")
+    return headers.pop()
+
+
 def texts_of(package, rune):
     """The license texts of a package. Of "MIT OR Apache-2.0", the MIT text is enough."""
     name, folder = package["name"], Path(package["manifest_path"]).parent
@@ -99,7 +160,29 @@ def texts_of(package, rune):
             texts = [read(p) for p in texts_in(other)]
     if not texts:
         sys.exit(f"{name} {package['version']} ({license}) has no license text")
+    if name == "brotli-decompressor":
+        # src/context.rs is MIT. The package ships only Dropbox's BSD text.
+        grant = read(ROOT / "LICENSE").split("\n\n", 2)[-1]
+        if not grant.startswith("Permission is hereby granted"):
+            sys.exit("Check the MIT grant for brotli-decompressor")
+        texts.append("MIT License\n\n" + grant)
+    extra = [s for s in source_notices(folder) if not any(s in t for t in texts)]
+    if extra:
+        texts.append("Additional source notices\n\n" + "\n".join(extra))
     return texts
+
+
+def library_packages(folder):
+    """Match both registry/src/<id>/ and Rust 1.101's /cargo/registry/<id>/."""
+    linked = set()
+    for library in folder.glob("*.rlib"):
+        for name, version in REGISTRY_PACKAGE.findall(library.read_bytes()):
+            package = name.decode()
+            if package not in NOT_LINKED:
+                linked.add((package, version.decode()))
+    if not linked:
+        sys.exit(f"No dependency paths found in {folder}. Check the Rust registry path format.")
+    return sorted(linked)
 
 
 def standard_library():
@@ -111,18 +194,11 @@ def standard_library():
         read(docs / "licenses" / "MIT.txt")]
     yield "Unicode data in the Rust standard library", "Unicode-3.0", [
         read(docs / "licenses" / "Unicode-3.0.txt")]
-    # The compiled libraries hold the source paths of their packages: ".../hashbrown-0.17.1/src".
-    linked = set()
-    for library in (root / "lib" / "rustlib" / WINDOWS / "lib").glob("*.rlib"):
-        found = re.findall(rb"registry[/\\]src[/\\][^/\\]+[/\\]([\w-]+)-(\d+\.\d+\.\d+)[/\\]",
-                           library.read_bytes())
-        linked |= {(name.decode(), version.decode()) for name, version in found}
+    linked = library_packages(root / "lib" / "rustlib" / WINDOWS / "lib")
     page = (docs / "COPYRIGHT-library.html").read_text(encoding="utf-8")
     plain = html.unescape(re.sub(r"<[^>]+>", "", page))
     notices = {e.split("\n", 1)[0].strip(): e for e in plain.split("\N{PACKAGE} ")[1:]}
-    for name, version in sorted(linked):
-        if name in NOT_LINKED:
-            continue
+    for name, version in linked:
         entry = notices[f"{name}-{version}"]
         license = re.search(r"License: (.*)", entry).group(1).strip()
         parts = re.split(r"\n[ \t]+([\w.-]*(?:LICEN[CS]E|COPYING|NOTICE)[\w.-]*)[ \t]*\n", entry)
@@ -136,6 +212,9 @@ def standard_library():
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--check", action="store_true", help="verify the notices without writing")
+    args = parser.parse_args()
     own = packages(ROOT / "Cargo.toml", WINDOWS)
     folders = {p["name"]: Path(p["manifest_path"]).parent for p in own}
     rune, hayro = folders["rune"].parents[1], folders["hayro"].parent
@@ -150,6 +229,8 @@ def main():
         title = f"{p['name']} {p['version']} (in Rune's formula module)"
         entries.append((title, p["license"], texts_of(p, rune)))
     entries += standard_library()
+    entries.append(("Unicode data in rune-unicode and rune-font", "Unicode-3.0",
+                    [unicode_notice(folders["rune-unicode"])]))
     entries.append(("Other works in hayro", "see the text", [read(hayro / "NOTICE.md")]))
     entries.append(("Other works in Rune", "see the text", [read(rune / "THIRD_PARTY_NOTICES.md")]))
     entries.append(("AccessKit, in rune-a11y", "MIT OR Apache-2.0", [read(TEXTS / "accesskit.txt")]))
@@ -177,7 +258,12 @@ def main():
     ]
     for text, titles in groups.values():
         lines += ["", RULE, *(f"- {title}" for title in titles), RULE, "", text]
-    OUT.write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
+    output = "\n".join(lines) + "\n"
+    if args.check:
+        if not OUT.exists() or OUT.read_text(encoding="utf-8") != output:
+            sys.exit(f"{OUT.name} is out of date. Run python tools/notices.py")
+    else:
+        OUT.write_text(output, encoding="utf-8", newline="\n")
     print(f"{count} packages, {len(entries) - count} other parts, {len(groups)} texts, "
           f"{OUT.stat().st_size} bytes")
 
