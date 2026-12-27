@@ -218,6 +218,7 @@ impl Rendered {
             .html_as_text(true)
             // Long inline code in a table would be cut off otherwise.
             .wrap_anywhere(true)
+            .word_break(word_break)
             .images(move |source| {
                 match target(&folder, html::Picture::source(&pictures, source, dark)) {
                     Target::File(at) => Some(load(&images, &mut held.borrow_mut(), at)),
@@ -226,7 +227,7 @@ impl Rendered {
                 }
             })
             .on_link_tx(move |s: &mut App, link, tx| s.follow(id, link, tx))
-            .render(&MarkdownStyle::from_kit(k).word_break(word_break));
+            .render(&MarkdownStyle::from_kit(k));
         let viewport = col()
             .key(self.key.as_str())
             .w_full()

@@ -2948,6 +2948,42 @@ pub mod tests {
         }
     }
 
+    /// A narrow column of a table is at least as wide as its longest word.
+    #[test]
+    fn korean_words_stay_whole_in_narrow_table_columns() {
+        let dir = TempDir::new("korean table");
+        let store = dir.0.join("session.json");
+        let table = format!(
+            "| 제약조건 | 이름 | 설명 |\n| --- | --- | --- |\n| 작업순서 | **선행관계** | {} |\n",
+            prose(120).trim_end()
+        );
+        // Rune builds the blocks of the long document after the root view.
+        for (name, rest) in [("short.md", 0), ("long.md", 50)] {
+            let path = dir.0.join(name);
+            std::fs::write(&path, table.clone() + &"\nnext paragraph\n".repeat(rest)).unwrap();
+            let (mut rt, rx) = begin(&store, vec![Location::Local(path)]);
+            until(&mut rt, &rx, loaded);
+            rt.set_viewport((420.0, 1000.0), 1.0);
+            for _ in 0..4 {
+                rt.frame(0.1);
+            }
+            let heights = |rt: &Runtime<App>| {
+                ["제약조건", "작업순서", "선행관계"].map(|word| rect_of(rt, word)[3])
+            };
+            let split = heights(&rt);
+            choose_look(&mut rt, Break::Word.id());
+            let whole = heights(&rt);
+            for (split, whole) in split.iter().zip(whole) {
+                assert!(whole + 10.0 < *split, "{name}: {split} -> {whole}");
+            }
+            choose_look(&mut rt, Break::Letter.id());
+            // Allow for the same pixel alignment as above.
+            for (split, again) in split.iter().zip(heights(&rt)) {
+                assert!((again - split).abs() < 1.0, "{name}: {split} -> {again}");
+            }
+        }
+    }
+
     #[test]
     fn the_file_of_the_settings_can_be_edited() {
         let dir = TempDir::new("edit settings");
