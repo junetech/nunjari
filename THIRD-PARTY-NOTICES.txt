@@ -157,7 +157,7 @@ Other parts
 - tinyvec 1.13.3 (in Rune's formula module): Zlib OR Apache-2.0 OR MIT
 - unicode-normalization 0.1.26 (in Rune's formula module): (MIT OR Apache-2.0) AND Unicode-3.0
 - zmij 1.0.23 (in Rune's formula module): MIT
-- Rust standard library 1.99.1: MIT OR Apache-2.0
+- Rust standard library 1.101.0: MIT OR Apache-2.0
 - Unicode data in the Rust standard library: Unicode-3.0
 - Other works in hayro: see the text
 - Other works in Rune: see the text
@@ -2891,7 +2891,7 @@ dealings in these Data Files or Software without prior written
 authorization of the copyright holder.
 
 ================================================================================
-- Rust standard library 1.99.1
+- Rust standard library 1.101.0
 ================================================================================
 
 MIT License

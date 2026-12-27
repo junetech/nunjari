@@ -267,16 +267,18 @@ winget install Rustlang.Rustup
 winget install Microsoft.VisualStudio.2022.BuildTools --override "--wait --passive --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended"
 ```
 
-새 PowerShell 창을 열고 Rune에서 사용하는 Rust 버전을 설치합니다.
+새 PowerShell 창을 열고 Nunjari에서 사용하는 Rust 버전을 설치합니다.
 
 ```powershell
-rustup toolchain install 1.99.1
-rustup default 1.99.1
+rustup toolchain install 1.101.0
 ```
 
-`rustc --version`으로 1.99.1이 선택됐는지 확인합니다. 다른 버전이 나오면
-`PATH`에서 어느 폴더의 `rustc`와 `cargo`를 먼저 찾는지 확인합니다. `rustup`을
-거치지 않고 `cargo`를 실행하면 `+1.99.1` 옵션을 사용하지 못할 수 있습니다.
+Nunjari 저장소에서 `rustc --version`을 실행해 `rust-toolchain.toml`에 지정한
+1.101.0이 선택됐는지 확인합니다. 다른 버전이 나오면 `PATH`에서 어느 폴더의
+`rustc`와 `cargo`를 먼저 찾는지 확인합니다. 기본 버전을 바꿀 필요는 없습니다.
+
+Rune 포크에서 직접 테스트하거나 0-2의 실험을 재현할 때는 Rune에서 지정한
+Rust 1.99.1도 설치합니다. Nunjari를 빌드할 때는 Rune도 1.101.0으로 컴파일합니다.
 
 PC에 `ssh.exe`가 여러 개 있을 수 있으므로 앱과 테스트 명령에서는 `ssh.exe`를
 전체 경로로 실행합니다. 5-1의 명령을 실행하기 전에 같은 PowerShell 창에서 두
@@ -2330,16 +2332,26 @@ nunj --version | Set-Content version.txt
 
 1. 배포할 버전과 라이선스 고지문을 확인합니다. 첫 공개 전에는 저장소와 이력에
    공개하면 안 되는 정보가 없는지 점검합니다.
-2. 작업 트리가 깨끗한 상태에서 배포할 커밋을 정하고 아래 명령을 실행합니다.
-   저장소의 릴리스 설정과 C 런타임 정적 링크 설정을 그대로 사용합니다.
+2. 작업 트리가 깨끗한 상태에서 배포할 커밋을 정합니다. 저장소 루트에서
+   테스트와 릴리스 빌드를 마친 뒤 Python 3으로 실행 파일을 검사합니다.
 
    ```powershell
    cargo test --locked
    cargo build --release --locked
+   python tools/check_release_paths.py .\target\release\nunj.exe
    .\target\release\nunj.exe --version
    (Get-Item .\target\release\nunj.exe).VersionInfo
    git rev-parse --short=8 HEAD
    ```
+
+   릴리스 빌드에는 링크 시간 최적화(LTO)와 C 런타임 정적 링크를 적용합니다.
+   Cargo의 `trim-paths = "object"` 설정으로 실행 파일과 라이브러리에 기록되는
+   소스 경로에서 이 PC의 디렉터리 정보를 제거합니다.
+
+   검사 스크립트는 실행 파일에서 사용자 홈, 저장소, Cargo와 rustup의 홈,
+   `CARGO_TARGET_DIR`로 지정한 폴더의 절대 경로를 UTF-8과 UTF-16LE로 찾습니다.
+   하나라도 발견되면 검사가 실패합니다. 빌드 결과를 다른 폴더에 저장했다면
+   위 명령에서도 해당 실행 파일의 경로를 사용합니다.
 
 3. 파일 속성, "Nunjari 정보", 명령 출력의 버전이 같은지 확인합니다. 앱과 명령에
    표시된 커밋이 배포할 커밋과 같고 명령 출력에 `-dirty`가 없어야 합니다.

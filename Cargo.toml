@@ -2,7 +2,7 @@
 name = "nunjari"
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.99"
+rust-version = "1.101"
 license = "MIT"
 repository = "https://github.com/junetech/nunjari"
 description = "A read-only document viewer designed to minimize idle power consumption"
@@ -76,6 +76,8 @@ winresource = { version = "0.1.34", default-features = false }
 [profile.release]
 lto = "fat"
 codegen-units = 1
+# Omit local source paths from the executable and compiled dependencies.
+trim-paths = "object"
 
 # Rebuild optimized code quickly during development. Use release for distribution.
 [profile.fast-release]
