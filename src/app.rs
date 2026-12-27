@@ -13,7 +13,6 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc::Receiver;
 
-use rune::text::set_whole_hangul_words;
 use rune::{
     Color, Cx, El, FileDialogOptions, GrowthSpec, Key, KeyEvent, LaunchArgs, PointerPress,
     PopupItem, PopupMenu, ScrollSpec, SelectionMenuContext, TextEdit, TextSelection, Tx, Waker,
@@ -211,7 +210,6 @@ impl App {
         if let Some(kept) = &kept {
             kept.write_schema();
         }
-        set_whole_hangul_words(settings.line_break() == Break::Word);
         App {
             start,
             settings,
@@ -286,7 +284,6 @@ impl App {
             }
         }
         if new.line_break() != old.line_break() {
-            set_whole_hangul_words(new.line_break() == Break::Word);
             other = true;
         }
         if new.word_wrap != old.word_wrap {
@@ -2663,6 +2660,26 @@ pub mod tests {
     }
 
     #[test]
+    fn dropping_text_in_a_nonempty_file_query_preserves_the_existing_text() {
+        let dir = TempDir::new("query-drop");
+        let (mut rt, _) = begin(&dir.0.join("session.json"), Vec::new());
+        press(&mut rt, Key::Command('p'));
+        type_text(&mut rt, "abcd");
+        let field = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some(crate::choice::FIELD))
+            .unwrap();
+        let [x, y, _, h] = field.rect;
+        let at = Some((x + 1.0, y + h / 2.0));
+        rt.drag_text(at);
+        rt.frame(0.1);
+        rt.drop_text("prefix", at);
+        rt.frame(0.1);
+        assert_eq!(rt.state.choice().unwrap().query.text, "prefixabcd");
+    }
+
+    #[test]
     fn the_language_is_chosen_and_kept() {
         let dir = TempDir::new("language");
         let store = dir.0.join("session.json");
@@ -2739,8 +2756,11 @@ pub mod tests {
         let text = text.expect("the paragraph");
         let style = Kit::neutral(false).ty.body;
         let mut before = std::collections::BTreeSet::new();
+        let options =
+            rune::text::RichLayoutOptions::new().word_break(rt.state.settings.word_break());
         for width in 1..500 {
-            let lines = rune::text::measure_line_metrics(&text, style, Some(width as f32));
+            let lines =
+                rune::text::measure_line_metrics_with(&text, style, Some(width as f32), options);
             before.extend(lines[1..].iter().map(|l| text[..l.range.start].to_owned()));
         }
         before
@@ -2858,11 +2878,17 @@ pub mod tests {
         let (mut rt, rx) = begin(&store, vec![Location::Local(path)]);
         until(&mut rt, &rx, loaded);
         let breaks = |rt: &Runtime<App>| breaks_in(rt, "a.rs");
-        assert!(breaks(&rt).iter().any(|text| !text.ends_with(' ')));
+        assert!(breaks(&rt).iter().any(|text| text.ends_with('명')));
         choose_look(&mut rt, Break::Word.id());
         let whole = breaks(&rt);
-        assert_eq!(whole.len(), 7, "{whole:?}");
-        assert!(whole.iter().all(|text| text.ends_with(' ')), "{whole:?}");
+        // Rune allows a break after 와, before the next code span. Ignore only
+        // the padding and direction controls that surround the code.
+        let mut inside = whole.iter().filter(|text| !text.ends_with(' '));
+        assert_eq!(whole.len(), 8, "{whole:?}");
+        let prefix = inside.next().expect("a break before the second code span");
+        let visible = prefix.replace(['\u{2066}', '\u{2069}', '\u{202f}', '\u{200b}'], "");
+        assert_eq!(visible, "명령 nunj.exe는 문서를 열고 a.rs와");
+        assert_eq!(inside.next(), None, "{whole:?}");
     }
 
     /// The schema and the plan say that a line can also end after `/` and `-` in word mode.
@@ -2889,10 +2915,16 @@ pub mod tests {
         let korean = prose(300).trim_end().to_owned();
         let japanese = "日本語の文章は、単語の間に空白を入れずに書く。".repeat(20);
         let body = format!("{korean}\n\n{japanese}\n");
-        let paths = ["a.txt", "b.md"].map(|name| dir.0.join(name));
-        for path in &paths {
+        // Include a windowed document. Rune builds these blocks after the root view.
+        let paths = ["a.txt", "b.md", "long.md"].map(|name| dir.0.join(name));
+        for path in &paths[..2] {
             std::fs::write(path, &body).unwrap();
         }
+        std::fs::write(
+            &paths[2],
+            format!("{body}{}", "\nnext paragraph\n".repeat(50)),
+        )
+        .unwrap();
         for path in paths {
             let (mut rt, rx) = begin(&store, vec![Location::Local(path)]);
             until(&mut rt, &rx, loaded);
@@ -4088,6 +4120,28 @@ pub mod tests {
             rt.frame(0.1);
         }
         height(&mut rt, "b.txt", "줄 478");
+    }
+
+    #[test]
+    fn changing_korean_word_break_reflows_existing_diff_rows() {
+        let dir = TempDir::new("diff-wrap-words");
+        git(&dir.0, &["init", "-q"]);
+        // A row fits more than one of these words, but cannot fit the next word whole.
+        let line = "한글줄바꿈검증용긴낱말 ".repeat(22);
+        let line = line.trim_end();
+        std::fs::write(dir.0.join("a.txt"), line).unwrap();
+        git(&dir.0, &["add", "a.txt"]);
+        let (mut rt, _rx) = open_changes(&dir.0);
+        rt.set_viewport((625.0, 920.0), 1.0);
+        for _ in 0..4 {
+            rt.frame(0.1);
+        }
+        let height = |rt: &Runtime<App>| rect_of(rt, line)[3];
+        let before = height(&rt);
+        choose_look(&mut rt, Break::Word.id());
+        assert!(height(&rt) > before + 1.0, "{before} -> {}", height(&rt));
+        choose_look(&mut rt, Break::Letter.id());
+        assert!((height(&rt) - before).abs() < 1.0);
     }
 
     #[test]

@@ -16,7 +16,7 @@ use rune::{
     El, Image, ImageCache, ImageError, ImageId, ScrollAnchor, ScrollSpec, SelectedText,
     TextSelection, Tx, col,
 };
-use rune_kit::markdown::{Block, Dialect, Rendered as Shown, parse_cached_with};
+use rune_kit::markdown::{Block, Dialect, MarkdownStyle, Rendered as Shown, parse_cached_with};
 use rune_kit::{Kit, Markdown};
 
 use crate::app::{App, Wake, document_key};
@@ -206,7 +206,7 @@ impl Rendered {
         target(&self.folder, link)
     }
 
-    pub fn view(&self, text: &Text, k: &Kit) -> El {
+    pub fn view(&self, text: &Text, k: &Kit, word_break: rune::WordBreak) -> El {
         let id = self.id;
         let (images, held) = (self.images.clone(), self.held.clone());
         let folder = self.folder.clone();
@@ -226,7 +226,7 @@ impl Rendered {
                 }
             })
             .on_link_tx(move |s: &mut App, link, tx| s.follow(id, link, tx))
-            .build(k);
+            .render(&MarkdownStyle::from_kit(k).word_break(word_break));
         let viewport = col()
             .key(self.key.as_str())
             .w_full()

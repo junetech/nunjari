@@ -1016,6 +1016,7 @@ impl Changes {
         }
         let print = sized(k, FONT, s.settings().code.now);
         let diff = DiffView::new(App::diff, App::diff_mut)
+            .word_break(s.settings().word_break())
             .scroll_bar_styled(scroll_style(k))
             .labels(language::diff_label)
             .on_fetch_text(|s: &mut App, file, _| {
