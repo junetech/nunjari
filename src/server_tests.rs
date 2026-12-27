@@ -138,6 +138,15 @@ fn server_folders_and_changes() {
     };
     assert_eq!(
         names(server.at("")),
+        ["절 1", "절 1/본문.tex", ".gitignore", "추적 안 함.txt"]
+    );
+    // Including a file in Nunjari does not add it to the changes reported by Git.
+    server.run(
+        r#"echo '/.nunjari.json' >> .git/info/exclude
+echo '{"fileScanInclusions":["*.pdf"]}' > .nunjari.json"#,
+    );
+    assert_eq!(
+        names(server.at("")),
         [
             "절 1",
             "절 1/본문.tex",
@@ -157,6 +166,70 @@ fn server_folders_and_changes() {
     server.run("rm -rf .git");
     let plain = names(server.at(""));
     assert_eq!(plain[..3], ["절 1", "절 1/그림.pdf", "절 1/본문.tex"]);
+}
+
+#[test]
+#[ignore = "needs a server"]
+fn server_inclusions_use_one_connection_and_stay_inside_the_open_folder() {
+    let server = Server::new();
+    server.run(
+        r#"git init -q
+mkdir -p '결과/run 1'
+printf '결과/\n*.pdf\n.nunjari.json\n' > .gitignore
+touch '결과/run 1/test.sol' '결과/run 1/test.log' "결과/it's \$run.txt" root.pdf other.pdf
+cat > .nunjari.json <<'JSON'
+{"fileScanInclusions":["결과/**/*.sol","결과/it's $run.txt","root.pdf"]}
+JSON"#,
+    );
+    let list = |path: &str| {
+        let count = || {
+            ssh::STARTED
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|cmd| cmd.contains(&server.folder))
+                .count()
+        };
+        let before = count();
+        let (tx, rx) = channel();
+        let mut folder = Folder::open(
+            server.at(path),
+            Arc::new(move || tx.send(()).unwrap_or_default()),
+        );
+        wait(&rx, "a Git file list");
+        folder.poll();
+        assert_eq!(count(), before + 1);
+        assert!(folder.is_git(), "{:?}", folder.message());
+        folder
+    };
+    let mut folder = list("");
+    assert_eq!(folder.message(), None);
+    assert_eq!(
+        folder.files().unwrap(),
+        [
+            ".gitignore",
+            "root.pdf",
+            "결과/it's $run.txt",
+            "결과/run 1/test.sol"
+        ]
+    );
+    folder.toggle("결과");
+    folder.toggle("결과/run 1");
+    assert!(
+        folder
+            .rows()
+            .iter()
+            .any(|row| row.path == "결과/run 1/test.sol")
+    );
+    assert_eq!(list("결과/run 1/").files().unwrap(), ["test.sol"]);
+
+    server.run("printf 'bad\\0json' > .nunjari.json");
+    let invalid = list("");
+    assert_eq!(
+        invalid.message(),
+        Some(crate::language::invalid_inclusions())
+    );
+    assert_eq!(invalid.files().unwrap(), [".gitignore"]);
 }
 
 #[test]

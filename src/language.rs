@@ -227,6 +227,10 @@ texts! {
     no_files() "이 폴더에 검색할 파일이 없습니다.", "This folder has no files to search.";
     no_such_file() "검색어와 일치하는 파일이 없습니다.", "No file matches the query.";
     folder_not_read() "폴더를 읽을 수 없습니다", "Could not read the folder";
+    project_not_read() ".nunjari.json을 읽을 수 없습니다. 기본 파일 목록을 표시합니다.", "Could not read .nunjari.json. Showing the default file list.";
+    project_too_large() ".nunjari.json이 16 KiB를 초과해 기본 파일 목록을 표시합니다.", ".nunjari.json exceeds 16 KiB. Showing the default file list.";
+    invalid_inclusions() ".nunjari.json의 형식이나 파일 경로가 잘못되었습니다. 기본 파일 목록을 표시합니다.", "Invalid JSON or file patterns in .nunjari.json. Showing the default file list.";
+    inclusions_failed() ".nunjari.json에 지정한 파일을 찾는 중에 오류가 발생했습니다. 기본 파일 목록을 표시합니다.", "Could not list files matching .nunjari.json. Showing the default file list.";
 
     // Servers.
     server_name() "서버 이름", "Server name";

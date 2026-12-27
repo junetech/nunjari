@@ -8,6 +8,8 @@ use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
+mod inclusions;
+
 use crate::language;
 use crate::source::Location;
 use crate::ssh::{self, CREATE_NO_WINDOW};
@@ -41,7 +43,7 @@ type Children = HashMap<String, Vec<Entry>>;
 
 enum Listing {
     /// Every folder of a Git work tree, and the root of the work tree.
-    Git(Children, Option<Location>),
+    Git(Children, Option<Location>, Option<&'static str>),
     /// One folder, read when it is opened.
     Folder(String, Result<Vec<Entry>, String>),
     /// Every file below a folder without Git, read when the user looks for one.
@@ -220,7 +222,8 @@ impl Folder {
             self.message = None;
             match listing {
                 Listing::Files(_) => {}
-                Listing::Git(children, top) => {
+                Listing::Git(children, top, warning) => {
+                    self.message = warning.map(str::to_owned);
                     self.git = true;
                     self.top = top;
                     self.below = Some(Ok(all(&children)));
@@ -288,7 +291,7 @@ impl Folder {
 fn read(root: &Location, path: String, try_git: bool) -> Listing {
     match root {
         Location::Local(root) => match try_git.then(|| git_files(root)).flatten() {
-            Some(files) => Listing::Git(tree(&files), work_tree(root)),
+            Some(listing) => listing,
             None => {
                 let entries = read_folder(&root.join(&path), &path);
                 Listing::Folder(path, entries)
@@ -298,17 +301,34 @@ fn read(root: &Location, path: String, try_git: bool) -> Listing {
     }
 }
 
-/// If `$2` is nonempty and Git recognizes the folder, print the root of the work tree, then list
-/// files and deleted paths under the folder. Then list PDFs directly in the folder. An empty name
-/// separates the lists. Otherwise, prefix each entry with its type.
+/// Send the project file first so both local and SSH listings use the same JSON parser.
+/// A missing file needs no reply. Replace raw NULs (invalid JSON) with another invalid
+/// control character so a file cannot end the header or inject paths into the listing.
 const LIST: &str = r#"cd -- "$1" || exit 1
 if [ "$2" ] && top=$(git -c core.fsmonitor=false rev-parse --show-toplevel 2>/dev/null); then
+    config=$top/.nunjari.json
+    limit=$3
+    set --
+    if [ ! -e "$config" ] && [ ! -L "$config" ]; then
+        printf '\0'
+    elif [ -f "$config" ] && [ ! -L "$config" ] && [ -r "$config" ]; then
+        printf '+'
+        head -c "$limit" "$config" | LC_ALL=C tr '\000' '\001'
+        printf '\0'
+        while IFS= read -r spec; do set -- "$@" "$spec"; done
+    else
+        printf 'error\0'
+    fi
     printf 'git\0%s\0' "$top"
-    git -c core.fsmonitor=false ls-files -z -co --exclude-standard; printf '\0'
-    git -c core.fsmonitor=false ls-files -z -d; printf '\0'
-    find . -maxdepth 1 -iname '*.pdf' -type f -printf '%f\0'
+    git -c core.fsmonitor=false ls-files -z -co --exclude-standard || exit 1
+    printf '\0'
+    git -c core.fsmonitor=false ls-files -z -d || exit 1
+    printf '\0'
+    if [ "$#" -gt 0 ]; then
+        git -c core.fsmonitor=false ls-files -z -oi --exclude-standard -- "$@" || exit 2
+    fi
 else
-    printf 'folder\0'
+    printf '\0folder\0'
     find . -mindepth 1 -maxdepth 1 -printf '%Y%f\0'
 fi"#;
 
@@ -319,20 +339,47 @@ fn read_remote(host: &str, root: &str, path: String, try_git: bool) -> Listing {
         format!("{}/{path}", root.trim_end_matches('/'))
     };
     let flag = if try_git { "git" } else { "" };
-    let done = match ssh::run(host, LIST, &[&full, flag]) {
+    let mut warning = None;
+    let max = (inclusions::LIMIT + 1).to_string();
+    let done = ssh::run_with_reply(
+        host,
+        LIST,
+        &[&full, flag, &max],
+        inclusions::LIMIT + 2,
+        |header, input| {
+            if let Some(bytes) = header.strip_prefix(b"+") {
+                match inclusions::parse(bytes) {
+                    Ok(specs) => {
+                        for spec in specs {
+                            writeln!(input, "{spec}")?;
+                        }
+                    }
+                    Err(message) => warning = Some(message),
+                }
+            } else if !header.is_empty() {
+                warning = Some(language::project_not_read());
+            }
+            Ok(())
+        },
+    );
+    let done = match done {
         Ok(done) => done,
         Err(e) => return Listing::Folder(path, Err(e)),
     };
     let output = String::from_utf8_lossy(&done.output);
     let mut names = output.split_terminator('\0');
     match names.next() {
-        Some("git") => {
+        Some("git") if matches!(done.code, 0 | 2) => {
             let top = names.next().and_then(|top| Location::remote(host, top));
             let mut files: Vec<String> = list(&mut names);
             let deleted: HashSet<String> = list(&mut names);
             files.retain(|f| !deleted.contains(f));
-            files.extend(names.map(str::to_owned));
-            Listing::Git(tree(&files), top)
+            if done.code == 2 {
+                warning = Some(language::inclusions_failed());
+            } else {
+                files.extend(names.filter(|p| inclusions::inside(p)).map(str::to_owned));
+            }
+            Listing::Git(tree(&files), top, warning)
         }
         Some("folder") => {
             let entry = |name: &str| {
@@ -442,20 +489,26 @@ fn list<'a, T: FromIterator<String>>(names: &mut impl Iterator<Item = &'a str>) 
         .collect()
 }
 
-/// List tracked files, nonignored untracked files, and PDFs in the root directory. Return None if
-/// Git is unavailable or the directory is outside a worktree.
-fn git_files(root: &Path) -> Option<Vec<String>> {
-    let output = Command::new("git")
-        // The setting could start another program.
-        .args(["-c", "core.fsmonitor=false", "-C"])
-        .arg(root)
-        .args(["ls-files", "-z", "-co", "--exclude-standard"])
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .creation_flags(CREATE_NO_WINDOW)
+/// Ask Git for the normal list first. An invalid project file must not make us
+/// fall back to an unfiltered directory listing.
+fn git_files(root: &Path) -> Option<Listing> {
+    let git = || {
+        let mut command = Command::new("git");
+        command
+            .args(["-c", "core.fsmonitor=false", "-C"])
+            .arg(root)
+            .args(["ls-files", "-z", "--exclude-standard"])
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW);
+        command
+    };
+    let output = git()
+        .arg("-co")
         .output()
         .ok()
         .filter(|o| o.status.success())?;
+    let top = work_tree(root);
     let mut files: Vec<String> = output
         .stdout
         .split(|&b| b == 0)
@@ -464,11 +517,27 @@ fn git_files(root: &Path) -> Option<Vec<String>> {
         // The index also names files that have been deleted.
         .filter(|p| root.join(p).symlink_metadata().is_ok())
         .collect();
-    if let Ok(entries) = read_folder(root, "") {
-        let pdf = |e: &Entry| !e.dir && e.path.to_lowercase().ends_with(".pdf");
-        files.extend(entries.into_iter().filter(pdf).map(|e| e.path));
+    let mut warning = None;
+    if let Some(Location::Local(path)) = &top {
+        match inclusions::local(path) {
+            Ok(specs) if !specs.is_empty() => {
+                match git().args(["-oi", "--"]).args(specs).output() {
+                    Ok(extra) if extra.status.success() => {
+                        files.extend(
+                            String::from_utf8_lossy(&extra.stdout)
+                                .split_terminator('\0')
+                                .filter(|p| inclusions::inside(p))
+                                .map(str::to_owned),
+                        );
+                    }
+                    _ => warning = Some(language::inclusions_failed()),
+                }
+            }
+            Ok(_) => {}
+            Err(message) => warning = Some(message),
+        }
     }
-    Some(files)
+    Some(Listing::Git(tree(&files), top, warning))
 }
 
 /// The closest folder with `.git`, which is a file in a submodule or an added work tree.
@@ -618,39 +687,90 @@ mod tests {
     }
 
     #[test]
-    fn follows_gitignore_but_keeps_pdfs_of_the_root() {
+    fn git_inclusions_are_shared_by_the_tree_and_file_finder() {
         let dir = TempDir::new("git 목록");
-        let git = Command::new("git")
-            .args(["init", "-q"])
-            .arg(&dir.0)
-            .status();
-        assert!(git.unwrap().success());
-        std::fs::create_dir(dir.0.join("out")).unwrap();
-        for (name, body) in [
-            (".gitignore", "*.pdf\n*.log\n"),
-            ("원고.pdf", ""),
-            ("a.log", ""),
-            ("out/fig.pdf", ""),
-            ("out/본문.tex", ""),
+        let git = |args: &[&str]| {
+            assert!(
+                Command::new("git")
+                    .current_dir(&dir.0)
+                    .args(args)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        };
+        git(&["init", "-q"]);
+        let write = |name: &str, body: &str| std::fs::write(dir.0.join(name), body).unwrap();
+        std::fs::create_dir_all(dir.0.join("결과/run 1")).unwrap();
+        write(".gitignore", "*.pdf\n결과/\n.nunjari.json\n");
+        for file in [
+            "tracked.pdf",
+            "원고.pdf",
+            "결과/a.sol",
+            "결과/run 1/b.sol",
+            "결과/run 1/b.log",
         ] {
-            std::fs::write(dir.0.join(name), body).unwrap();
+            write(file, "");
         }
+        git(&["add", "-f", "tracked.pdf"]);
         let (mut folder, rx) = open(&dir.0);
         wait(&mut folder, &rx);
-        folder.toggle("out");
-        assert_eq!(
-            names(&folder),
-            ["out/", " 본문.tex", ".gitignore", "원고.pdf"]
+        assert_eq!(names(&folder), [".gitignore", "tracked.pdf"]);
+        assert_eq!(folder.files().unwrap(), [".gitignore", "tracked.pdf"]);
+        assert!(!dir.0.join(".nunjari.json").exists());
+
+        // An ignored config still works. Overlapping patterns must not duplicate rows.
+        write(
+            ".nunjari.json",
+            r#"{"fileScanInclusions":["*.pdf","결과/**/*.sol","결과/run 1/b.sol"]}"#,
         );
+        folder.find_files();
+        wait(&mut folder, &rx);
+        assert_eq!(folder.message(), None);
         assert_eq!(
             folder.files().unwrap(),
-            [".gitignore", "out/본문.tex", "원고.pdf"]
+            [
+                ".gitignore",
+                "tracked.pdf",
+                "결과/a.sol",
+                "결과/run 1/b.sol",
+                "원고.pdf"
+            ]
         );
-        // The root of the work tree is above an inner folder.
-        let top = Location::Local(dir.0.clone());
-        assert_eq!(folder.top(), Some(&top));
-        let (mut inner, rx) = open(&dir.0.join("out"));
-        wait(&mut inner, &rx);
-        assert_eq!(inner.top(), Some(&top));
+        folder.toggle("결과");
+        folder.toggle("결과/run 1");
+        assert_eq!(
+            names(&folder),
+            [
+                "결과/",
+                " run 1/",
+                "  b.sol",
+                " a.sol",
+                ".gitignore",
+                "tracked.pdf",
+                "원고.pdf"
+            ]
+        );
+
+        let (mut inner, inner_rx) = open(&dir.0.join("결과/run 1"));
+        wait(&mut inner, &inner_rx);
+        assert_eq!(inner.top(), Some(&Location::Local(dir.0.clone())));
+        assert_eq!(names(&inner), ["b.sol"]);
+        assert_eq!(inner.files().unwrap(), ["b.sol"]);
+
+        write(
+            ".nunjari.json",
+            r#"{"fileScanInclusions":["*.pdf", "../outside"]}"#,
+        );
+        folder.refresh();
+        wait(&mut folder, &rx);
+        assert_eq!(folder.message(), Some(language::invalid_inclusions()));
+        assert_eq!(folder.files().unwrap(), [".gitignore", "tracked.pdf"]);
+
+        std::fs::remove_file(dir.0.join(".nunjari.json")).unwrap();
+        folder.refresh();
+        wait(&mut folder, &rx);
+        assert_eq!(folder.message(), None);
+        assert_eq!(names(&folder), [".gitignore", "tracked.pdf"]);
     }
 }

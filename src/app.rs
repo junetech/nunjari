@@ -3357,6 +3357,34 @@ pub mod tests {
     }
 
     #[test]
+    fn the_file_finder_opens_an_ignored_output_only_when_included() {
+        let dir = TempDir::new("ignored output");
+        let root = dir.0.join("repo");
+        std::fs::create_dir_all(root.join("out")).unwrap();
+        git(&root, &["init", "-q"]);
+        std::fs::write(root.join(".gitignore"), "out/\n*.pdf\n").unwrap();
+        std::fs::write(root.join("ignored.pdf"), "").unwrap();
+        std::fs::write(root.join("out/run.log"), "finished").unwrap();
+        std::fs::write(root.join("out/cache.bin"), "").unwrap();
+        std::fs::write(
+            root.join(".nunjari.json"),
+            r#"{"fileScanInclusions":["out/*.log"]}"#,
+        )
+        .unwrap();
+        let (mut rt, rx) = begin(&dir.0.join("session.json"), vec![Location::Local(root)]);
+        press(&mut rt, Key::Command('p'));
+        until(&mut rt, &rx, |s| {
+            s.folder.as_ref().and_then(Folder::files).is_some()
+        });
+        assert!(rt.find_by_role("option", "out/run.log").is_ok());
+        assert!(rt.find_by_role("option", "ignored.pdf").is_err());
+        assert!(rt.find_by_role("option", "out/cache.bin").is_err());
+        type_text(&mut rt, "run.log");
+        press(&mut rt, Key::Enter);
+        assert_eq!(names(&rt.state), ["run.log"]);
+    }
+
+    #[test]
     fn a_file_is_opened_by_its_name() {
         let dir = TempDir::new("find-file");
         let store = dir.0.join("session.json");

@@ -1,5 +1,6 @@
 //! Run remote commands with Windows OpenSSH and the user's existing SSH keys and configuration.
 
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::windows::io::AsRawHandle;
 use std::os::windows::process::CommandExt;
 use std::process::{Child, Command, Stdio};
@@ -42,17 +43,59 @@ pub fn quote(word: &str) -> String {
 
 /// The output of a script that has ended, and its exit code.
 pub fn run(host: &str, script: &str, args: &[&str]) -> Result<Finished, String> {
-    let mut command = command(host, script, args);
-    command.stdin(Stdio::null());
-    let output = command
+    let mut cmd = command(host, script, args);
+    cmd.stdin(Stdio::null());
+    finish(start(cmd)?.wait_with_output())
+}
+
+/// Let a script send a bounded, NUL-terminated header and read a reply on the same
+/// connection. Closing stdin ends the reply. Only the remaining output is returned.
+pub fn run_with_reply(
+    host: &str,
+    script: &str,
+    args: &[&str],
+    limit: usize,
+    reply: impl FnOnce(&[u8], &mut dyn Write) -> io::Result<()> + Send,
+) -> Result<Finished, String> {
+    let mut cmd = command(host, script, args);
+    cmd.stdin(Stdio::piped());
+    let mut child = start(cmd)?;
+    let mut input = child.stdin.take().unwrap();
+    let mut output = BufReader::new(child.stdout.take().unwrap());
+    // Drain stderr concurrently, even if ssh prints a warning before the header.
+    finish(std::thread::scope(|scope| {
+        let read = scope.spawn(move || {
+            let mut header = Vec::new();
+            output
+                .by_ref()
+                .take(limit as u64 + 1)
+                .read_until(0, &mut header)?;
+            if header.pop() == Some(0) {
+                reply(&header, &mut input)?;
+            }
+            drop(input);
+            let mut rest = Vec::new();
+            output.read_to_end(&mut rest)?;
+            Ok::<_, io::Error>(rest)
+        });
+        let mut result = child.wait_with_output()?;
+        result.stdout = read.join().unwrap()?;
+        Ok(result)
+    }))
+}
+
+fn start(mut cmd: Command) -> Result<Child, String> {
+    let child = cmd
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .and_then(|child| {
-            end_with_nunjari(&child);
-            child.wait_with_output()
-        })
         .map_err(|e| crate::language::ssh_not_started(&e.to_string()))?;
+    end_with_nunjari(&child);
+    Ok(child)
+}
+
+fn finish(result: io::Result<std::process::Output>) -> Result<Finished, String> {
+    let output = result.map_err(|e| crate::language::ssh_not_started(&e.to_string()))?;
     let error = String::from_utf8_lossy(&output.stderr);
     let error = without_escapes(error.lines().last().unwrap_or_default());
     match output.status.code() {
