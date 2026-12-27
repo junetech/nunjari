@@ -11,8 +11,7 @@
 A **lightweight, read-only viewer** for Windows x64.
 
 Read code, Markdown, PDFs, and Git diffs on your PC or a Linux server over SSH.
-Select a passage and press `Ctrl+Shift+C` to copy a reference you can paste
-into your AI agent's chat.
+Select a passage and press `Ctrl+Shift+C` to copy a reference you can paste into your AI agent's chat.
 
 > *Nunjari* (눈자리) suggests the spot your eyes settle on.
 > In Korean, *nun* means "eye" and *jari* means "place."
@@ -21,9 +20,7 @@ into your AI agent's chat.
 
 AI writes fast. AI reads fast, too. **But I want to read.**
 
-I let my AI agent make changes. I want a separate window where I can follow
-those changes and ask questions about what I see. That's why Nunjari is
-**read-only by design**.
+I let my AI agent make changes. I want a separate window where I can follow those changes and ask questions about what I see. Thus, Nunjari is **read-only by design**.
 
 I also want to keep documents open all day without draining my battery.
 
@@ -33,9 +30,9 @@ I also want to keep documents open all day without draining my battery.
 
 ### Point out what you mean
 
-In the screenshot above, I selected two lines in a Git diff. I can press
-`Ctrl+Shift+C` or right-click and choose **Copy reference**, then paste the
-result below my question.
+Select text and press `Ctrl+Shift+C`, or right-click the selection and choose **Copy reference**.
+
+Paste it into your AI chat along with your question.
 
 ```text
 Why did you choose 80 and 40?
@@ -44,9 +41,9 @@ src/reference.rs:22-23 in worktree (uncommitted changes)
 Text: "const WHOLE: usize = 80; const PART: usize = 40;"
 ```
 
-Nunjari copies the file path, the location of the selection, and a short
-excerpt to the clipboard. In a diff, it also identifies which version of the
-file the lines came from. Use `Ctrl+C` to copy just the text.
+Nunjari copies the file path, the location of the selection, and a short excerpt to the clipboard.
+In a diff, it also identifies which version of the file the lines came from.
+Use `Ctrl+C` to copy just the text.
 
 Nunjari creates the reference locally. It doesn't send it to an AI service.
 
@@ -75,10 +72,9 @@ Nunjari does almost nothing when idle.
 ### Markdown, PDF & TeX
 
 - Switch between Markdown source and a rendered view with tables and math.
-- Select and search for text in PDFs. When you rebuild a PDF, Nunjari reloads
-  it and keeps your place.
-- Compile your TeX document with `-synctex=1`, then `Ctrl`-click in the source
-  or PDF to jump to the corresponding location in the other file.
+- Select and search for text in PDFs. When you rebuild a PDF, Nunjari reloads it and keeps your place.
+- `Ctrl`-click to jump between TeX and PDF with SyncTeX.
+  - Compile your TeX document with `-synctex=1`.
 
 ![Copy reference for a paragraph in a PDF beside its TeX source](assets/screenshots/copy-reference-pdf.png)
 
@@ -119,15 +115,11 @@ cargo install --path . --locked
 
 ### Open files and folders
 
-Double-click `nunj.exe` to open Nunjari. It restores your tabs from the
-previous session. Press `Ctrl+O` to open a file.
+Double-click `nunj.exe` to open Nunjari. It restores your tabs from the previous session. Press `Ctrl+O` to open a file.
 
-In PowerShell, use `nunj` if the folder containing `nunj.exe` is on your
-`PATH`. Otherwise, run `.\nunj.exe` from that folder or use the full path
-to the executable.
+In PowerShell, use `nunj` if the folder containing `nunj.exe` is on your `PATH`. Otherwise, run `.\nunj.exe` from that folder or use the full path to the executable.
 
-From the Nunjari repository root, try opening a file, the current folder,
-or a TeX source and its PDF.
+From the Nunjari repository root, try opening a file, the current folder, or a TeX source and its PDF.
 
 ```powershell
 nunj README.md
@@ -151,8 +143,8 @@ Click the **Changes** tab in the left pane to return to the diff.
 
 ### Open files over SSH
 
-Replace `server` with a host alias from `~/.ssh/config`. Windows OpenSSH
-must be able to connect to the Linux server without prompting for input.
+Replace `server` with a host alias from `~/.ssh/config`.
+Windows OpenSSH must be able to connect to the Linux server without prompting for input.
 
 ```powershell
 nunj server:/home/user/project/
@@ -178,28 +170,22 @@ Automatic refresh of remote Git diffs requires Python 3 on the server.
 
 ## Settings
 
-Open the **View** menu to change the theme and fonts or switch between
-English and Korean.
+Open the **View** menu to change the theme and fonts or switch between English and Korean.
 
 You can also edit `~/.config/nunjari/settings.json`. Nunjari provides a JSON schema for validation and autocompletion.
 
 ### Show files ignored by Git
 
-Use the filter button above the file tree or in `Ctrl+P` to show ignored
-files such as build output and logs. Press it again to hide them.
+Use the filter button above the file tree or in `Ctrl+P` to show ignored files such as build output and logs. Press it again to hide them.
 
-To keep specific files visible, add patterns to `.nunjari.json` at the
-repository root. See [File visibility](docs/file-visibility.md) for examples.
+To keep specific files visible, add patterns to `.nunjari.json` at the repository root.
+See [File visibility](docs/file-visibility.md) for examples.
 
 ## License
 
 Nunjari is available under the [MIT License](LICENSE).
 
-Nunjari's MIT license does not cover the three sentences in the
-[test data](src/app.rs#L3788) quoted verbatim from
-[정동경's 2025 article](https://doi.org/10.25024/ksq.48.3.202509.166).
-[CC BY-ND 4.0](https://creativecommons.org/licenses/by-nd/4.0/) allows you
-to share those sentences unchanged with attribution.
+Nunjari's MIT license does not cover the three sentences in the [test data](src/app.rs#L3788) quoted verbatim from [정동경's 2025 article](https://doi.org/10.25024/ksq.48.3.202509.166).
+[CC BY-ND 4.0](https://creativecommons.org/licenses/by-nd/4.0/) allows you to share those sentences unchanged with attribution.
 
-See [third-party notices](THIRD-PARTY-NOTICES.txt) for dependency licenses
-and [sample font licenses](samples/README.md) for fonts embedded in the PDFs.
+See [third-party notices](THIRD-PARTY-NOTICES.txt) for dependency licenses and [sample font licenses](samples/README.md) for fonts embedded in the PDFs.
