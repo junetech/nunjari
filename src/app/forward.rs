@@ -8,6 +8,7 @@ static PDFS: About = About {
     title: language::choose_pdf,
     asks: language::file_name,
     rows: 10,
+    faded: |_, _| false,
     label: |path| {
         let (dir, name) = path.rsplit_once('/').unwrap_or(("", path));
         (name.to_owned(), dir.to_owned())

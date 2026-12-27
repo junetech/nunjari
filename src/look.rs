@@ -1,6 +1,6 @@
 //! Window appearance, including the theme, fonts, font sizes, and scrollbars.
 
-use rune::{ColorScheme, El, FontSmoothing};
+use rune::{Color, ColorScheme, El, FontSmoothing};
 use rune_kit::{Kit, ScrollBar, ScrollBarStyle};
 
 use crate::language;
@@ -143,6 +143,12 @@ pub fn sized(k: &Kit, from: f32, to: f32) -> Kit {
     k.with_text_scale(to * PER_POINT / from)
 }
 
+/// The names of files that only the view of all files has. They open like any other file, so they
+/// must stay readable on a selected row too, where the color of notes has too little contrast.
+pub fn faded(k: &Kit) -> Color {
+    k.c.text_muted.mix(k.c.text_base, 0.15)
+}
+
 /// Keep the scrollbar visible whenever the content can scroll. Use a thumb color that contrasts
 /// with the background.
 pub fn scroll_style(k: &Kit) -> ScrollBarStyle {
@@ -182,6 +188,25 @@ mod tests {
                     assert!(ratio >= 3.0, "dark: {dark}, {ratio:.2}");
                 }
             }
+        }
+    }
+
+    /// The contrast of body text in WCAG 2.1 is 4.5:1. The two colors must also differ at a glance.
+    #[test]
+    fn faded_names_are_readable_and_differ_from_the_others() {
+        let ratio = |a: Color, b: Color| {
+            let (a, b) = (a.luminance() + 0.05, b.luminance() + 0.05);
+            a.max(b) / a.min(b)
+        };
+        for dark in [false, true] {
+            let k = Kit::neutral(dark);
+            let selected = rune_kit::over(k.selection(), k.c.bg_base);
+            for back in [k.c.page, k.c.bg_base, selected] {
+                let contrast = ratio(faded(&k), back);
+                assert!(contrast >= 4.5, "dark: {dark}, {contrast:.2}");
+            }
+            let apart = ratio(faded(&k), k.c.text_base);
+            assert!(apart >= 1.8, "dark: {dark}, {apart:.2}");
         }
     }
 

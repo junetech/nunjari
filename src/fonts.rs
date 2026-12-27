@@ -31,6 +31,7 @@ static FOR_TEXT: About = About {
     asks: language::font_name,
     rows: 8,
     label: |font| (name(font).into_owned(), beside(font, "Inter")),
+    faded: |_, _| false,
 };
 static FOR_CODE: About = About {
     title: language::code_font,
@@ -41,6 +42,7 @@ static FOR_CODE: About = About {
         let own = CODE.into_iter().find(installed).unwrap_or_default();
         (name(font).into_owned(), beside(font, own))
     },
+    faded: |_, _| false,
 };
 
 fn name(font: &str) -> Cow<'_, str> {
@@ -115,6 +117,6 @@ impl Fonts {
             true => language::no_such_font(),
             false => language::font_preview(),
         };
-        self.list.view(Some(note.to_owned()), k, dark)
+        self.list.view(None, Some(note.to_owned()), None, k, dark)
     }
 }
