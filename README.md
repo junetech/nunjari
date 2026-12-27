@@ -8,7 +8,11 @@
 
 # Nunjari (눈자리)
 
-A **lightweight, read-only viewer** for Windows. Read code, Markdown, PDFs, and Git diffs on your PC or a Linux server over SSH.
+A **lightweight, read-only viewer** for Windows x64.
+
+Read code, Markdown, PDFs, and Git diffs on your PC or a Linux server over SSH.
+Select a passage and press `Ctrl+Shift+C` to copy a reference you can paste
+into your AI agent's chat.
 
 > *Nunjari* (눈자리) suggests the spot your eyes settle on.
 > In Korean, *nun* means "eye" and *jari* means "place."
@@ -17,28 +21,21 @@ A **lightweight, read-only viewer** for Windows. Read code, Markdown, PDFs, and 
 
 AI writes fast. AI reads fast, too. **But I want to read.**
 
-I also want to keep documents open all day without draining my battery.
+I let my AI agent make changes. I want a separate window where I can follow
+those changes and ask questions about what I see. That's why Nunjari is
+**read-only by design**.
 
-Nunjari is **read-only by design**.
+I also want to keep documents open all day without draining my battery.
 
 ![Copy reference for two selected lines in a Git diff beside the rendered README](assets/screenshots/copy-reference-diff.png)
 
 ## Features
 
-### Read what AI writes
-
-- Follow uncommitted Git changes as you work.
-- Read code with syntax highlighting.
-- Open two files side by side.
-- When a file changes, Nunjari reloads it and keeps your place.
-
 ### Point out what you mean
 
-Select text and press `Ctrl+Shift+C`, or right-click the selection and choose **Copy reference**.
-
-Nunjari copies the file path, the location of your selection, and a short excerpt. Use `Ctrl+C` to copy just the text.
-
-Paste the reference into your AI agent's chat along with your question.
+In the screenshot above, I selected two lines in a Git diff. I can press
+`Ctrl+Shift+C` or right-click and choose **Copy reference**, then paste the
+result below my question.
 
 ```text
 Why did you choose 80 and 40?
@@ -46,6 +43,20 @@ Why did you choose 80 and 40?
 src/reference.rs:22-23 in worktree (uncommitted changes)
 Text: "const WHOLE: usize = 80; const PART: usize = 40;"
 ```
+
+Nunjari copies the file path, the location of the selection, and a short
+excerpt to the clipboard. In a diff, it also identifies which version of the
+file the lines came from. Use `Ctrl+C` to copy just the text.
+
+Nunjari creates the reference locally. It doesn't send it to an AI service.
+
+### Follow changes
+
+- Watch Git diffs update automatically as files change.
+- Review staged and unstaged changes together or separately.
+- Switch between unified and side-by-side diffs.
+- Read code with syntax highlighting alongside another document.
+- When a file changes, Nunjari reloads it and keeps your place.
 
 ### Stay light
 
@@ -58,13 +69,16 @@ Nunjari does almost nothing when idle.
 ### Work with your server
 
 - Pick a server from your SSH config, then open a folder.
+- Follow changes to remote files and Git diffs as you work.
 - No need to install Nunjari on the server.
 
 ### Markdown, PDF & TeX
 
-- Switch between Markdown source and its rendered view.
-- Select and search for text in PDFs.
-- `Ctrl`-click to jump between TeX and PDF with SyncTeX.
+- Switch between Markdown source and a rendered view with tables and math.
+- Select and search for text in PDFs. When you rebuild a PDF, Nunjari reloads
+  it and keeps your place.
+- Compile your TeX document with `-synctex=1`, then `Ctrl`-click in the source
+  or PDF to jump to the corresponding location in the other file.
 
 ![Copy reference for a paragraph in a PDF beside its TeX source](assets/screenshots/copy-reference-pdf.png)
 
@@ -76,12 +90,6 @@ Can you make this paragraph more concise?
 samples/turned.pdf, page 1, upper, bbox=(0.1190,0.2877,0.8810,0.3497)
 Text: "A small workshop makes eight pieces of" … "It is wide, so it is printed sideways."
 ```
-
-### Navigation and preferences
-
-- Find files with `Ctrl+P`. Hold `Ctrl` and scroll to zoom.
-- Nunjari restores your tabs when you reopen it.
-- Choose a theme, customize fonts, and switch between English and Korean.
 
 ## Installation
 
@@ -109,9 +117,17 @@ cargo install --path . --locked
 
 ## Usage
 
-Run `nunj --version` to check the installed version without opening a window.
+### Open files and folders
 
-Open a file, a folder, or several files at once.
+Double-click `nunj.exe` to open Nunjari. It restores your tabs from the
+previous session. Press `Ctrl+O` to open a file.
+
+In PowerShell, use `nunj` if the folder containing `nunj.exe` is on your
+`PATH`. Otherwise, run `.\nunj.exe` from that folder or use the full path
+to the executable.
+
+From the Nunjari repository root, try opening a file, the current folder,
+or a TeX source and its PDF.
 
 ```powershell
 nunj README.md
@@ -119,43 +135,61 @@ nunj .
 nunj samples/paper.tex samples/paper.pdf
 ```
 
-Open files on a Linux server over SSH.
+Run `nunj --version` to check the version without opening a window.
+
+### Review Git changes
+
+1. In a Git repository with uncommitted changes, run `nunj .`.
+2. Click **Changed** above the file tree to open the diff.
+3. Click a modified file in the list to jump to its changes.
+4. Select a few lines and press `Ctrl+Shift+C`.
+5. Paste the reference into your AI agent's chat with your question.
+
+To read a document alongside the diff, open the document with `Ctrl+P`.
+With the document in view, click **Split** to show it in both panes.
+Click the **Changes** tab in the left pane to return to the diff.
+
+### Open files over SSH
+
+Replace `server` with a host alias from `~/.ssh/config`. Windows OpenSSH
+must be able to connect to the Linux server without prompting for input.
 
 ```powershell
 nunj server:/home/user/project/
 nunj server:/home/user/project/paper.pdf
 ```
 
-Replace `server` with a host alias from `~/.ssh/config`. Windows OpenSSH must be able to connect without prompting for input.
+Git diffs require Git on the machine where the repository is stored.
+Automatic refresh of remote Git diffs requires Python 3 on the server.
 
-To view Git diffs, install Git on the machine where the repository is stored. Automatic refresh of remote Git diffs requires Python 3 on the server.
+### Keyboard shortcuts
+
+| Action | Shortcut |
+| --- | --- |
+| Open a file | `Ctrl+O` |
+| Find a file by name | `Ctrl+P` |
+| Find text | `Ctrl+F` |
+| Copy text | `Ctrl+C` |
+| Copy a reference | `Ctrl+Shift+C` |
+| Split or join panes | `Ctrl+\` |
+| Zoom | `Ctrl` + mouse wheel |
+| Reset zoom | `Ctrl+0` |
+| Jump between TeX and PDF | `Ctrl` + click |
 
 ## Settings
 
-Open the **View** menu to change the theme, fonts, and language.
+Open the **View** menu to change the theme and fonts or switch between
+English and Korean.
 
 You can also edit `~/.config/nunjari/settings.json`. Nunjari provides a JSON schema for validation and autocompletion.
 
 ### Show files ignored by Git
 
-Press the filter button above the file tree or in `Ctrl+P` to show all files, such as build output and logs. The names of files that are usually hidden are dimmer. Press the button again to go back. Nunjari does not save this choice, so a folder always opens with the filter on.
+Use the filter button above the file tree or in `Ctrl+P` to show ignored
+files such as build output and logs. Press it again to hide them.
 
-To always see an ignored PDF or a solver's output, add patterns to `.nunjari.json` at the repository root. For SSH projects, edit the file on the server.
-
-```json
-{
-  "fileScanInclusions": [
-    "build/paper.pdf",
-    "output/**/result.sol"
-  ]
-}
-```
-
-This shows `build/paper.pdf` and every `result.sol` under `output`, even if Git ignores both directories. Refresh the file list or reopen `Ctrl+P` to apply changes.
-
-See [File visibility](docs/file-visibility.md) for pattern examples and ways to check which files a rule adds. To have an AI agent edit the file, try this prompt.
-
-> In the repository root, add `output/**/*.log` to `fileScanInclusions` in `.nunjari.json`. Create the file if needed. Keep existing rules and leave `.gitignore` unchanged.
+To keep specific files visible, add patterns to `.nunjari.json` at the
+repository root. See [File visibility](docs/file-visibility.md) for examples.
 
 ## License
 
