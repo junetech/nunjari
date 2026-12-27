@@ -589,14 +589,17 @@ impl TextView {
         if let Some(r) = self.markdown.as_ref().filter(|_| !self.source) {
             let size = settings.document.now;
             let print = sized(k, k.ty.body.size, size);
-            return root
-                .child(self.rendered_bar(k, size))
-                .child(r.view(document, &print));
+            return root.child(self.rendered_bar(k, size)).child(r.view(
+                document,
+                &print,
+                settings.word_break(),
+            ));
         }
         let size = settings.code.now;
         let print = sized(k, k.ty.mono.size, size);
         let digits = document.count().to_string().len();
         let wrap = settings.word_wrap;
+        let word_break = settings.word_break();
         let wide = (!wrap).then(|| self.measured(document, digits, size, &print));
         let width = wide.as_ref().map(|w| w.width);
         self.wide.replace(wide);
@@ -614,11 +617,18 @@ impl TextView {
                     Cow::Owned(line.map_or_else(|| format!("none{i}"), |&l| line_key(l)))
                 },
                 move |s: &App, i| match s.shown_text(id) {
-                    Some(t) => t.line_view(i, digits, wrap, &print),
+                    Some(t) => t.line_view(i, digits, wrap, word_break, &print),
                     None => row(),
                 },
             )
-            .virtual_rows_version((&self.key, self.revision, dark, size.to_bits(), wrap))
+            .virtual_rows_version((
+                &self.key,
+                self.revision,
+                dark,
+                size.to_bits(),
+                wrap,
+                word_break,
+            ))
             .on_visible_rows(move |s: &mut App, rows| {
                 if let Some(t) = s.text_in(id) {
                     t.top = rows.start;
@@ -686,7 +696,14 @@ impl TextView {
         }
     }
 
-    fn line_view(&self, i: usize, digits: usize, wrap: bool, k: &Kit) -> El {
+    fn line_view(
+        &self,
+        i: usize,
+        digits: usize,
+        wrap: bool,
+        word_break: rune::WordBreak,
+        k: &Kit,
+    ) -> El {
         let Some(document) = self.text.as_ref().filter(|t| i < t.count()) else {
             return row();
         };
@@ -697,6 +714,7 @@ impl TextView {
             .plain()
             .padding(0.0, 0.0)
             .internal_scroll(false)
+            .word_break(word_break)
             .wrap_anywhere(wrap);
         if let Some(colours) = self.colours.get(i).filter(|c| !c.is_empty()) {
             code = code.spans(SyntaxTheme::from_kit(k).spans(colours, 0));

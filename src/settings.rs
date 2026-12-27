@@ -71,6 +71,14 @@ impl Settings {
         }
     }
 
+    /// Use the same break policy for document layout and text measurement.
+    pub fn word_break(&self) -> rune::WordBreak {
+        match self.line_break() {
+            Break::Letter => rune::WordBreak::Normal,
+            Break::Word => rune::WordBreak::KeepHangul,
+        }
+    }
+
     /// Build the font family lists for Rune. Use the default fonts as fallbacks for missing
     /// glyphs.
     pub fn families(&self) -> (String, String) {
