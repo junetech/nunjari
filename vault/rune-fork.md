@@ -12,7 +12,7 @@ Nunjari는 [Rune 원본](https://github.com/anomalyco/rune)의 `dev`에 필요�
 | 원본 기준 커밋 | [`46d482a99c575cacd11a435662526dd2b35d618f`](https://github.com/anomalyco/rune/commit/46d482a99c575cacd11a435662526dd2b35d618f) |
 | Nunjari에서 사용하는 커밋 | [`314f9991fd1dfb5cb5f97343d990bfb1ab3cab70`](https://github.com/junetech/rune/commit/314f9991fd1dfb5cb5f97343d990bfb1ab3cab70) |
 | 포크의 브랜치 | `refresh/nunjari-46d482a99` |
-| 보존 태그 | `nunjari-314f9991f`. 이 커밋을 포크에 푸시할 때 만듭니다. |
+| 보존 태그 | [`nunjari-314f9991f`](https://github.com/junetech/rune/tree/nunjari-314f9991f) |
 | 이전 보존 태그 | [`nunjari-206b7f8c2`](https://github.com/junetech/rune/tree/nunjari-206b7f8c2) |
 
 ## 포크에 남겨 둔 변경
