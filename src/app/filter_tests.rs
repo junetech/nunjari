@@ -1,0 +1,394 @@
+//! Tests of the button that shows all files, in the tree and in the finder.
+
+use std::sync::mpsc::Receiver;
+
+use rune::{ElementInfo, Key, Runtime};
+
+use super::tests::{begin, choose_look, loaded, names, press, shows, type_text, until};
+use super::*;
+use crate::folder::tests::project;
+use crate::render::tests::TempDir;
+
+/// Open the sample repository.
+fn open(dir: &TempDir) -> (Runtime<App>, Receiver<()>) {
+    let root = dir.0.join("repo");
+    std::fs::create_dir_all(&root).unwrap();
+    project(&root);
+    let store = dir.0.join("session.json");
+    let (mut rt, rx) = begin(&store, vec![Location::Local(root)]);
+    until(&mut rt, &rx, is_git);
+    (rt, rx)
+}
+
+fn is_git(s: &App) -> bool {
+    s.folder().is_some_and(Folder::is_git)
+}
+
+fn has(rt: &Runtime<App>, path: &str) -> bool {
+    rt.find_by_role("button", path).is_ok()
+}
+
+fn found(rt: &Runtime<App>, path: &str) -> bool {
+    rt.find_by_role("option", path).is_ok()
+}
+
+/// The filter buttons on screen: first that of the tree, then that of the finder.
+fn filters(rt: &Runtime<App>) -> Vec<ElementInfo> {
+    let elements = rt.elements().into_iter();
+    let is_filter = |e: &ElementInfo| e.key.as_deref() == Some("filter");
+    elements.filter(is_filter).collect()
+}
+
+/// Press a filter button with the pointer.
+fn press_filter(rt: &mut Runtime<App>, n: usize) {
+    let [x, y, w, h] = filters(rt)[n].rect;
+    let (x, y) = (x + w / 2.0, y + h / 2.0);
+    rt.pointer_move(x, y);
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(0.1);
+    rt.frame(0.1);
+}
+
+fn all_read(s: &App) -> bool {
+    let folder = s.folder().unwrap();
+    folder.shows_all() && folder.rows().iter().any(|r| r.extra)
+}
+
+fn all_searched(s: &App) -> bool {
+    s.folder().is_some_and(|f| f.shows_all() && f.has_files())
+}
+
+fn query(rt: &Runtime<App>) -> String {
+    rt.state.choice().unwrap().query.text.clone()
+}
+
+#[test]
+fn the_tree_and_the_finder_share_the_choice() {
+    let dir = TempDir::new("filter");
+    let (mut rt, rx) = open(&dir);
+    assert!(has(&rt, "main.tex") && has(&rt, "build") && !has(&rt, "main.pdf"));
+    assert_eq!(filters(&rt).len(), 1);
+    press_filter(&mut rt, 0);
+    until(&mut rt, &rx, all_read);
+    assert!(has(&rt, "main.pdf") && has(&rt, "target") && has(&rt, ".github"));
+    assert!(!has(&rt, ".git"));
+
+    // The finder starts with the same choice, and changes it for both.
+    press(&mut rt, Key::Command('p'));
+    until(&mut rt, &rx, all_searched);
+    type_text(&mut rt, "log");
+    assert!(found(&rt, "output/run 01/debug.log"));
+    press_filter(&mut rt, 1);
+    assert!(!rt.state.folder().unwrap().shows_all());
+    assert!(!has(&rt, "main.pdf") && !found(&rt, "output/run 01/debug.log"));
+    assert_eq!(query(&rt), "log");
+    // The field still has the keyboard, and the cursor is where it was.
+    type_text(&mut rt, "x");
+    assert_eq!(query(&rt), "logx");
+    press(&mut rt, Key::Escape);
+    assert!(rt.state.panel.is_none() && !rt.state.folder().unwrap().shows_all());
+    press_filter(&mut rt, 0);
+    press(&mut rt, Key::Command('p'));
+    press(&mut rt, Key::Escape);
+    assert!(rt.state.folder().unwrap().shows_all());
+}
+
+#[test]
+fn a_search_without_a_match_can_go_on_in_all_files() {
+    let dir = TempDir::new("offer");
+    let (mut rt, rx) = open(&dir);
+    press(&mut rt, Key::Command('p'));
+    // While the list is read, no match is not an answer yet.
+    type_text(&mut rt, "debug");
+    assert!(shows(&rt, language::reading_files()));
+    assert!(!has(&rt, language::search_all_files()));
+    let read = |s: &App| !s.folder().unwrap().is_reading_files();
+    until(&mut rt, &rx, read);
+    assert!(shows(&rt, language::no_such_file()));
+    rt.click_by_role("button", language::search_all_files());
+    rt.frame(0.1);
+    assert!(shows(&rt, language::reading_files()));
+    until(&mut rt, &rx, all_searched);
+    assert_eq!(query(&rt), "debug");
+    assert!(found(&rt, "output/run 01/debug.log"));
+    // All files have been searched, so there is nothing to offer.
+    type_text(&mut rt, "zzz");
+    assert!(shows(&rt, language::no_such_file()));
+    assert!(!has(&rt, language::search_all_files()));
+    for _ in 0..3 {
+        press(&mut rt, Key::Backspace);
+    }
+    press(&mut rt, Key::Enter);
+    until(&mut rt, &rx, loaded);
+    assert_eq!(names(&rt.state), ["debug.log"]);
+
+    // The tab stays when the rules hide its file again, and only the tab is stored.
+    press_filter(&mut rt, 0);
+    assert!(!rt.state.folder().unwrap().shows_all());
+    assert_eq!(names(&rt.state), ["debug.log"]);
+    press_filter(&mut rt, 0);
+    rt.update(on_quit);
+    let store = dir.0.join("session.json");
+    let stored = std::fs::read_to_string(&store).unwrap();
+    assert!(stored.contains("debug.log") && !stored.contains("all"));
+    drop(rt);
+    let (mut rt, rx) = begin(&store, Vec::new());
+    until(&mut rt, &rx, is_git);
+    assert!(!rt.state.folder().unwrap().shows_all());
+    assert_eq!(names(&rt.state), ["debug.log"]);
+}
+
+#[test]
+fn the_selected_match_stays_selected() {
+    let dir = TempDir::new("selected");
+    let (mut rt, rx) = open(&dir);
+    press(&mut rt, Key::Command('p'));
+    let read = |s: &App| !s.folder().unwrap().is_reading_files();
+    until(&mut rt, &rx, read);
+    type_text(&mut rt, "result");
+    press(&mut rt, Key::Down);
+    let chosen = |rt: &Runtime<App>| rt.state.choice().unwrap().chosen().unwrap().to_owned();
+    let before = chosen(&rt);
+    assert_eq!(before, "output/run 01/result.sol");
+    for _ in 0..2 {
+        press_filter(&mut rt, 1);
+        until(&mut rt, &rx, read);
+        assert_eq!(chosen(&rt), before);
+    }
+}
+
+#[test]
+fn the_choice_lasts_until_another_folder_is_opened() {
+    let dir = TempDir::new("lasts");
+    let (mut rt, rx) = open(&dir);
+    let all = |rt: &Runtime<App>| rt.state.folder().unwrap().shows_all();
+    press_filter(&mut rt, 0);
+    until(&mut rt, &rx, all_read);
+    // The changes have no such filter, so its button is not there.
+    rt.click_by_role("button", language::changed_files());
+    for _ in 0..4 {
+        rt.frame(0.1);
+    }
+    assert!(filters(&rt).is_empty() && all(&rt));
+    rt.click_by_role("button", language::file_list());
+    rt.frame(0.1);
+    assert!(filters(&rt).len() == 1 && all(&rt) && has(&rt, "main.pdf"));
+    rt.click_by_role("button", language::refresh_list());
+    let refreshed = |s: &App| !s.folder().unwrap().is_busy();
+    until(&mut rt, &rx, refreshed);
+    assert!(all(&rt) && has(&rt, "main.pdf"));
+    let repo = Location::Local(dir.0.join("repo/build"));
+    rt.update(|s, tx| s.open_folder(repo, tx));
+    until(&mut rt, &rx, is_git);
+    assert!(!all(&rt) && has(&rt, "paper.pdf") && !has(&rt, "paper.aux"));
+    // Without Git there is nothing to choose, in the tree or in the finder.
+    let plain = Location::Local(dir.0.clone());
+    rt.update(|s, tx| s.open_folder(plain, tx));
+    until(&mut rt, &rx, |s| !s.folder().unwrap().rows().is_empty());
+    press(&mut rt, Key::Command('p'));
+    let read = |s: &App| !s.folder().unwrap().is_reading_files();
+    until(&mut rt, &rx, read);
+    type_text(&mut rt, "nothing");
+    assert!(shows(&rt, language::no_such_file()));
+    assert!(filters(&rt).is_empty() && !has(&rt, language::search_all_files()));
+    press(&mut rt, Key::Escape);
+    // Nor in the picker of fonts, which shares its code with the finder.
+    choose_look(&mut rt, TEXT_FONT);
+    assert!(rt.state.choice().is_some() && filters(&rt).is_empty());
+}
+
+#[test]
+fn the_button_tells_its_state_and_what_it_does() {
+    let dir = TempDir::new("button");
+    let (mut rt, _rx) = open(&dir);
+    for (language, name, back) in [
+        ("language ko", "모든 파일 표시", "파일 표시 규칙 적용"),
+        ("language en", "Show all files", "Apply file filters"),
+    ] {
+        choose_look(&mut rt, language);
+        for (selected, help) in [(false, name), (true, back)] {
+            let button = filters(&rt).remove(0);
+            assert_eq!(button.role, "button");
+            assert_eq!(button.label.as_deref(), Some(name));
+            assert_eq!(button.help.as_deref(), Some(help));
+            // Elements do not tell whether a button is pressed. Its fill does.
+            assert_eq!(button.fill.a > 0.0, selected);
+            press_filter(&mut rt, 0);
+        }
+    }
+}
+
+/// The buttons above the tree must fit beside each other in both languages.
+#[test]
+fn the_buttons_above_the_tree_fit() {
+    let dir = TempDir::new("fit");
+    let (mut rt, _rx) = open(&dir);
+    for language in ["language ko", "language en"] {
+        choose_look(&mut rt, language);
+        for _ in 0..2 {
+            press_filter(&mut rt, 0);
+            let button = |name| rt.find_by_role("button", name).expect(name).rect;
+            let buttons = [
+                button(language::file_list()),
+                button(language::changed_files()),
+                button(language::find_file()),
+                button(language::refresh_list()),
+                filters(&rt)[0].rect,
+                button(language::close_folder()),
+            ];
+            println!("{buttons:?}");
+            for pair in buttons.windows(2) {
+                assert!(
+                    pair[0][0] + pair[0][2] <= pair[1][0],
+                    "{language}: {pair:?}"
+                );
+            }
+            let [x, _, w, _] = buttons[5];
+            assert!(x + w <= SIDE, "{language}: {buttons:?}");
+        }
+    }
+}
+
+/// Rows that come in above the first row on screen must not move it.
+#[test]
+fn the_tree_stays_in_place_when_rows_come_and_go() {
+    let dir = TempDir::new("place");
+    let root = dir.0.join("repo");
+    std::fs::create_dir_all(&root).unwrap();
+    project(&root);
+    for i in 0..60 {
+        std::fs::write(root.join(format!("a{i:02}.tex")), "").unwrap();
+        std::fs::write(root.join(format!("a{i:02}.pdf")), "").unwrap();
+    }
+    let store = dir.0.join("session.json");
+    let (mut rt, rx) = begin(&store, vec![Location::Local(root)]);
+    until(&mut rt, &rx, is_git);
+    let place = |rt: &mut Runtime<App>, name: &str| {
+        for _ in 0..10 {
+            rt.frame(0.1);
+        }
+        rt.find_by_role("button", name).expect(name).rect[1]
+    };
+    rt.update(|_, tx| tx.scroll_to_y(TREE, 30.0 * ROW + 5.0));
+    // Four rows are above a00.tex.
+    let before = place(&mut rt, "a26.tex");
+    assert_eq!(before, BAR - 5.0);
+    for _ in 0..2 {
+        press_filter(&mut rt, 0);
+        until(&mut rt, &rx, all_read);
+        assert!(has(&rt, "a27.pdf"));
+        assert_eq!(place(&mut rt, "a26.tex"), before);
+        press_filter(&mut rt, 0);
+        assert!(!has(&rt, "a27.pdf"));
+        assert_eq!(place(&mut rt, "a26.tex"), before);
+    }
+    // If the first row goes, the next one that stays keeps its place.
+    press_filter(&mut rt, 0);
+    until(&mut rt, &rx, all_read);
+    rt.update(|_, tx| tx.scroll_to_y(TREE, 61.0 * ROW));
+    let below = place(&mut rt, "a27.tex");
+    assert_eq!(place(&mut rt, "a27.pdf"), BAR);
+    press_filter(&mut rt, 0);
+    assert_eq!(place(&mut rt, "a27.tex"), below);
+    // At the top, the first rows come into sight.
+    rt.update(|_, tx| tx.scroll_to_y(TREE, 0.0));
+    place(&mut rt, "build");
+    press_filter(&mut rt, 0);
+    assert_eq!(place(&mut rt, ".github"), BAR);
+}
+
+/// So does the selected match, when others come in above it.
+#[test]
+fn the_selected_match_stays_in_place() {
+    let dir = TempDir::new("match place");
+    let root = dir.0.join("repo");
+    std::fs::create_dir_all(&root).unwrap();
+    project(&root);
+    for i in 0..40 {
+        std::fs::write(root.join(format!("a{i:02}.tex")), "").unwrap();
+        std::fs::write(root.join(format!("a{i:02}.pdf")), "").unwrap();
+    }
+    let store = dir.0.join("session.json");
+    let (mut rt, rx) = begin(&store, vec![Location::Local(root)]);
+    press(&mut rt, Key::Command('p'));
+    let read = |s: &App| !s.folder().unwrap().is_reading_files();
+    until(&mut rt, &rx, read);
+    type_text(&mut rt, "a");
+    for _ in 0..25 {
+        press(&mut rt, Key::Down);
+    }
+    let place = |rt: &mut Runtime<App>| {
+        for _ in 0..10 {
+            rt.frame(0.1);
+        }
+        let chosen = rt.state.choice().unwrap().chosen().unwrap().to_owned();
+        let at = rt.find_by_role("option", &chosen).expect("in sight").rect[1];
+        (chosen, at)
+    };
+    let before = place(&mut rt);
+    assert_eq!(before.0, "a25.tex");
+    for _ in 0..2 {
+        press_filter(&mut rt, 1);
+        until(&mut rt, &rx, read);
+        assert_eq!(place(&mut rt), before);
+    }
+    // The rules hide the selected file, so the best match is selected and must be on screen.
+    press_filter(&mut rt, 1);
+    until(&mut rt, &rx, read);
+    press(&mut rt, Key::Down);
+    assert_eq!(place(&mut rt).0, "a26.pdf");
+    press_filter(&mut rt, 1);
+    until(&mut rt, &rx, read);
+    assert_eq!(place(&mut rt).0, "a00.tex");
+}
+
+/// Typing selects the best match, which must be on screen wherever the previous matches went.
+#[test]
+fn the_best_match_is_on_screen_after_typing() {
+    let dir = TempDir::new("best match");
+    let root = dir.0.join("repo");
+    std::fs::create_dir_all(root.join("lx")).unwrap();
+    project(&root);
+    // The file that is first for "l" comes after the others for "lo".
+    std::fs::write(root.join("l_o"), "").unwrap();
+    for i in 0..60 {
+        std::fs::write(root.join(format!("lx/x{i:02}lo")), "").unwrap();
+    }
+    let store = dir.0.join("session.json");
+    let (mut rt, rx) = begin(&store, vec![Location::Local(root)]);
+    press(&mut rt, Key::Command('p'));
+    until(&mut rt, &rx, |s| !s.folder().unwrap().is_reading_files());
+    for text in ["l", "o"] {
+        type_text(&mut rt, text);
+        for _ in 0..10 {
+            rt.frame(0.1);
+        }
+        let choice = rt.state.choice().unwrap();
+        let chosen = choice.chosen().unwrap().to_owned();
+        assert!(found(&rt, &chosen), "{chosen} is not on screen");
+    }
+}
+
+/// A folder with many files below it is not searched until the finder needs it.
+#[test]
+fn showing_all_files_reads_one_folder() {
+    let dir = TempDir::new("many");
+    let (mut rt, rx) = open(&dir);
+    let deep = dir.0.join("repo/target/many");
+    for i in 0..40 {
+        let folder = deep.join(format!("{i}"));
+        std::fs::create_dir_all(&folder).unwrap();
+        for j in 0..25 {
+            std::fs::write(folder.join(format!("{j}.o")), "").unwrap();
+        }
+    }
+    press_filter(&mut rt, 0);
+    until(&mut rt, &rx, all_read);
+    let folder = rt.state.folder().unwrap();
+    assert!(!folder.has_files() && !folder.is_busy());
+    assert!(folder.rows().iter().all(|r| r.depth == 0));
+    press(&mut rt, Key::Command('p'));
+    until(&mut rt, &rx, all_searched);
+    assert_eq!(rt.state.folder().unwrap().files().unwrap().len(), 1012);
+}

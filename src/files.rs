@@ -1,11 +1,24 @@
 //! Find files in the current folder by partial name, as in VS Code's Ctrl+P search.
 
-use rune::El;
-use rune_kit::Kit;
+use rune::{El, Icon, Tx};
+use rune_kit::{ButtonSkin, ControlSize, IconButton, IconButtonVariant, Kit};
 
+use crate::app::{App, button};
 use crate::choice::{About, Choice, find};
 use crate::folder::Folder;
 use crate::language;
+
+/// Rune has no icon for a filter. These follow the shape and the line width of its own icons.
+static FILTER: Icon = Icon {
+    name: "filter",
+    view: 16.0,
+    body: r#"<path d="M2.5 3.5H13.5L9.5 8.5V11.5L6.5 13.5V8.5L2.5 3.5Z" stroke="currentColor" stroke-linejoin="round"/>"#,
+};
+static FILTER_OFF: Icon = Icon {
+    name: "filter-off",
+    view: 16.0,
+    body: r#"<path d="M2 2L14 14M6 3.5H13.5L10 7.9M9.5 11.5L6.5 13.5V8.5L3 4.1" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"/>"#,
+};
 
 static ABOUT: About = About {
     title: language::find_file,
@@ -15,7 +28,37 @@ static ABOUT: About = About {
         let (folder, name) = path.rsplit_once('/').unwrap_or(("", path));
         (name.to_owned(), folder.to_owned())
     },
+    faded: |s, path| s.folder().is_some_and(|f| f.is_extra(path)),
 };
+
+/// The button that shows all files of a Git work tree in the tree and the finder, or applies the
+/// rules again. Other folders have no such rules.
+pub fn filter_button(folder: Option<&Folder>, k: &Kit) -> Option<El> {
+    let all = folder.filter(|f| f.is_git())?.shows_all();
+    // The name stays the same because the state of the button is announced with it.
+    let (icon, help) = if all {
+        (&FILTER_OFF, language::apply_filters())
+    } else {
+        (&FILTER, language::show_all_files())
+    };
+    let selected = k.selection();
+    let button = IconButton::new(icon)
+        .variant(IconButtonVariant::GhostMuted)
+        .control_size(ControlSize::Regular)
+        .label(language::show_all_files())
+        .pressed(all)
+        .skin_with(move |skin| ButtonSkin {
+            // The fill of a pressed button is hard to see in the dark theme.
+            fill: if all { selected } else { skin.fill },
+            ..skin
+        })
+        .help(help)
+        .on_press(|s: &mut App, tx: &mut Tx| {
+            let all = s.folder().is_some_and(Folder::shows_all);
+            s.show_all_files(!all, tx);
+        });
+    Some(button.build(k).key("filter"))
+}
 
 pub struct Files {
     pub list: Choice,
@@ -46,9 +89,12 @@ impl Files {
         let Some(folder) = folder else {
             return Some(language::open_folder_first().to_owned());
         };
-        if folder.files().is_none() {
-            let message = folder.files_error().unwrap_or(language::reading_files());
-            return Some(message.to_owned());
+        if let Some(error) = folder.files_error() {
+            return Some(error.to_owned());
+        }
+        // No match means little while a newer list is on its way.
+        if !folder.has_files() || (self.list.is_empty() && folder.is_reading_files()) {
+            return Some(language::reading_files().to_owned());
         }
         if folder.files_cut() {
             return Some(language::files_cut(self.count));
@@ -63,7 +109,26 @@ impl Files {
         })
     }
 
+    /// Whether the rules may be the reason why nothing matches.
+    fn could_be_hidden(&self, folder: &Folder) -> bool {
+        folder.is_git()
+            && !folder.shows_all()
+            && folder.has_files()
+            && folder.files_error().is_none()
+            && !folder.is_reading_files()
+            && self.list.is_empty()
+            && !self.list.query.text.trim().is_empty()
+    }
+
     pub fn view(&self, folder: Option<&Folder>, k: &Kit, dark: bool) -> El {
-        self.list.view(self.note(folder), k, dark)
+        let offer = folder.filter(|f| self.could_be_hidden(f)).map(|_| {
+            let name = language::search_all_files();
+            button(k, name, name)
+                .fill(k.c.bg_deep)
+                .radius(4.0)
+                .on_press(|s: &mut App, tx: &mut Tx| s.show_all_files(true, tx))
+        });
+        let filter = filter_button(folder, k);
+        self.list.view(filter, self.note(folder), offer, k, dark)
     }
 }

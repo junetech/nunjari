@@ -232,6 +232,253 @@ JSON"#,
     assert_eq!(invalid.files().unwrap(), [".gitignore"]);
 }
 
+/// Commands started so far for this folder on the server.
+fn started(server: &Server) -> usize {
+    let started = ssh::STARTED.lock().unwrap();
+    let here = started.iter().filter(|c| c.contains(&server.folder));
+    here.count()
+}
+
+/// Handles every reply until nothing is being read.
+fn settle(folder: &mut Folder, rx: &Receiver<()>) {
+    while folder.is_busy() {
+        wait(rx, "a reply");
+        folder.poll();
+    }
+}
+
+#[test]
+#[ignore = "needs a server"]
+fn server_all_files_need_few_connections() {
+    let server = Server::new();
+    server.run(
+        r#"git init -q
+mkdir -p .github .venv build 'output/run 01' output/run02 'target/debug/깊은 곳' many
+printf '*.pdf\nbuild/\noutput/\ntarget/\n.venv/\nmany/\n' > .gitignore
+echo '{"fileScanInclusions":["build/*.pdf","output/**/*.sol"]}' > .nunjari.json
+touch main.tex main.pdf build/paper.pdf build/paper.aux .venv/pyvenv.cfg
+touch 'output/run 01/result.sol' 'output/run 01/debug.log' output/run02/result.sol
+touch "output/run 01/한글 [x]#1 & 'y'.log" 'target/debug/깊은 곳/a.o'
+ln -s / away; ln -s .. output/loop; mkfifo output/pipe"#,
+    );
+    let open = |path: &str| {
+        let (tx, rx) = channel();
+        let wake = Arc::new(move || tx.send(()).unwrap_or_default());
+        let mut folder = Folder::open(server.at(path), wake);
+        settle(&mut folder, &rx);
+        (folder, rx)
+    };
+    let marked = |folder: &Folder| {
+        let rows = folder.rows().iter();
+        let mark = |extra| if extra { "*" } else { "" };
+        let rows = rows.map(|r| format!("{}{}", mark(r.extra), r.path));
+        rows.collect::<Vec<_>>()
+    };
+    let before = started(&server);
+    let (mut folder, rx) = open("");
+    folder.toggle("output");
+    folder.toggle("output/run 01");
+    assert_eq!(started(&server), before + 1);
+    let rules = marked(&folder);
+    assert_eq!(
+        rules,
+        [
+            "build",
+            "output",
+            "output/run 01",
+            "output/run 01/result.sol",
+            "output/run02",
+            ".gitignore",
+            ".nunjari.json",
+            "away",
+            "main.tex"
+        ]
+    );
+
+    // One connection reads the three folders that are open. Changing one's mind adds none.
+    for all in [true, false, true, false, true] {
+        folder.show_all(all);
+    }
+    assert_eq!(folder.message(), Some(crate::language::reading_files()));
+    assert_eq!(folder.rows().len(), rules.len());
+    settle(&mut folder, &rx);
+    assert_eq!(folder.message(), None);
+    assert_eq!(started(&server), before + 2);
+    let every = [
+        "*.github",
+        "*.venv",
+        "build",
+        "*many",
+        "output",
+        "output/run 01",
+        "*output/run 01/debug.log",
+        "output/run 01/result.sol",
+        "*output/run 01/한글 [x]#1 & 'y'.log",
+        "output/run02",
+        "*output/loop",
+        "*output/pipe",
+        "*target",
+        ".gitignore",
+        ".nunjari.json",
+        "away",
+        "*main.pdf",
+        "main.tex",
+    ];
+    let mut rows = marked(&folder);
+    // A link to a folder has a row, but it does not open and lead elsewhere.
+    for link in ["away", "output/loop"] {
+        let row = folder.rows().iter().find(|r| r.path == link);
+        assert!(!row.expect(link).dir, "{link}");
+    }
+    rows.sort();
+    let mut expected = every.map(str::to_owned).to_vec();
+    expected.sort();
+    assert_eq!(rows, expected);
+    folder.show_all(false);
+    assert_eq!(marked(&folder), rules);
+    folder.show_all(true);
+    assert_eq!(started(&server), before + 2);
+
+    // Folders opened while a request runs share the next one.
+    for path in ["target", "many", "build"] {
+        folder.toggle(path);
+    }
+    settle(&mut folder, &rx);
+    assert_eq!(started(&server), before + 4);
+    assert!(marked(&folder).contains(&"*build/paper.aux".to_owned()));
+    // A refresh reads the list of Git and the open folders over one connection.
+    server.run("touch new.md output/run02/new.log many/x");
+    let before = started(&server);
+    folder.refresh();
+    settle(&mut folder, &rx);
+    assert_eq!(started(&server), before + 1);
+    let rows = marked(&folder);
+    assert!(rows.contains(&"new.md".to_owned()) && rows.contains(&"*many/x".to_owned()));
+
+    // The finder: one connection for the list and the search, and none for the choice.
+    folder.find_files();
+    settle(&mut folder, &rx);
+    for all in [false, true, false, true] {
+        folder.show_all(all);
+    }
+    settle(&mut folder, &rx);
+    assert_eq!(started(&server), before + 2);
+    let files = folder.files().unwrap();
+    assert!(!folder.files_cut());
+    for (file, extra) in [
+        ("main.tex", false),
+        ("new.md", false),
+        ("build/paper.pdf", false),
+        ("build/paper.aux", true),
+        (".venv/pyvenv.cfg", true),
+        ("output/run 01/한글 [x]#1 & 'y'.log", true),
+        ("target/debug/깊은 곳/a.o", true),
+    ] {
+        assert!(files.contains(&file.to_owned()), "{file}");
+        assert_eq!(folder.is_extra(file), extra, "{file}");
+    }
+    let away = |f: &String| f.contains("loop") || f.starts_with("away") || f.contains("pipe");
+    assert!(!files.iter().any(|f| away(f) || f.starts_with(".git/")));
+    folder.stop_finding();
+
+    // A subfolder, an empty folder, and a folder that is gone.
+    let (mut inner, rx) = open("output/run 01/");
+    inner.show_all(true);
+    settle(&mut inner, &rx);
+    assert_eq!((inner.rows().len(), inner.is_git()), (3, true));
+    let (mut empty, rx) = open(".github/");
+    empty.show_all(true);
+    settle(&mut empty, &rx);
+    assert!(empty.rows().is_empty() && empty.message().is_none());
+    server.run("rm -r .github");
+    empty.refresh();
+    settle(&mut empty, &rx);
+    assert!(
+        empty
+            .message()
+            .is_some_and(|m| m.contains("읽을 수 없습니다"))
+    );
+
+    // Without Git, there is no choice. One connection still reads all open folders again.
+    server.run("rm -rf .git");
+    let (mut plain, rx) = open("");
+    plain.show_all(true);
+    assert!(!plain.is_git() && !plain.shows_all());
+    for path in ["output", "output/loop"] {
+        plain.toggle(path);
+        settle(&mut plain, &rx);
+    }
+    let rows = marked(&plain);
+    assert!(
+        rows.contains(&"output/loop/main.pdf".to_owned()),
+        "{rows:?}"
+    );
+    let before = started(&server);
+    plain.refresh();
+    settle(&mut plain, &rx);
+    assert_eq!((started(&server), marked(&plain)), (before + 1, rows));
+}
+
+#[test]
+#[ignore = "needs a server"]
+fn server_requests_that_nobody_needs_end() {
+    let server = Server::new();
+    // A command ends at once on this computer.
+    let stop = ssh::Stop::default();
+    let later = stop.clone();
+    let stopping = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(2));
+        later.stop();
+    });
+    let start = Instant::now();
+    let _ = ssh::run_until(&server.host, "sleep 9", &[], &stop);
+    assert!(
+        start.elapsed() < Duration::from_secs(4),
+        "{:?}",
+        start.elapsed()
+    );
+    stopping.join().unwrap();
+    // One that has not started never starts.
+    let before = started(&server);
+    assert!(ssh::run_until(&server.host, "true", &[&server.folder], &stop).is_err());
+    assert!(started(&server) == before + 1 && start.elapsed() < Duration::from_secs(4));
+
+    // Leave the finder, and then the folder, in the middle of a search.
+    server.run("git init -q; mkdir a; touch a/b; echo a > .gitignore");
+    let (tx, rx) = channel();
+    let wake = Arc::new(move || tx.send(()).unwrap_or_default());
+    let mut folder = Folder::open(server.at(""), wake);
+    settle(&mut folder, &rx);
+    folder.find_files();
+    settle(&mut folder, &rx);
+    folder.show_all(true);
+    // Long enough for the search to start on the server.
+    std::thread::sleep(Duration::from_millis(400));
+    folder.stop_finding();
+    settle(&mut folder, &rx);
+    // The tree still gets the folder that it needs.
+    assert!(
+        folder
+            .rows()
+            .iter()
+            .any(|r| r.path == "a" && r.dir && r.extra)
+    );
+    assert!(!folder.has_files());
+    folder.find_files();
+    std::thread::sleep(Duration::from_millis(400));
+    drop(folder);
+    let find = format!("pgrep -f -- 'sh -c .*{}'", server.folder);
+    let start = Instant::now();
+    loop {
+        let script = format!("{find} | grep -vx $$ | wc -l");
+        if server.run(&script).trim() == "0" {
+            break;
+        }
+        assert!(start.elapsed() < Duration::from_secs(15), "still running");
+        std::thread::sleep(Duration::from_millis(500));
+    }
+}
+
 #[test]
 #[ignore = "needs a server"]
 fn server_reports_changes_and_nothing_stays_running() {

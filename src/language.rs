@@ -225,6 +225,9 @@ texts! {
     files_not_read(problem: &str) "파일 목록을 읽을 수 없습니다: {problem}", "Could not read the file list: {problem}";
     files_cut(count: usize) "파일 목록을 일부만 읽어 파일 {count}개만 검색했습니다.", "Only a part of the file list was read. Files searched: {count}";
     no_files() "이 폴더에 검색할 파일이 없습니다.", "This folder has no files to search.";
+    show_all_files() "모든 파일 표시", "Show all files";
+    apply_filters() "파일 표시 규칙 적용", "Apply file filters";
+    search_all_files() "모든 파일에서 찾기", "Search all files";
     no_such_file() "검색어와 일치하는 파일이 없습니다.", "No file matches the query.";
     folder_not_read() "폴더를 읽을 수 없습니다", "Could not read the folder";
     project_not_read() ".nunjari.json을 읽을 수 없습니다. 기본 파일 목록을 표시합니다.", "Could not read .nunjari.json. Showing the default file list.";

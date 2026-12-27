@@ -1,6 +1,6 @@
 //! The file list of a folder. Git and folder reads run on short-lived threads.
 
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::os::windows::process::CommandExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -12,17 +12,21 @@ mod inclusions;
 
 use crate::language;
 use crate::source::Location;
-use crate::ssh::{self, CREATE_NO_WINDOW};
+use crate::ssh::{self, CREATE_NO_WINDOW, Stop};
 
-/// File count and time limits for a recursive search outside a Git worktree.
+/// File count and time limits for a recursive search. Git lists its files without them.
 const MOST: usize = 20_000;
 const LONGEST: Duration = Duration::from_secs(5);
+/// Bytes of folder names in one remote command. Windows allows 32,767 characters in a command line.
+const MOST_NAMES: usize = 16_000;
 
 /// Paths are relative to the folder and use `/`. The folder itself is `""`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Entry {
     pub path: String,
+    /// A folder, or a link to one.
     pub dir: bool,
+    pub link: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -31,6 +35,8 @@ pub struct Row {
     pub depth: usize,
     pub dir: bool,
     pub open: bool,
+    /// Only the view of all files has this row.
+    pub extra: bool,
 }
 
 impl Row {
@@ -41,15 +47,6 @@ impl Row {
 
 type Children = HashMap<String, Vec<Entry>>;
 
-enum Listing {
-    /// Every folder of a Git work tree, and the root of the work tree.
-    Git(Children, Option<Location>, Option<&'static str>),
-    /// One folder, read when it is opened.
-    Folder(String, Result<Vec<Entry>, String>),
-    /// Every file below a folder without Git, read when the user looks for one.
-    Files(Result<Below, String>),
-}
-
 /// The files below a folder, those closest to it first.
 #[derive(Debug, Default, PartialEq)]
 struct Below {
@@ -58,23 +55,87 @@ struct Below {
     cut: bool,
 }
 
+/// One way to show the folder, as far as it has been read.
+#[derive(Default)]
+struct View {
+    children: Children,
+    /// Every file for the finder.
+    files: Option<Below>,
+    /// Why the last attempt to read `files` failed.
+    error: Option<String>,
+    /// Shown above the tree.
+    message: Option<String>,
+}
+
+/// What to read next. One request reads all of it, over one connection to a server.
+#[derive(Default)]
+struct Want {
+    /// The list of Git, or the top folder without Git.
+    list: bool,
+    /// Single folders, as they are on the disk.
+    folders: BTreeSet<String>,
+    /// Every file below the folder. This is the only recursive search.
+    below: bool,
+}
+
+/// A request that runs. Only one does at a time, so replies cannot overtake each other.
+struct Request {
+    number: u64,
+    /// What has not arrived yet.
+    rest: Want,
+    stop: Stop,
+}
+
+impl Drop for Request {
+    fn drop(&mut self) {
+        self.stop.stop();
+    }
+}
+
+struct Reply {
+    request: u64,
+    parts: Vec<Part>,
+    last: bool,
+}
+
+enum Part {
+    /// Every folder of a Git work tree, the root of the work tree, and a warning.
+    Git(Children, Option<Location>, Option<&'static str>),
+    /// The top folder if Git does not list it, or why nothing could be read.
+    Top(Result<Vec<Entry>, String>),
+    Folder(String, Result<Vec<Entry>, String>),
+    /// Why the server sent none of the folders.
+    Unread(String),
+    Below(Result<Below, String>),
+}
+
 pub struct Folder {
     root: Location,
+    /// The folder is in a Git work tree.
     git: bool,
     /// The root of the Git work tree, which can be above the folder.
     top: Option<Location>,
-    children: Children,
+    /// What Git and the project file let through, or everything if there is no Git.
+    listed: View,
+    /// All files of a Git work tree. The tree reads a folder when it is opened.
+    every: View,
+    /// Show `every`. Only a Git work tree has this choice, and no file keeps it.
+    all: bool,
     open: HashSet<String>,
     rows: Vec<Row>,
-    message: Option<String>,
     /// The user looks for a file, which needs every file below the folder.
     finding: bool,
-    below: Option<Result<Below, String>>,
+    /// All files have been searched since the user started to look for one.
+    searched: bool,
     /// Counts the changes of `rows`.
     revision: u64,
+    want: Want,
+    request: Option<Request>,
+    /// Counts the requests.
+    requests: u64,
     wake: Arc<dyn Fn() + Send + Sync>,
-    tx: Sender<Listing>,
-    rx: Receiver<Listing>,
+    tx: Sender<Reply>,
+    rx: Receiver<Reply>,
 }
 
 impl Folder {
@@ -84,13 +145,20 @@ impl Folder {
             root,
             git: false,
             top: None,
-            children: HashMap::new(),
+            listed: View {
+                message: Some(language::reading_files().to_owned()),
+                ..View::default()
+            },
+            every: View::default(),
+            all: false,
             open: HashSet::new(),
             rows: Vec::new(),
-            message: Some(language::reading_files().to_owned()),
             finding: false,
-            below: None,
+            searched: false,
             revision: 0,
+            want: Want::default(),
+            request: None,
+            requests: 0,
             wake,
             tx,
             rx,
@@ -103,7 +171,7 @@ impl Folder {
         &self.root
     }
 
-    /// Whether the list comes from Git.
+    /// Whether the folder is in a Git work tree.
     pub fn is_git(&self) -> bool {
         self.git
     }
@@ -122,147 +190,353 @@ impl Folder {
     }
 
     pub fn message(&self) -> Option<&str> {
-        self.message.as_deref()
+        self.view().message.as_deref()
     }
 
     pub fn full_path(&self, path: &str) -> Location {
         self.root.join(path)
     }
 
-    /// Reads the list again. Folders that are open stay open.
-    pub fn refresh(&mut self) {
-        self.list(String::new(), true);
+    fn view(&self) -> &View {
+        if self.all { &self.every } else { &self.listed }
     }
 
-    /// Every file below the folder, once [`Self::find_files`] has read them.
+    /// Whether the tree and the finder show the files that the rules hide.
+    pub fn shows_all(&self) -> bool {
+        self.all
+    }
+
+    /// Show all files of a Git work tree, or only those that the rules let through. Everything read
+    /// so far stays, so going back needs no request.
+    pub fn show_all(&mut self, all: bool) {
+        if !self.git || self.all == all {
+            return;
+        }
+        self.all = all;
+        if all {
+            let read = self.every.children.contains_key("");
+            if !read && matches!(self.root, Location::Remote { .. }) {
+                // A server takes long enough for the user to wonder.
+                self.every.message = Some(language::reading_files().to_owned());
+            }
+            self.want_missing();
+            if self.finding && !self.searched {
+                self.searched = true;
+                self.want.below = true;
+            }
+            self.ask();
+        }
+        self.arrange();
+    }
+
+    /// Reads the list again. Folders that are open stay open.
+    pub fn refresh(&mut self) {
+        self.stop();
+        self.want.list = true;
+        if !self.git {
+            self.want.folders.extend(self.open.iter().cloned());
+        } else if self.all {
+            let open = &self.open;
+            let shown = |folder: &str| folder.is_empty() || open.contains(folder);
+            self.every.children.retain(|folder, _| shown(folder));
+            self.want.folders.insert(String::new());
+            self.want.folders.extend(self.open.iter().cloned());
+        } else {
+            // Read all files anew when the user next asks for them.
+            self.every = View::default();
+            self.searched = false;
+            self.want.folders.clear();
+        }
+        self.ask();
+    }
+
+    /// Every file that the finder can show, once [`Self::find_files`] has read them. While it looks
+    /// for all files, these are the files that the rules let through.
     pub fn files(&self) -> Option<&[String]> {
-        let below = self.below.as_ref()?.as_ref().ok()?;
+        let read = self.view().files.as_ref();
+        let below = read.or(self.listed.files.as_ref())?;
         Some(&below.files)
     }
 
     pub fn files_error(&self) -> Option<&str> {
-        match &self.below {
-            Some(Err(e)) => Some(e),
-            _ => None,
-        }
+        self.view().error.as_deref()
     }
 
     /// Whether some files were left out.
     pub fn files_cut(&self) -> bool {
-        matches!(&self.below, Some(Ok(below)) if below.cut)
+        self.view().files.as_ref().is_some_and(|below| below.cut)
+    }
+
+    /// Whether [`Self::files`] has files of the view that is shown, even if they are old.
+    pub fn has_files(&self) -> bool {
+        self.view().files.is_some()
+    }
+
+    /// Whether a newer list of files is on its way.
+    pub fn is_reading_files(&self) -> bool {
+        match (self.git, self.all) {
+            (true, true) => self.waits(|want| want.below),
+            (true, false) => self.waits(|want| want.list),
+            (false, _) => self.waits(|want| want.list || want.below),
+        }
+    }
+
+    /// Whether anything is still being read.
+    #[cfg(test)]
+    pub fn is_busy(&self) -> bool {
+        self.request.is_some()
+    }
+
+    fn waits(&self, what: impl Fn(&Want) -> bool) -> bool {
+        what(&self.want) || self.request.as_ref().is_some_and(|r| what(&r.rest))
+    }
+
+    /// Whether only the view of all files has this file of [`Self::files`].
+    pub fn is_extra(&self, file: &str) -> bool {
+        let Some(listed) = self.listed.files.as_ref().filter(|_| self.all) else {
+            return false;
+        };
+        let name = by_name(file);
+        let found = listed.files.binary_search_by(|f| by_name(f).cmp(&name));
+        found.is_err()
     }
 
     /// List files recursively. Keep the current list available until the new list is ready.
     pub fn find_files(&mut self) {
         self.finding = true;
-        if self.git || self.children.is_empty() {
-            // Ask Git for files under the open folder, even if the initial folder scan is
-            // still in progress.
-            self.refresh();
-        } else {
-            self.search();
-        }
+        self.searched = self.all;
+        let known = self.git || self.listed.children.contains_key("");
+        self.want.below |= self.all || (known && !self.git);
+        // Ask Git for files under the open folder, even if it is not yet known whether there is Git.
+        // A list that is already on its way is new enough.
+        self.want.list |= (self.git || !known) && !self.waits(|want| want.list);
+        self.ask();
     }
 
+    /// Stop a search that nobody waits for.
     pub fn stop_finding(&mut self) {
         self.finding = false;
-    }
-
-    fn search(&mut self) {
-        let root = self.root.clone();
-        self.spawn(move || {
-            Listing::Files(match &root {
-                Location::Local(root) => below(root, MOST, LONGEST),
-                Location::Remote { host, path } => below_remote(host, path),
-            })
-        });
+        if self.request.as_ref().is_some_and(|r| r.rest.below) {
+            self.stop();
+            // It would only have been newer for the finder.
+            self.want.list = false;
+        }
+        self.want.below = false;
+        self.ask();
     }
 
     pub fn toggle(&mut self, path: &str) {
         if !self.open.remove(path) {
             self.open.insert(path.to_owned());
-            if !self.git {
-                self.list(path.to_owned(), false);
+            if self.all {
+                self.want_missing();
             }
+            if (self.all || !self.git) && !self.waits(|want| want.folders.contains(path)) {
+                self.want.folders.insert(path.to_owned());
+            }
+            self.ask();
         }
         self.arrange();
     }
 
-    fn list(&mut self, path: String, try_git: bool) {
-        let root = self.root.clone();
-        self.spawn(move || read(&root, path, try_git));
+    /// The view of all files needs the folders that are open and have not been read.
+    fn want_missing(&mut self) {
+        let open = self.open.iter().map(String::as_str);
+        let missing = std::iter::once("").chain(open).filter(|&folder| {
+            !self.every.children.contains_key(folder)
+                && !self.waits(|want| want.folders.contains(folder))
+        });
+        let missing: Vec<String> = missing.map(str::to_owned).collect();
+        self.want.folders.extend(missing);
     }
 
-    fn spawn(&mut self, job: impl FnOnce() -> Listing + Send + 'static) {
+    /// End the request that runs. What has not arrived is wanted again.
+    fn stop(&mut self) {
+        if let Some(mut request) = self.request.take() {
+            let mut rest = std::mem::take(&mut request.rest);
+            self.want.list |= rest.list;
+            self.want.below |= rest.below;
+            self.want.folders.append(&mut rest.folders);
+        }
+    }
+
+    /// Read everything that is wanted, unless a request already runs. [`Self::poll`] then asks again.
+    fn ask(&mut self) {
+        if self.request.is_some() {
+            return;
+        }
+        let mut want = std::mem::take(&mut self.want);
+        if let Location::Remote { .. } = self.root {
+            let mut length = 0;
+            let late = want.folders.iter().find(|folder| {
+                let before = length;
+                length += ssh::quote(folder).len() + 1;
+                before > 0 && length > MOST_NAMES
+            });
+            if let Some(late) = late.cloned() {
+                self.want.folders = want.folders.split_off(&late);
+            }
+        }
+        if !want.list && !want.below && want.folders.is_empty() {
+            return;
+        }
+        self.requests += 1;
+        let stop = Stop::default();
+        self.request = Some(Request {
+            number: self.requests,
+            rest: Want {
+                list: want.list,
+                folders: want.folders.clone(),
+                below: want.below,
+            },
+            stop: stop.clone(),
+        });
+        let (request, root, every) = (self.requests, self.root.clone(), self.git);
         let (tx, wake) = (self.tx.clone(), self.wake.clone());
         let spawned = std::thread::Builder::new()
             .name("list".into())
             .spawn(move || {
-                if tx.send(job()).is_ok() {
-                    wake();
+                let send = |parts, last| {
+                    let reply = Reply {
+                        request,
+                        parts,
+                        last,
+                    };
+                    if !stop.is_stopped() && tx.send(reply).is_ok() {
+                        wake();
+                    }
+                };
+                match &root {
+                    Location::Local(root) => read(root, &want, every, &stop, send),
+                    Location::Remote { host, path } => {
+                        send(read_remote(host, path, &want, every, &stop), true);
+                    }
                 }
             });
         if let Err(e) = spawned {
-            self.message = Some(language::files_not_read(&e.to_string()));
+            self.request = None;
+            let message = Some(language::files_not_read(&e.to_string()));
+            let view = if self.all {
+                &mut self.every
+            } else {
+                &mut self.listed
+            };
+            view.error.clone_from(&message);
+            view.message = message;
         }
     }
 
     /// Process pending directory listings and report whether the list changed.
     pub fn poll(&mut self) -> bool {
         let mut changed = false;
-        while let Ok(listing) = self.rx.try_recv() {
-            changed = true;
-            let listing = match listing {
-                Listing::Files(below) => {
-                    self.below = Some(below);
-                    continue;
-                }
-                listing => listing,
+        while let Ok(reply) = self.rx.try_recv() {
+            // A request that was stopped may have sent its reply just before.
+            let Some(request) = &mut self.request else {
+                continue;
             };
-            self.message = None;
-            match listing {
-                Listing::Files(_) => {}
-                Listing::Git(children, top, warning) => {
-                    self.message = warning.map(str::to_owned);
-                    self.git = true;
-                    self.top = top;
-                    self.below = Some(Ok(all(&children)));
-                    self.children = children;
-                }
-                Listing::Folder(path, Ok(entries)) => {
-                    if path.is_empty() {
-                        // A new start: open folders are read again too.
-                        if self.git {
-                            self.below = None;
-                        }
-                        self.git = false;
-                        self.top = None;
-                        if self.finding {
-                            self.search();
-                        }
-                        self.children.clear();
-                        for open in self.open.clone() {
-                            self.list(open, false);
-                        }
-                    }
-                    self.children.insert(path, entries);
-                }
-                Listing::Folder(path, Err(e)) => {
-                    self.children.remove(&path);
-                    if path.is_empty() && self.finding && self.below.is_none() {
-                        self.below = Some(Err(e.clone()));
-                    }
-                    // An open folder may have been deleted; only the root matters then.
-                    if path.is_empty() || self.rows.iter().any(|r| r.path == path) {
-                        self.message = Some(e);
-                    }
-                }
+            if request.number != reply.request {
+                continue;
+            }
+            changed = true;
+            // Only the recursive search comes after the first reply.
+            request.rest = Want {
+                below: request.rest.below && !reply.last,
+                ..Want::default()
+            };
+            if reply.last {
+                self.request = None;
+            }
+            if reply.parts.iter().any(|p| matches!(p, Part::Folder(..))) {
+                self.on_disk().message = None;
+            }
+            for part in reply.parts {
+                self.take(part);
             }
         }
         if changed {
+            self.ask();
             self.arrange();
         }
         changed
+    }
+
+    /// The view that shows folders as they are on the disk.
+    fn on_disk(&mut self) -> &mut View {
+        if self.git {
+            &mut self.every
+        } else {
+            &mut self.listed
+        }
+    }
+
+    fn take(&mut self, part: Part) {
+        match part {
+            Part::Git(children, top, warning) => {
+                if !self.git {
+                    self.git = true;
+                    self.want.folders.clear();
+                    self.want.below = false;
+                }
+                self.top = top;
+                self.listed = View {
+                    files: Some(all(&children)),
+                    message: warning.map(str::to_owned),
+                    children,
+                    error: None,
+                };
+            }
+            Part::Top(Ok(entries)) => {
+                if self.git {
+                    // The folder has left Git, and with it the choice between two views.
+                    self.git = false;
+                    self.all = false;
+                    self.top = None;
+                    self.every = View::default();
+                    self.listed = View::default();
+                    self.want.folders = self.open.iter().cloned().collect();
+                }
+                self.listed.message = None;
+                self.listed.error = None;
+                self.want.below |= self.finding;
+                let open = &self.open;
+                self.listed.children.retain(|path, _| open.contains(path));
+                self.listed.children.insert(String::new(), entries);
+            }
+            Part::Top(Err(e)) => {
+                self.listed.children.remove("");
+                self.listed.error = Some(e.clone());
+                self.listed.message = Some(e);
+            }
+            Part::Folder(path, Ok(entries)) => {
+                self.on_disk().children.insert(path, entries);
+            }
+            Part::Folder(path, Err(e)) => {
+                // An open folder may have been deleted; only the root matters then.
+                let shown = path.is_empty() || self.rows.iter().any(|r| r.path == path);
+                let view = self.on_disk();
+                view.children.insert(path, Vec::new());
+                if shown {
+                    view.message = Some(e);
+                }
+            }
+            Part::Unread(e) => self.on_disk().message = Some(e),
+            Part::Below(Ok(mut below)) => {
+                if let Some(listed) = self.listed.files.as_ref().filter(|_| self.git && below.cut) {
+                    // The limits must not hide a file that the rules show.
+                    let found: HashSet<&String> = below.files.iter().collect();
+                    let missing = listed.files.iter().filter(|f| !found.contains(f));
+                    let missing: Vec<String> = missing.cloned().collect();
+                    below.files.extend(missing);
+                }
+                let view = self.on_disk();
+                view.files = Some(below);
+                view.error = None;
+            }
+            Part::Below(Err(e)) => {
+                self.searched = false;
+                self.on_disk().error = Some(e);
+            }
+        }
     }
 
     fn arrange(&mut self) {
@@ -273,13 +547,23 @@ impl Folder {
     }
 
     fn add_rows(&self, folder: &str, depth: usize, rows: &mut Vec<Row>) {
-        for entry in self.children.get(folder).into_iter().flatten() {
-            let open = entry.dir && self.open.contains(&entry.path);
+        let listed = self.listed.children.get(folder);
+        // Until a folder has been read, the view of all files shows what is already known.
+        let read = self.every.children.get(folder).filter(|_| self.all);
+        let known: Option<HashSet<&str>> = read.map(|_| {
+            let listed = listed.into_iter().flatten();
+            listed.map(|e| e.path.as_str()).collect()
+        });
+        for entry in read.or(listed).into_iter().flatten() {
+            // The view of all files must not lead out of the folder, as a link can.
+            let dir = entry.dir && !(self.all && entry.link);
+            let open = dir && self.open.contains(&entry.path);
             rows.push(Row {
                 path: entry.path.clone(),
                 depth,
-                dir: entry.dir,
+                dir,
                 open,
+                extra: known.as_ref().is_some_and(|k| !k.contains(&*entry.path)),
             });
             if open {
                 self.add_rows(&entry.path, depth + 1, rows);
@@ -288,26 +572,52 @@ impl Folder {
     }
 }
 
-fn read(root: &Location, path: String, try_git: bool) -> Listing {
-    match root {
-        Location::Local(root) => match try_git.then(|| git_files(root)).flatten() {
-            Some(listing) => listing,
-            None => {
-                let entries = read_folder(&root.join(&path), &path);
-                Listing::Folder(path, entries)
-            }
-        },
-        Location::Remote { host, path: root } => read_remote(host, root, path, try_git),
+/// Read a local folder. `every` says that Git listed it before, and that all of its files are asked
+/// for. Send what is ready before a recursive search.
+fn read(root: &Path, want: &Want, every: bool, stop: &Stop, send: impl Fn(Vec<Part>, bool)) {
+    let mut parts = Vec::new();
+    if want.list {
+        let list = git_files(root).unwrap_or_else(|| Part::Top(read_folder(root, "")));
+        let same = matches!(list, Part::Git(..)) == every;
+        parts.push(list);
+        if !same {
+            // The rest was meant for the other kind of folder.
+            return send(parts, true);
+        }
     }
+    for path in &want.folders {
+        let entries = read_folder(&root.join(path), path);
+        parts.push(Part::Folder(
+            path.clone(),
+            entries.map(|e| visible(e, every)),
+        ));
+    }
+    if want.below {
+        if !parts.is_empty() {
+            send(std::mem::take(&mut parts), false);
+        }
+        parts.push(Part::Below(below(root, every, MOST, LONGEST, stop)));
+    }
+    send(parts, true);
+}
+
+/// Leave out the data of Git, and the file that names their place in an added work tree.
+fn visible(mut entries: Vec<Entry>, every: bool) -> Vec<Entry> {
+    entries.retain(|e| !(every && is_git_data(&e.path)));
+    entries
+}
+
+fn is_git_data(path: &str) -> bool {
+    path.rsplit('/').next() == Some(".git")
 }
 
 /// Send the project file first so both local and SSH listings use the same JSON parser.
 /// A missing file needs no reply. Replace raw NULs (invalid JSON) with another invalid
 /// control character so a file cannot end the header or inject paths into the listing.
-const LIST: &str = r#"cd -- "$1" || exit 1
-if [ "$2" ] && top=$(git -c core.fsmonitor=false rev-parse --show-toplevel 2>/dev/null); then
+const LIST: &str = r#"
+if top=$(git -c core.fsmonitor=false rev-parse --show-toplevel 2>/dev/null); then
     config=$top/.nunjari.json
-    limit=$3
+    limit=$2
     set --
     if [ ! -e "$config" ] && [ ! -L "$config" ]; then
         printf '\0'
@@ -329,24 +639,54 @@ if [ "$2" ] && top=$(git -c core.fsmonitor=false rev-parse --show-toplevel 2>/de
     fi
 else
     printf '\0folder\0'
-    find . -mindepth 1 -maxdepth 1 -printf '%Y%f\0'
+    find . -mindepth 1 -maxdepth 1 -printf '%y%Y%f\0'
+    exit 0
 fi"#;
 
-fn read_remote(host: &str, root: &str, path: String, try_git: bool) -> Listing {
-    let full = if path.is_empty() {
-        root.to_owned()
-    } else {
-        format!("{}/{path}", root.trim_end_matches('/'))
-    };
-    let flag = if try_git { "git" } else { "" };
-    let mut warning = None;
+/// Print the folders after the fourth argument. One character ends each of them and says whether it
+/// could be read.
+const FOLDERS: &str = r#"
+every=$3 most=$4
+shift 4
+for folder do
+    find "./$folder/" -mindepth 1 -maxdepth 1 -printf '%y%Y%f\0' 2>/dev/null &&
+        printf '+\0' || printf -- '-\0'
+done
+[ "$most" ] || exit 0"#;
+
+/// Run the remote equivalent of [`below`]. Each path follows its depth and a space. An empty path
+/// indicates a timeout.
+const BELOW: &str = r#"
+{
+    if [ "$every" ]; then
+        timeout 5 find . -mindepth 1 -name .git -prune -o -xtype f -printf '%d %P\0' 2>/dev/null
+    else
+        timeout 5 find . -mindepth 1 -name '.*' -type d -prune -o -xtype f -printf '%d %P\0' 2>/dev/null
+    fi
+    [ $? = 124 ] && printf '0 \0'
+} | head -z -n 200000 | sort -z -s -n -k 1,1 | head -z -n "$most""#;
+
+/// Read everything over one connection. See [`read`].
+fn read_remote(host: &str, root: &str, want: &Want, every: bool, stop: &Stop) -> Vec<Part> {
+    let mut script = r#"cd -- "$1" || exit 1"#.to_owned();
+    if want.list {
+        // LIST replaces the arguments of its own shell only. Its exit code follows its output.
+        script += &format!("\n({LIST}\n)\ncode=$?\n[ $code = 1 ] && exit 1\n");
+        script += r"printf '\0%s\0' $code";
+    }
+    script += FOLDERS;
+    script += BELOW;
     let max = (inclusions::LIMIT + 1).to_string();
-    let done = ssh::run_with_reply(
-        host,
-        LIST,
-        &[&full, flag, &max],
-        inclusions::LIMIT + 2,
-        |header, input| {
+    // An empty name signals a timeout. One extra file tells us whether the list exceeds the limit.
+    let most = (MOST + 2).to_string();
+    let mut args = vec![root, &max, if every { "every" } else { "" }];
+    args.push(if want.below { &most } else { "" });
+    args.extend(want.folders.iter().map(String::as_str));
+
+    let mut warning = None;
+    let done = if want.list {
+        let limit = inclusions::LIMIT + 2;
+        ssh::run_with_reply(host, &script, &args, limit, stop, |header, input| {
             if let Some(bytes) = header.strip_prefix(b"+") {
                 match inclusions::parse(bytes) {
                     Ok(specs) => {
@@ -360,48 +700,106 @@ fn read_remote(host: &str, root: &str, path: String, try_git: bool) -> Listing {
                 warning = Some(language::project_not_read());
             }
             Ok(())
-        },
-    );
-    let done = match done {
-        Ok(done) => done,
-        Err(e) => return Listing::Folder(path, Err(e)),
+        })
+    } else {
+        ssh::run_until(host, &script, &args, stop)
     };
-    let output = String::from_utf8_lossy(&done.output);
+    let done = done.and_then(|done| match done.code {
+        0 => Ok(done.output),
+        _ => Err(crate::command_error(
+            language::folder_not_read(),
+            &done.error,
+        )),
+    });
+    let output = match done {
+        Ok(output) => output,
+        Err(e) => {
+            let mut parts = Vec::new();
+            if want.list {
+                parts.push(Part::Top(Err(e.clone())));
+            }
+            if !want.folders.is_empty() {
+                parts.push(Part::Unread(e.clone()));
+            }
+            if want.below {
+                parts.push(Part::Below(Err(e)));
+            }
+            return parts;
+        }
+    };
+    let output = String::from_utf8_lossy(&output);
     let mut names = output.split_terminator('\0');
-    match names.next() {
-        Some("git") if matches!(done.code, 0 | 2) => {
+    let mut parts = Vec::new();
+    if want.list {
+        let git = names.next() == Some("git");
+        if git {
             let top = names.next().and_then(|top| Location::remote(host, top));
             let mut files: Vec<String> = list(&mut names);
             let deleted: HashSet<String> = list(&mut names);
             files.retain(|f| !deleted.contains(f));
-            if done.code == 2 {
-                warning = Some(language::inclusions_failed());
+            let included: Vec<String> = list(&mut names);
+            if names.next() == Some("0") {
+                files.extend(included.into_iter().filter(|p| inclusions::inside(p)));
             } else {
-                files.extend(names.filter(|p| inclusions::inside(p)).map(str::to_owned));
+                warning = Some(language::inclusions_failed());
             }
-            Listing::Git(tree(&files), top, warning)
+            parts.push(Part::Git(tree(&files), top, warning));
+        } else {
+            let entries = names.by_ref().take_while(|n| !n.is_empty());
+            parts.push(Part::Top(Ok(remote_entries("", entries))));
+            names.next();
         }
-        Some("folder") => {
-            let entry = |name: &str| {
-                let (kind, name) = name.split_at_checked(1)?;
-                Some(Entry {
-                    path: if path.is_empty() {
-                        name.to_owned()
-                    } else {
-                        format!("{path}/{name}")
-                    },
-                    dir: kind == "d",
-                })
-            };
-            let mut entries: Vec<Entry> = names.filter_map(entry).collect();
-            sort(&mut entries);
-            Listing::Folder(path, Ok(entries))
-        }
-        _ => {
-            let error = crate::command_error(language::folder_not_read(), &done.error);
-            Listing::Folder(path, Err(error))
+        if git != every {
+            return parts;
         }
     }
+    for path in &want.folders {
+        let mut end = "";
+        let entries = names.by_ref().take_while(|n| {
+            end = n;
+            n.len() > 1
+        });
+        let entries = remote_entries(path, entries);
+        let entries = if end == "+" || !entries.is_empty() {
+            Ok(visible(entries, every))
+        } else {
+            Err(format!("{}.", language::folder_not_read()))
+        };
+        parts.push(Part::Folder(path.clone(), entries));
+    }
+    if want.below {
+        parts.push(Part::Below(Ok(remote_below(names))));
+    }
+    parts
+}
+
+/// Each name follows the type of the entry and the type that a link leads to.
+fn remote_entries<'a>(folder: &str, names: impl Iterator<Item = &'a str>) -> Vec<Entry> {
+    let entry = |name: &str| {
+        let (kinds, name) = name.split_at_checked(2)?;
+        Some(Entry {
+            path: join(folder, name),
+            dir: kinds.ends_with('d'),
+            link: kinds.starts_with('l'),
+        })
+    };
+    let mut entries: Vec<Entry> = names.filter_map(entry).collect();
+    sort(&mut entries);
+    entries
+}
+
+fn remote_below<'a>(names: impl Iterator<Item = &'a str>) -> Below {
+    let mut below = Below::default();
+    for line in names {
+        match line.split_once(' ') {
+            Some((_, "")) => below.cut = true,
+            Some((_, file)) => below.files.push(file.to_owned()),
+            None => {}
+        }
+    }
+    below.cut |= below.files.len() > MOST;
+    below.files.truncate(MOST);
+    below
 }
 
 /// The files of a work tree in the order of their paths.
@@ -412,19 +810,33 @@ fn all(children: &Children) -> Below {
         .filter(|e| !e.dir)
         .map(|e| e.path.clone())
         .collect();
-    files.sort_by_cached_key(|f| (f.to_lowercase(), f.clone()));
+    files.sort_by_cached_key(|f| by_name(f));
     Below { files, cut: false }
 }
 
-/// Traverse directories breadth-first from `root`. Skip directories whose names start with a dot
-/// and skip directory symlinks to avoid cycles.
-fn below(root: &Path, most: usize, longest: Duration) -> Result<Below, String> {
+/// Orders names without regard to case.
+fn by_name(path: &str) -> (String, String) {
+    (path.to_lowercase(), path.to_owned())
+}
+
+/// Traverse directories breadth-first from `root`. Do not follow links, to avoid cycles. Skip Git's
+/// own data if `every`, and all directories whose names start with a dot otherwise.
+fn below(
+    root: &Path,
+    every: bool,
+    most: usize,
+    longest: Duration,
+    stop: &Stop,
+) -> Result<Below, String> {
     let start = Instant::now();
     let mut below = Below::default();
     let mut folders = VecDeque::from([String::new()]);
     while let Some(folder) = folders.pop_front() {
+        if stop.is_stopped() {
+            break;
+        }
         let entries = match read_folder(&root.join(&folder), &folder) {
-            Ok(entries) => entries,
+            Ok(entries) => visible(entries, every),
             Err(e) if folder.is_empty() => return Err(e),
             // Skip unreadable subfolders.
             Err(_) => continue,
@@ -433,11 +845,8 @@ fn below(root: &Path, most: usize, longest: Duration) -> Result<Below, String> {
             let name = entry.path.rsplit('/').next().unwrap_or_default();
             if !entry.dir {
                 below.files.push(entry.path);
-            } else if !name.starts_with('.') {
-                let kind = root.join(&entry.path).symlink_metadata();
-                if kind.is_ok_and(|k| !k.is_symlink()) {
-                    folders.push_back(entry.path);
-                }
+            } else if !entry.link && (every || !name.starts_with('.')) {
+                folders.push_back(entry.path);
             }
         }
         let late = start.elapsed() > longest && !folders.is_empty();
@@ -447,37 +856,6 @@ fn below(root: &Path, most: usize, longest: Duration) -> Result<Below, String> {
             break;
         }
     }
-    Ok(below)
-}
-
-/// Run the remote equivalent of [`below`]. Each path follows its depth and a space. An empty path
-/// indicates a timeout.
-const BELOW: &str = r#"cd -- "$1" || exit 1
-{
-    timeout 5 find . -mindepth 1 -name '.*' -type d -prune -o -xtype f -printf '%d %P\0' 2>/dev/null
-    [ $? = 124 ] && printf '0 \0'
-} | head -z -n 200000 | sort -z -s -n -k 1,1 | head -z -n "$2""#;
-
-fn below_remote(host: &str, root: &str) -> Result<Below, String> {
-    // An empty name signals a timeout. One extra file tells us whether the list exceeds the limit.
-    let done = ssh::run(host, BELOW, &[root, &(MOST + 2).to_string()])?;
-    if done.code != 0 {
-        return Err(crate::command_error(
-            language::folder_not_read(),
-            &done.error,
-        ));
-    }
-    let output = String::from_utf8_lossy(&done.output);
-    let mut below = Below::default();
-    for line in output.split_terminator('\0') {
-        match line.split_once(' ') {
-            Some((_, "")) => below.cut = true,
-            Some((_, file)) => below.files.push(file.to_owned()),
-            None => {}
-        }
-    }
-    below.cut |= below.files.len() > MOST;
-    below.files.truncate(MOST);
     Ok(below)
 }
 
@@ -491,7 +869,7 @@ fn list<'a, T: FromIterator<String>>(names: &mut impl Iterator<Item = &'a str>) 
 
 /// Ask Git for the normal list first. An invalid project file must not make us
 /// fall back to an unfiltered directory listing.
-fn git_files(root: &Path) -> Option<Listing> {
+fn git_files(root: &Path) -> Option<Part> {
     let git = || {
         let mut command = Command::new("git");
         command
@@ -537,7 +915,7 @@ fn git_files(root: &Path) -> Option<Listing> {
             Err(message) => warning = Some(message),
         }
     }
-    Some(Listing::Git(tree(&files), top, warning))
+    Some(Part::Git(tree(&files), top, warning))
 }
 
 /// The closest folder with `.git`, which is a file in a submodule or an added work tree.
@@ -551,19 +929,29 @@ fn read_folder(folder: &Path, path: &str) -> Result<Vec<Entry>, String> {
     let error = |e| format!("{}: {e}", language::folder_not_read());
     let mut entries = Vec::new();
     for entry in std::fs::read_dir(folder).map_err(error)?.flatten() {
-        let name = entry.file_name().to_string_lossy().into_owned();
+        // Windows reports a directory junction as a link too.
+        let kind = entry.file_type().ok();
+        let link = kind.is_some_and(|k| k.is_symlink());
         entries.push(Entry {
-            path: if path.is_empty() {
-                name
+            path: join(path, &entry.file_name().to_string_lossy()),
+            dir: if link {
+                entry.path().is_dir()
             } else {
-                format!("{path}/{name}")
+                kind.is_some_and(|k| k.is_dir())
             },
-            // Follows links, so that a linked folder opens as one.
-            dir: entry.path().is_dir(),
+            link,
         });
     }
     sort(&mut entries);
     Ok(entries)
+}
+
+fn join(folder: &str, name: &str) -> String {
+    if folder.is_empty() {
+        name.to_owned()
+    } else {
+        format!("{folder}/{name}")
+    }
 }
 
 /// Folders first, then by name without regard to case.
@@ -592,6 +980,7 @@ fn tree(files: &[String]) -> Children {
         children.entry(parent.to_owned()).or_default().push(Entry {
             path: path.to_owned(),
             dir,
+            link: false,
         });
     }
     for entries in children.values_mut() {
@@ -601,7 +990,7 @@ fn tree(files: &[String]) -> Children {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use std::time::Duration;
 
     use super::*;
@@ -680,9 +1069,10 @@ mod tests {
             wait(&mut folder, &rx);
         }
         assert!(folder.files().unwrap().contains(&"d.md".to_owned()));
-        let cut = below(&dir.0, 2, LONGEST).unwrap();
+        let stop = Stop::default();
+        let cut = below(&dir.0, false, 2, LONGEST, &stop).unwrap();
         assert_eq!((cut.files.len(), cut.cut), (2, true));
-        let error = below(&dir.0.join("없음"), 2, LONGEST).unwrap_err();
+        let error = below(&dir.0.join("없음"), false, 2, LONGEST, &stop).unwrap_err();
         assert!(error.contains("읽을 수 없습니다"), "{error}");
     }
 
@@ -772,5 +1162,435 @@ mod tests {
         wait(&mut folder, &rx);
         assert_eq!(folder.message(), None);
         assert_eq!(names(&folder), [".gitignore", "tracked.pdf"]);
+    }
+
+    /// A repository whose rules hide some files, as in docs/file-visibility.md.
+    pub fn project(root: &Path) {
+        let git = Command::new("git")
+            .arg("-C")
+            .arg(root)
+            .args(["init", "-q"])
+            .status();
+        assert!(git.unwrap().success());
+        let folders = [
+            ".github",
+            ".venv",
+            "build",
+            "output/run 01",
+            "output/run02",
+            "target/debug/깊은 곳",
+        ];
+        for folder in folders {
+            std::fs::create_dir_all(root.join(folder)).unwrap();
+        }
+        let config = r#"{"fileScanInclusions":["build/*.pdf","output/**/*.sol"]}"#;
+        for (file, text) in [
+            (".gitignore", "*.pdf\nbuild/\noutput/\ntarget/\n.venv/\n"),
+            (".nunjari.json", config),
+            ("main.tex", "main"),
+            ("main.pdf", ""),
+            ("build/paper.pdf", ""),
+            ("build/paper.aux", ""),
+            ("output/run 01/result.sol", "optimal"),
+            ("output/run 01/debug.log", "log"),
+            ("output/run 01/한글 [x]#1 & 'y'.log", "log"),
+            ("output/run02/result.sol", ""),
+            ("target/debug/깊은 곳/a.o", ""),
+            (".venv/pyvenv.cfg", ""),
+        ] {
+            std::fs::write(root.join(file), text).unwrap();
+        }
+    }
+
+    /// The rows, with a `*` before those that only the view of all files has.
+    fn marked(folder: &Folder) -> Vec<String> {
+        let mark = |r: &Row| if r.extra { "*" } else { "" };
+        let rows = names(folder).into_iter().zip(folder.rows());
+        rows.map(|(name, r)| format!("{}{name}", mark(r))).collect()
+    }
+
+    /// Handles every reply until no request runs.
+    fn settle(folder: &mut Folder, rx: &Receiver<()>) {
+        while folder.request.is_some() {
+            wait(folder, rx);
+        }
+    }
+
+    #[test]
+    fn all_files_are_shown_one_folder_at_a_time() {
+        let dir = TempDir::new("all files 전체");
+        project(&dir.0);
+        let (mut folder, rx) = open(&dir.0);
+        settle(&mut folder, &rx);
+        assert!(folder.is_git() && !folder.shows_all());
+        for path in ["build", "output", "output/run 01", "output/run02"] {
+            folder.toggle(path);
+        }
+        assert_eq!(folder.requests, 1, "Git has listed every folder");
+        let rules = [
+            "build/",
+            " paper.pdf",
+            "output/",
+            " run 01/",
+            "  result.sol",
+            " run02/",
+            "  result.sol",
+            ".gitignore",
+            ".nunjari.json",
+            "main.tex",
+        ];
+        assert_eq!(marked(&folder), rules);
+        let listed = folder.rows().to_vec();
+        let files = folder.files().unwrap().to_vec();
+
+        folder.show_all(true);
+        // The tree stays as it is until the folders have been read.
+        assert_eq!(names(&folder), rules);
+        settle(&mut folder, &rx);
+        assert_eq!(folder.requests, 2);
+        let every = [
+            "*.github/",
+            "*.venv/",
+            "build/",
+            "* paper.aux",
+            " paper.pdf",
+            "output/",
+            " run 01/",
+            "*  debug.log",
+            "  result.sol",
+            "*  한글 [x]#1 & 'y'.log",
+            " run02/",
+            "  result.sol",
+            "*target/",
+            ".gitignore",
+            ".nunjari.json",
+            "*main.pdf",
+            "main.tex",
+        ];
+        assert_eq!(marked(&folder), every);
+        // It has read the folders that are open, and nothing below the others.
+        let mut read: Vec<&str> = folder.every.children.keys().map(String::as_str).collect();
+        read.sort_unstable();
+        let open = ["", "build", "output", "output/run 01", "output/run02"];
+        assert_eq!(read, open);
+        assert!(folder.every.files.is_none());
+        assert!(folder.is_git());
+        assert_eq!(folder.top(), Some(&Location::Local(dir.0.clone())));
+
+        folder.toggle("target");
+        settle(&mut folder, &rx);
+        assert!(marked(&folder).contains(&"* debug/".to_owned()));
+        assert!(!folder.every.children.contains_key("target/debug"));
+
+        // Going back and forth needs no request.
+        let requests = folder.requests;
+        folder.show_all(false);
+        assert_eq!(folder.rows(), listed);
+        assert_eq!(folder.files().unwrap(), files);
+        folder.show_all(true);
+        assert!(marked(&folder).contains(&"* debug/".to_owned()));
+        assert_eq!(folder.requests, requests);
+
+        // A refresh reads both lists, and the open folders only.
+        std::fs::write(dir.0.join("new.md"), "").unwrap();
+        std::fs::write(dir.0.join("output/run02/new.log"), "").unwrap();
+        folder.refresh();
+        settle(&mut folder, &rx);
+        assert_eq!(folder.requests, requests + 1);
+        let rows = marked(&folder);
+        assert!(rows.contains(&"new.md".to_owned()), "{rows:?}");
+        assert!(rows.contains(&"*  new.log".to_owned()), "{rows:?}");
+        folder.show_all(false);
+        assert!(names(&folder).contains(&"new.md".to_owned()));
+        assert!(!names(&folder).contains(&"  new.log".to_owned()));
+    }
+
+    #[test]
+    fn the_finder_searches_all_files_only_when_asked() {
+        let dir = TempDir::new("find all");
+        project(&dir.0);
+        let (mut folder, rx) = open(&dir.0);
+        settle(&mut folder, &rx);
+        folder.find_files();
+        settle(&mut folder, &rx);
+        assert_eq!(folder.files().unwrap().len(), 6);
+        folder.show_all(true);
+        assert!(folder.is_reading_files() && !folder.has_files());
+        // Meanwhile it offers what the rules show.
+        assert_eq!(folder.files().unwrap().len(), 6);
+        settle(&mut folder, &rx);
+        assert!(folder.has_files() && !folder.is_reading_files());
+        let mut files = folder.files().unwrap().to_vec();
+        files.sort_unstable();
+        assert_eq!(
+            files,
+            [
+                ".gitignore",
+                ".nunjari.json",
+                ".venv/pyvenv.cfg",
+                "build/paper.aux",
+                "build/paper.pdf",
+                "main.pdf",
+                "main.tex",
+                "output/run 01/debug.log",
+                "output/run 01/result.sol",
+                "output/run 01/한글 [x]#1 & 'y'.log",
+                "output/run02/result.sol",
+                "target/debug/깊은 곳/a.o"
+            ]
+        );
+        for (file, extra) in [("main.pdf", true), ("main.tex", false)] {
+            assert_eq!(folder.is_extra(file), extra, "{file}");
+        }
+        assert!(!folder.is_extra("build/paper.pdf") && folder.is_extra("build/paper.aux"));
+
+        // While the finder is open, one search is enough.
+        let requests = folder.requests;
+        for all in [false, true, false, true] {
+            folder.show_all(all);
+        }
+        assert_eq!(folder.requests, requests);
+        folder.show_all(false);
+        assert_eq!(folder.files().unwrap().len(), 6);
+        assert!(!folder.is_extra("main.pdf"));
+        // The next time the finder opens, the search is new, and so is the list of Git.
+        folder.stop_finding();
+        folder.show_all(true);
+        std::fs::write(dir.0.join("new.md"), "").unwrap();
+        folder.find_files();
+        settle(&mut folder, &rx);
+        assert_eq!(folder.requests, requests + 1);
+        assert!(folder.files().unwrap().contains(&"new.md".to_owned()));
+        assert!(!folder.is_extra("new.md"));
+    }
+
+    /// Changing one's mind must neither pile up requests nor bring an old list back.
+    #[test]
+    fn only_the_last_choice_counts() {
+        let dir = TempDir::new("quick");
+        project(&dir.0);
+        let (mut folder, rx) = open(&dir.0);
+        settle(&mut folder, &rx);
+        let rules = names(&folder);
+        folder.find_files();
+        for all in [true, false, true, false, true, false] {
+            folder.show_all(all);
+        }
+        // The list of Git, and then everything else at once.
+        assert_eq!(folder.requests, 2);
+        settle(&mut folder, &rx);
+        assert_eq!(folder.requests, 3);
+        assert_eq!(names(&folder), rules);
+        assert_eq!(folder.files().unwrap().len(), 6);
+        folder.show_all(true);
+        settle(&mut folder, &rx);
+        assert_eq!(folder.requests, 3);
+        assert_eq!(folder.files().unwrap().len(), 12);
+
+        // Closing the finder ends the search, and its late reply is not used.
+        folder.find_files();
+        let stop = folder.request.as_ref().unwrap().stop.clone();
+        folder.stop_finding();
+        assert!(stop.is_stopped() && folder.request.is_none());
+        let late = Reply {
+            request: folder.requests,
+            parts: vec![Part::Below(Ok(Below::default()))],
+            last: true,
+        };
+        folder.tx.send(late).unwrap();
+        assert!(!folder.poll());
+        assert_eq!(folder.files().unwrap().len(), 12);
+        // A refresh replaces the one before it.
+        folder.refresh();
+        let first = folder.request.as_ref().unwrap().stop.clone();
+        folder.refresh();
+        assert!(first.is_stopped());
+        settle(&mut folder, &rx);
+        assert_eq!(folder.every.children.len(), 1);
+        // With the rules, a refresh does not read all files that were asked for before.
+        folder.show_all(false);
+        folder.refresh();
+        folder.show_all(true);
+        folder.show_all(false);
+        settle(&mut folder, &rx);
+        assert!(folder.every.children.contains_key(""));
+        folder.toggle("target");
+        folder.show_all(true);
+        folder.show_all(false);
+        folder.refresh();
+        settle(&mut folder, &rx);
+        assert!(folder.every.children.is_empty());
+        folder.toggle("target");
+        // Folders that were asked for are not forgotten when a search ends early.
+        folder.finding = true;
+        folder.show_all(true);
+        assert!(folder.request.as_ref().unwrap().rest.below);
+        folder.stop_finding();
+        settle(&mut folder, &rx);
+        assert!(folder.every.children.contains_key("") && !folder.waits(|w| w.below));
+        // Another folder ends whatever the last one was reading.
+        folder.find_files();
+        let stop = folder.request.as_ref().unwrap().stop.clone();
+        drop(folder);
+        assert!(stop.is_stopped());
+    }
+
+    #[test]
+    fn all_files_never_lead_out_of_the_folder() {
+        let dir = TempDir::new("links");
+        let (root, outside) = (dir.0.join("repo"), dir.0.join("outside"));
+        std::fs::create_dir_all(root.join("a")).unwrap();
+        std::fs::create_dir(&outside).unwrap();
+        std::fs::write(outside.join("secret.txt"), "").unwrap();
+        std::fs::write(root.join("a/b.txt"), "").unwrap();
+        project(&root);
+        let junction = |link: &Path, to: &Path| {
+            let done = Command::new("cmd")
+                .args(["/c", "mklink", "/J"])
+                .arg(link.to_str().unwrap().replace('/', r"\"))
+                .arg(to)
+                .stdout(Stdio::null())
+                .status();
+            assert!(done.unwrap().success());
+        };
+        junction(&root.join("away"), &outside);
+        junction(&root.join("a/loop"), &root);
+        let (mut folder, rx) = open(&root);
+        settle(&mut folder, &rx);
+        folder.find_files();
+        folder.show_all(true);
+        settle(&mut folder, &rx);
+        let files = folder.files().unwrap();
+        assert!(files.contains(&"a/b.txt".to_owned()), "{files:?}");
+        assert!(
+            !files
+                .iter()
+                .any(|f| f.contains("secret") || f.contains("loop"))
+        );
+        folder.stop_finding();
+        folder.toggle("a");
+        settle(&mut folder, &rx);
+        // The links have rows, but do not open as folders.
+        for link in ["away", "a/loop"] {
+            let row = folder.rows().iter().find(|r| r.path == link);
+            assert!(!row.expect(link).dir, "{link}");
+        }
+        // Without Git, a linked folder still opens as one.
+        std::fs::rename(root.join(".git"), dir.0.join("git")).unwrap();
+        folder.refresh();
+        settle(&mut folder, &rx);
+        assert!(!folder.is_git() && !folder.shows_all());
+        folder.toggle("away");
+        settle(&mut folder, &rx);
+        assert!(names(&folder).contains(&" secret.txt".to_owned()));
+        std::fs::remove_dir(root.join("away")).unwrap();
+        std::fs::remove_dir(root.join("a/loop")).unwrap();
+    }
+
+    #[test]
+    fn a_choice_exists_only_in_a_work_tree() {
+        let dir = TempDir::new("choice");
+        let root = dir.0.join("repo");
+        std::fs::create_dir(&root).unwrap();
+        project(&root);
+        // A folder without Git.
+        let (mut plain, rx) = open(&dir.0);
+        settle(&mut plain, &rx);
+        plain.show_all(true);
+        assert!(!plain.is_git() && !plain.shows_all());
+        assert_eq!(marked(&plain), ["repo/"]);
+        plain.toggle("repo");
+        settle(&mut plain, &rx);
+        assert!(names(&plain).contains(&" .git/".to_owned()));
+
+        // A subfolder, an empty folder that Git ignores, and an added work tree, where `.git` is
+        // a file.
+        let inner = |path: &str| {
+            let (mut folder, rx) = open(&root.join(path));
+            settle(&mut folder, &rx);
+            let rules = marked(&folder);
+            folder.show_all(true);
+            settle(&mut folder, &rx);
+            assert!(folder.is_git());
+            (rules, marked(&folder))
+        };
+        let (rules, every) = inner("output/run 01");
+        assert_eq!(rules, ["result.sol"]);
+        assert_eq!(every.len(), 3);
+        assert_eq!(inner(".github"), (vec![], vec![]));
+        let git = |args: &[&str]| {
+            let mut git = Command::new("git");
+            git.arg("-C").arg(&root).args(["-c", "user.name=t"]);
+            git.args([
+                "-c",
+                "user.email=t@example.com",
+                "-c",
+                "commit.gpgsign=false",
+            ]);
+            assert!(git.args(args).status().unwrap().success());
+        };
+        git(&["add", "main.tex"]);
+        git(&["commit", "-qm", "a"]);
+        git(&["worktree", "add", "-q", "target/added"]);
+        assert!(root.join("target/added/.git").is_file());
+        std::fs::write(root.join("target/added/main.pdf"), "").unwrap();
+        let (rules, every) = inner("target/added");
+        // This work tree has its own rules, and no project file.
+        assert_eq!(rules, ["main.pdf", "main.tex"]);
+        assert_eq!(every, ["main.pdf", "main.tex"]);
+    }
+
+    /// The limits of the search must not hide what the rules show.
+    #[test]
+    fn a_search_that_is_cut_short_keeps_the_files_of_the_rules() {
+        let dir = TempDir::new("cut");
+        project(&dir.0);
+        let (mut folder, rx) = open(&dir.0);
+        settle(&mut folder, &rx);
+        folder.show_all(true);
+        settle(&mut folder, &rx);
+        let cut = below(&dir.0, true, 3, LONGEST, &Stop::default()).unwrap();
+        assert_eq!((cut.files.len(), cut.cut), (3, true));
+        folder.take(Part::Below(Ok(cut)));
+        assert!(folder.files_cut());
+        let files = folder.files().unwrap();
+        assert!(files.contains(&"output/run02/result.sol".to_owned()));
+        assert!(!files.contains(&"output/run 01/debug.log".to_owned()));
+        let unique: HashSet<&String> = files.iter().collect();
+        assert_eq!(unique.len(), files.len());
+        // Time is a limit too, and a search that nobody waits for ends at once.
+        let late = below(&dir.0, true, MOST, Duration::ZERO, &Stop::default()).unwrap();
+        assert!(late.cut);
+        let stop = Stop::default();
+        stop.stop();
+        let none = below(&dir.0, true, MOST, LONGEST, &stop).unwrap();
+        assert!(none.files.is_empty());
+    }
+
+    #[test]
+    #[ignore = "prints timings for the work tree in NUNJARI_FOLDER"]
+    fn times_a_work_tree() {
+        let root = std::env::var("NUNJARI_FOLDER").expect("Set NUNJARI_FOLDER to a work tree.");
+        let (mut folder, rx) = open(Path::new(&root));
+        settle(&mut folder, &rx);
+        assert!(folder.is_git());
+        for _ in 0..3 {
+            let mut time = |what: &str, change: &dyn Fn(&mut Folder)| {
+                let start = Instant::now();
+                change(&mut folder);
+                settle(&mut folder, &rx);
+                let (rows, files) = (folder.rows().len(), folder.files().unwrap().len());
+                let cut = folder.files_cut();
+                let time = start.elapsed();
+                println!("{what}: {time:?}, {rows} rows, {files} files, cut: {cut}");
+            };
+            time("Git", &|f| f.refresh());
+            time("all files, one folder", &|f| f.show_all(true));
+            time("find in all files", &|f| f.find_files());
+            time("the rules", &|f| {
+                f.stop_finding();
+                f.show_all(false);
+            });
+        }
     }
 }

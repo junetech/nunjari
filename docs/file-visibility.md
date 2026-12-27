@@ -5,6 +5,36 @@ it shows tracked files that still exist and untracked files that Git does not
 ignore. Use `fileScanInclusions` to add ignored files to that list. The rules
 do not change Git tracking or diffs.
 
+To look at other ignored files without changing any configuration, [show all
+files](#show-all-files).
+
+## Show all files
+
+The filter button above the file tree and the one in `Ctrl+P` do the same.
+Press either to show every file in the open folder, and press it again to apply
+the rules. If nothing matches in `Ctrl+P`, **Search all files** also shows all
+files and keeps your query.
+
+- Files that the rules hide have dimmer names. They open like any other file.
+  Nunjari compares names with the last list it read from Git, so a new file can
+  be dim until you refresh the list.
+- Git's own data in `.git` stays hidden. So does the `.git` file of a submodule
+  or an added worktree.
+- The tree reads a folder when you open it. Only `Ctrl+P` looks into every
+  folder. It stops after 20,000 files or 5 seconds and says so. Files that the
+  rules show are always searched.
+- A link to a folder appears in the tree but does not open as a folder, because
+  it can lead out of the folder you opened. To see its files, open its target
+  as a folder.
+- Switching back and forth uses the lists that were already read. Use
+  **Refresh** to read them again.
+- The choice lasts until you open a folder or restart Nunjari. No file stores
+  it, and tabs stay open when the rules hide their files.
+
+A folder outside a Git repository has no filter button, because its file tree
+already shows everything. There, `Ctrl+P` skips subfolders whose names start
+with a dot.
+
 ## Where to edit
 
 Run `git rev-parse --show-toplevel` in the project. Edit `.nunjari.json` in

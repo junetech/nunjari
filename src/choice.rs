@@ -7,9 +7,9 @@ use rune_kit::Kit;
 use rune_kit::search::{Fold, FoldScratch, FoldSearcher};
 
 use crate::app::{App, ROW, field};
-use crate::look::scroll_bar;
+use crate::look::{faded, scroll_bar};
 
-const FIELD: &str = "what to choose";
+pub const FIELD: &str = "what to choose";
 const LIST: &str = "choices";
 
 /// Title, search field label, visible row count, and item labels for a picker.
@@ -21,6 +21,8 @@ pub struct About {
     pub rows: usize,
     /// Return the primary and secondary labels for an item.
     pub label: fn(&str) -> (String, String),
+    /// Whether to draw an item less brightly than the others.
+    pub faded: fn(&App, &str) -> bool,
 }
 
 pub struct Choice {
@@ -29,6 +31,8 @@ pub struct Choice {
     /// The items that match, the best first.
     found: Vec<String>,
     chosen: usize,
+    /// How far the list is scrolled down.
+    scroll: f32,
     /// Counts the changes of `found`.
     revision: u64,
 }
@@ -40,6 +44,7 @@ impl Choice {
             query: TextEdit::default(),
             found: Vec::new(),
             chosen: 0,
+            scroll: 0.0,
             revision: 0,
         }
     }
@@ -50,6 +55,19 @@ impl Choice {
         self.chosen = chosen.unwrap_or(0);
         self.found = found;
         self.revision += 1;
+    }
+
+    /// The selected item and its distance from the top of the list, if it is on screen.
+    pub fn place(&self) -> Option<(String, f32)> {
+        let at = self.chosen as f32 * ROW - self.scroll;
+        let height = self.about.rows as f32 * ROW;
+        let seen = (0.0..height).contains(&at);
+        Some((self.chosen().filter(|_| seen)?.to_owned(), at))
+    }
+
+    /// Scroll so that an item is where it was before the list changed. See [`Self::place`].
+    pub fn go_back_to(&self, (item, at): (String, f32), tx: &mut Tx) {
+        tx.scroll_key_to(row_key(&item), at);
     }
 
     pub fn chosen(&self) -> Option<&str> {
@@ -83,8 +101,15 @@ impl Choice {
     }
 
     /// Show the search field and matches. The optional note gives instructions or explains why
-    /// the list is empty.
-    pub fn view(&self, note: Option<String>, k: &Kit, dark: bool) -> El {
+    /// the list is empty. `beside` is next to the field, and `offer` below the note.
+    pub fn view(
+        &self,
+        beside: Option<El>,
+        note: Option<String>,
+        offer: Option<El>,
+        k: &Kit,
+        dark: bool,
+    ) -> El {
         let About { title, asks, .. } = *self.about;
         let query = field(
             k,
@@ -95,6 +120,11 @@ impl Choice {
             |s| s.choice_mut().map(|c| &mut c.query),
             App::take_chosen,
         );
+        let query = row()
+            .gap(4.0)
+            .items_center()
+            .child(query.grow(1.0).shrink().min_w(0.0))
+            .children(beside);
         let rows = col()
             .key("found")
             .w_full()
@@ -108,7 +138,7 @@ impl Choice {
                 },
                 move |s: &App, i| {
                     let choice = s.choice();
-                    choice.map_or_else(el, |c| c.line(i, &Kit::neutral(dark)))
+                    choice.map_or_else(el, |c| c.line(s, i, &Kit::neutral(dark)))
                 },
             )
             .virtual_rows_version((LIST, self.revision, self.chosen, dark));
@@ -118,6 +148,12 @@ impl Choice {
             .h(self.found.len().min(self.about.rows) as f32 * ROW)
             .scroll(ScrollSpec {
                 stick_bottom: false,
+            })
+            .on_scroll_offset_state(|s: &mut App, at, tx: &mut Tx| {
+                if let Some(choice) = s.choice_mut() {
+                    choice.scroll = at.offset[1];
+                }
+                tx.live_only();
             })
             .child(rows);
         let note = note.map(|note| {
@@ -138,7 +174,8 @@ impl Choice {
             .on_key_preview(App::move_choice)
             .child(query)
             .children((!self.found.is_empty()).then(|| scroll_bar(list, k)))
-            .children(note);
+            .children(note)
+            .children(offer.map(|offer| row().px(8.0).child(offer)));
         col()
             .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
             .items_center()
@@ -147,11 +184,16 @@ impl Choice {
             .child(k.elevate(panel, &k.elevation.floating))
     }
 
-    fn line(&self, i: usize, k: &Kit) -> El {
+    fn line(&self, s: &App, i: usize, k: &Kit) -> El {
         let Some(item) = self.found.get(i) else {
             return el();
         };
         let (name, beside) = (self.about.label)(item);
+        let color = if (self.about.faded)(s, item) {
+            faded(k)
+        } else {
+            k.c.text_base
+        };
         let line = row()
             .w_full()
             .h(ROW)
@@ -167,7 +209,7 @@ impl Choice {
                     s.take_chosen(tx);
                 }
             })
-            .child(text(name).nowrap().color(k.c.text_base))
+            .child(text(name).nowrap().color(color))
             .child(text(beside).nowrap().color(k.c.text_muted));
         if i == self.chosen {
             line.fill(k.selection())

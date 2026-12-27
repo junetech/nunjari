@@ -4,7 +4,7 @@ use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::windows::io::AsRawHandle;
 use std::os::windows::process::CommandExt;
 use std::process::{Child, Command, Stdio};
-use std::sync::OnceLock;
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 use win32job::{ExtendedLimitInfo, Job};
 
@@ -43,9 +43,14 @@ pub fn quote(word: &str) -> String {
 
 /// The output of a script that has ended, and its exit code.
 pub fn run(host: &str, script: &str, args: &[&str]) -> Result<Finished, String> {
+    run_until(host, script, args, &Stop::default())
+}
+
+/// Like [`run`], unless another thread stops it first. The result then means nothing.
+pub fn run_until(host: &str, script: &str, args: &[&str], stop: &Stop) -> Result<Finished, String> {
     let mut cmd = command(host, script, args);
     cmd.stdin(Stdio::null());
-    finish(start(cmd)?.wait_with_output())
+    finish(start(cmd, stop)?.wait_with_output())
 }
 
 /// Let a script send a bounded, NUL-terminated header and read a reply on the same
@@ -55,11 +60,12 @@ pub fn run_with_reply(
     script: &str,
     args: &[&str],
     limit: usize,
+    stop: &Stop,
     reply: impl FnOnce(&[u8], &mut dyn Write) -> io::Result<()> + Send,
 ) -> Result<Finished, String> {
     let mut cmd = command(host, script, args);
     cmd.stdin(Stdio::piped());
-    let mut child = start(cmd)?;
+    let mut child = start(cmd, stop)?;
     let mut input = child.stdin.take().unwrap();
     let mut output = BufReader::new(child.stdout.take().unwrap());
     // Drain stderr concurrently, even if ssh prints a warning before the header.
@@ -84,13 +90,49 @@ pub fn run_with_reply(
     }))
 }
 
-fn start(mut cmd: Command) -> Result<Child, String> {
+/// Ends work on another thread. A command that runs is closed with its connection, and one that has
+/// not started never starts.
+#[derive(Clone, Default)]
+pub struct Stop(Arc<Mutex<Stopping>>);
+
+#[derive(Default)]
+struct Stopping {
+    stopped: bool,
+    /// Windows ends the processes of a job when its last handle closes.
+    job: Option<Job>,
+}
+
+impl Stop {
+    pub fn stop(&self) {
+        let mut state = self.lock();
+        state.stopped = true;
+        state.job = None;
+    }
+
+    pub fn is_stopped(&self) -> bool {
+        self.lock().stopped
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Stopping> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+fn start(mut cmd: Command, stop: &Stop) -> Result<Child, String> {
+    // Hold the lock so that a stop either comes before the command or finds its job.
+    let mut state = stop.lock();
+    if state.stopped {
+        return Err(connection_error(""));
+    }
     let child = cmd
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| crate::language::ssh_not_started(&e.to_string()))?;
-    end_with_nunjari(&child);
+    state.job = job().filter(|job| job.assign_process(child.as_raw_handle() as isize).is_ok());
+    if state.job.is_none() {
+        end_with_nunjari(&child);
+    }
     Ok(child)
 }
 
@@ -134,15 +176,17 @@ pub struct Finished {
 /// Makes Windows end `child` when Nunjari ends, even if Nunjari is stopped by force.
 pub fn end_with_nunjari(child: &Child) {
     static JOB: OnceLock<Option<Job>> = OnceLock::new();
-    let job = JOB.get_or_init(|| {
-        let mut limits = ExtendedLimitInfo::new();
-        limits.limit_kill_on_job_close();
-        Job::create_with_limit_info(&limits).ok()
-    });
-    if let Some(job) = job {
+    if let Some(job) = JOB.get_or_init(job) {
         // Without the job, `ssh` still ends when its input closes.
         let _ = job.assign_process(child.as_raw_handle() as isize);
     }
+}
+
+/// A group of processes that ends with its last handle, which Windows closes when Nunjari ends.
+fn job() -> Option<Job> {
+    let mut limits = ExtendedLimitInfo::new();
+    limits.limit_kill_on_job_close();
+    Job::create_with_limit_info(&limits).ok()
 }
 
 #[cfg(test)]

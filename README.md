@@ -138,7 +138,9 @@ You can also edit `~/.config/nunjari/settings.json`. Nunjari provides a JSON sch
 
 ### Show files ignored by Git
 
-To see an ignored PDF or a solver's output in both the file tree and `Ctrl+P`, add patterns to `.nunjari.json` at the repository root. For SSH projects, edit the file on the server.
+Press the filter button above the file tree or in `Ctrl+P` to show all files, such as build output and logs. The names of files that are usually hidden are dimmer. Press the button again to go back. Nunjari does not save this choice, so a folder always opens with the filter on.
+
+To always see an ignored PDF or a solver's output, add patterns to `.nunjari.json` at the repository root. For SSH projects, edit the file on the server.
 
 ```json
 {

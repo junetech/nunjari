@@ -1,5 +1,7 @@
 //! The main window contains a file list and one or two tabbed panes.
 
+#[cfg(test)]
+mod filter_tests;
 mod halves;
 #[cfg(test)]
 mod reference_tests;
@@ -21,13 +23,13 @@ use rune_kit::{Kit, math};
 
 use crate::about;
 use crate::changes::{Changes, Item, Other};
-use crate::choice::Choice;
+use crate::choice::{self, Choice};
 use crate::editor;
-use crate::files::Files;
+use crate::files::{Files, filter_button};
 use crate::folder::Folder;
 use crate::fonts::{self, Fonts};
 use crate::language::{self, Language};
-use crate::look::{Break, SIZES, Size, Step, Theme, scroll_bar};
+use crate::look::{Break, SIZES, Size, Step, Theme, faded, scroll_bar};
 use crate::markdown::Target;
 use crate::pdf::Pdf;
 use crate::reference::{self, COPY, REFERENCE};
@@ -46,6 +48,8 @@ pub const BAR: f32 = 40.0;
 const SIDE: f32 = 260.0;
 pub const ROW: f32 = 26.0;
 
+/// The list of files on the left.
+const TREE: &str = "side";
 /// What the user can open.
 const FILES: &str = "files";
 const FOLDER: &str = "folder";
@@ -151,6 +155,8 @@ pub struct App {
     turned: f32,
     wake: Option<Wake>,
     folder: Option<Folder>,
+    /// How far the list of files is scrolled down.
+    scrolled: f32,
     /// The dialog currently open over the document area.
     panel: Option<Panel>,
     /// The list on the left shows the changed files.
@@ -212,6 +218,7 @@ impl App {
             stored: Session::default(),
             wake: None,
             folder: None,
+            scrolled: 0.0,
             panel: None,
             list_changes: false,
             no_diff: DiffState::new(Vec::new()),
@@ -640,9 +647,13 @@ impl App {
     /// The text of a field has changed.
     fn typed(&mut self, tx: &mut Tx) {
         match &mut self.panel {
-            Some(Panel::Files(files)) => return files.search(self.folder.as_ref(), None),
+            Some(Panel::Files(files)) => {
+                files.search(self.folder.as_ref(), None);
+                return files.list.scroll_to_chosen(tx);
+            }
             Some(Panel::Fonts(fonts)) => {
                 fonts.search();
+                fonts.list.scroll_to_chosen(tx);
                 return self.try_font(tx);
             }
             Some(Panel::About) | None => {}
@@ -745,6 +756,47 @@ impl App {
         self.panel = None;
         if let Some(folder) = &mut self.folder {
             folder.stop_finding();
+        }
+    }
+
+    pub fn folder(&self) -> Option<&Folder> {
+        self.folder.as_ref()
+    }
+
+    /// Show all files of the Git work tree in the tree and the finder, or apply the rules again.
+    pub fn show_all_files(&mut self, all: bool, tx: &mut Tx) {
+        if let Some(folder) = &mut self.folder {
+            folder.show_all(all);
+        }
+        self.keep_top(tx);
+        if let Some(Panel::Files(_)) = self.panel {
+            self.update_finder(tx);
+            // The user goes on typing.
+            tx.focus(choice::FIELD, false);
+        }
+    }
+
+    /// Keep the selected file if it still appears in the updated list.
+    fn update_finder(&mut self, tx: &mut Tx) {
+        if let Some(Panel::Files(files)) = &mut self.panel {
+            let chosen = files.list.chosen().map(str::to_owned);
+            let place = files.list.place();
+            files.search(self.folder.as_ref(), chosen.as_deref());
+            let kept = files.list.chosen() == chosen.as_deref();
+            match place {
+                Some(place) if kept => files.list.go_back_to(place, tx),
+                // The user has scrolled away from it.
+                None if kept => {}
+                _ => files.list.scroll_to_chosen(tx),
+            }
+        }
+    }
+
+    /// Rune keeps the first row on screen in place when others come in above it. At the top of the
+    /// tree, they should come into sight instead.
+    fn keep_top(&self, tx: &mut Tx) {
+        if self.scrolled == 0.0 {
+            tx.scroll_to_y(TREE, 0.0);
         }
     }
 
@@ -1320,10 +1372,9 @@ pub fn poll(s: &mut App, _: f64, tx: &mut Tx) -> bool {
         return false;
     }
     let listed = s.folder.as_mut().is_some_and(Folder::poll);
-    if let Some(Panel::Files(files)) = s.panel.as_mut().filter(|_| listed) {
-        // Keep the selected file if it still appears in the updated list.
-        let chosen = files.list.chosen().map(str::to_owned);
-        files.search(s.folder.as_ref(), chosen.as_deref());
+    if listed {
+        s.keep_top(tx);
+        s.update_finder(tx);
     }
     let mut shown = false;
     for tab in s.halves.iter_mut().filter_map(Half::shown_mut) {
@@ -1810,7 +1861,7 @@ fn side(s: &App, folder: &Folder, k: &Kit, dark: bool) -> El {
         .key(if changes.is_some() {
             "side-changes"
         } else {
-            "side"
+            TREE
         })
         .w_full()
         .grow(1.0)
@@ -1819,11 +1870,19 @@ fn side(s: &App, folder: &Folder, k: &Kit, dark: bool) -> El {
             stick_bottom: false,
         })
         .child(rows);
+    let viewport = match changes {
+        Some(_) => viewport,
+        None => viewport.on_scroll_offset_state(|s: &mut App, at, tx: &mut Tx| {
+            s.scrolled = at.offset[1];
+            tx.live_only();
+        }),
+    };
     let close = button(k, language::close_folder(), "×")
         .on_press(|s: &mut App, tx: &mut Tx| s.close_folder(tx));
     let mut side = col().w(SIDE).h_full().fill(k.c.page).child(
         head.child(find)
             .child(refresh)
+            .children(filter_button(Some(folder), k).filter(|_| changes.is_none()))
             .child(el().grow(1.0))
             .child(close),
     );
@@ -1871,7 +1930,11 @@ fn file(s: &App, i: usize, k: &Kit) -> El {
             }
         })
         .child(col().w(16.0).child(text(mark).color(k.c.text_muted)))
-        .child(text(r.name().to_owned()).nowrap().color(k.c.text_base));
+        .child(text(r.name().to_owned()).nowrap().color(if r.extra {
+            faded(k)
+        } else {
+            k.c.text_base
+        }));
     if selected {
         line = line.fill(k.c.bg_base);
     }
@@ -2516,7 +2579,7 @@ pub mod tests {
     }
 
     /// Select an item from the View menu and let the window update.
-    fn choose_look(rt: &mut Runtime<App>, what: &str) {
+    pub(super) fn choose_look(rt: &mut Runtime<App>, what: &str) {
         rt.click_by_role("button", language::view());
         rt.frame(0.1);
         rt.resolve_popup(Some(what)).unwrap();
