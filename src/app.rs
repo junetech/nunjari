@@ -59,6 +59,7 @@ const LANGUAGE: &str = "language ";
 const TEXT_FONT: &str = "text font";
 const CODE_FONT: &str = "code font";
 const WRAP: &str = "wrap";
+const COPY_VISIBILITY_PROMPT: &str = "copy file visibility prompt";
 const EDIT: &str = "edit settings";
 const ABOUT: &str = "about";
 /// The menu item that saves the current font size as the default.
@@ -339,6 +340,10 @@ impl App {
             false => menu,
         };
         menu.separator()
+            .item(PopupItem::new(
+                COPY_VISIBILITY_PROMPT,
+                language::copy_visibility_prompt(),
+            ))
             .item(edit.enabled(self.kept.is_some()))
             .item(PopupItem::new(ABOUT, language::about()))
     }
@@ -352,6 +357,15 @@ impl App {
                 self.panel = Some(Panel::Fonts(fonts));
             }
             WRAP => self.change_and_write(|s| s.word_wrap = !s.word_wrap, tx),
+            COPY_VISIBILITY_PROMPT => {
+                tx.copy_then(language::visibility_prompt(), |s: &mut App, result, _| {
+                    let message = match result {
+                        Ok(()) => language::prompt_copied(),
+                        Err(_) => language::prompt_not_copied(),
+                    };
+                    s.notice = Some(message.to_owned());
+                });
+            }
             EDIT => self.edit_settings(),
             ABOUT => self.panel = Some(Panel::About),
             chosen => {

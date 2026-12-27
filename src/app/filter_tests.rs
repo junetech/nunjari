@@ -1,4 +1,4 @@
-//! Tests of the button that shows all files, in the tree and in the finder.
+//! File visibility in the tree, the finder and the View menu.
 
 use std::sync::mpsc::Receiver;
 
@@ -8,6 +8,62 @@ use super::tests::{begin, choose_look, loaded, names, press, shows, type_text, u
 use super::*;
 use crate::folder::tests::project;
 use crate::render::tests::TempDir;
+
+#[test]
+fn copy_the_visibility_prompt_without_opening_a_folder() {
+    let dir = TempDir::new("visibility prompt");
+    let (mut rt, _rx) = begin(&dir.0.join("session.json"), Vec::new());
+    for (language, title, end) in [
+        (
+            "language en",
+            "Copy file visibility prompt",
+            "My request:\n\n",
+        ),
+        (
+            "language ko",
+            "파일 표시 설정 프롬프트 복사",
+            "요청 사항:\n\n",
+        ),
+    ] {
+        choose_look(&mut rt, language);
+        rt.click_by_role("button", language::view());
+        rt.frame(0.1);
+        let menu = rt.popup_menu().unwrap();
+        assert!(menu.entries().windows(2).any(|pair| matches!(pair,
+            [rune::PopupEntry::Item(prompt), rune::PopupEntry::Item(edit)]
+            if prompt.id() == COPY_VISIBILITY_PROMPT && prompt.title() == title
+                && prompt.is_enabled() && edit.id() == EDIT
+        )));
+        rt.resolve_popup(Some(COPY_VISIBILITY_PROMPT)).unwrap();
+        rt.frame(0.1);
+        let write = rt.take_copy_request().unwrap();
+        let text = write.content().text();
+        assert!(text.ends_with(end));
+        assert!(text.contains(".nunjari.json") && text.contains(".gitignore"));
+        let example = text.lines().find(|line| line.starts_with('{')).unwrap();
+        assert_eq!(
+            example,
+            r#"{"fileScanInclusions": ["build/paper.pdf", "output/**/*.sol"]}"#
+        );
+        assert!(rt.state.notice.is_none());
+        assert!(rt.complete_copy(write.id().unwrap(), Ok(())));
+        rt.frame(0.1);
+        assert!(shows(&rt, language::prompt_copied()));
+        press(&mut rt, Key::Escape);
+        assert!(rt.state.notice.is_none());
+    }
+}
+
+#[test]
+fn report_a_failed_visibility_prompt_copy() {
+    let dir = TempDir::new("clipboard error");
+    let (mut rt, _rx) = begin(&dir.0.join("session.json"), Vec::new());
+    choose_look(&mut rt, COPY_VISIBILITY_PROMPT);
+    let id = rt.take_copy_request().unwrap().id().unwrap();
+    assert!(rt.complete_copy(id, Err(rune::CopyError::Failed("busy".into()))));
+    rt.frame(0.1);
+    assert!(shows(&rt, language::prompt_not_copied()));
+}
 
 /// Open the sample repository.
 fn open(dir: &TempDir) -> (Runtime<App>, Receiver<()>) {

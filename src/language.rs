@@ -165,7 +165,29 @@ texts! {
     korean_break(value: &str) "줄 나눔 기준: {value}", "Break Korean lines between: {value}";
     break_words() "어절", "Words";
     break_letters() "글자", "Letters";
+    copy_visibility_prompt() "파일 표시 설정 프롬프트 복사", "Copy file visibility prompt";
     edit_settings() "설정 파일 열기", "Open settings file";
+
+    // Leave a blank line for the user to add their request after pasting.
+    visibility_prompt()
+        "눈자리(Nunjari)는 Git이 무시하는 파일을 기본적으로 숨기는 읽기 전용 문서 뷰어입니다.\n\n\
+         아래 요청에 맞게 Git 저장소 루트의 .nunjari.json을 설정해 주세요.\n\n\
+         예시\n\
+         {\"fileScanInclusions\": [\"build/paper.pdf\", \"output/**/*.sol\"]}\n\n\
+         저장소 루트 기준의 Git glob 패턴을 사용하고 경로는 /로 구분하세요.\n\
+         포함 규칙만 지원합니다. 파일이 없으면 만들고 관련 없는 기존 규칙은 유지하세요.\n\
+         .gitignore와 Git 추적 상태는 변경하지 마세요.\n\n\
+         요청 사항:\n\n",
+        "Nunjari is a read-only document viewer that hides Git-ignored files by default.\n\n\
+         Configure .nunjari.json at the Git repository root to show the files I request below.\n\n\
+         Example\n\
+         {\"fileScanInclusions\": [\"build/paper.pdf\", \"output/**/*.sol\"]}\n\n\
+         Use repository-relative Git glob patterns with forward slashes.\n\
+         Only inclusion rules are supported. Create the file if needed and preserve unrelated rules.\n\
+         Leave .gitignore and Git tracking unchanged.\n\n\
+         My request:\n\n";
+    prompt_copied() "프롬프트를 복사했습니다. AI 채팅에 붙여 넣고 원하는 파일을 설명하세요.", "Prompt copied. Paste it into your AI chat and describe the files you want to see.";
+    prompt_not_copied() "프롬프트를 클립보드에 복사하지 못했습니다.", "Could not copy the prompt to the clipboard.";
 
     // The menu of selected text.
     copy() "복사", "Copy";
