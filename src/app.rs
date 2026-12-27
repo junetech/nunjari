@@ -3785,10 +3785,17 @@ pub mod tests {
         assert_eq!((settings.code.now, settings.code.default), (10.5, 9.0));
     }
 
-    /// Sentences in Hangul, Han and Latin letters, quoted without a change from: 정동경, 「한국어
-    /// 대역사전 외래어 연구」, 『한국학』 48-3 (2025), 166~204쪽, © 한국학중앙연구원,
-    /// <https://doi.org/10.25024/ksq.48.3.202509.166>. They are under CC BY-ND 4.0
-    /// (<https://creativecommons.org/licenses/by-nd/4.0/>), not under the license of Nunjari.
+    /// Three sentences quoted verbatim from pp. 182 and 192 of 정동경,
+    /// 「한국어 대역사전 외래어 연구: 19세기 말~20세기 초의 한영ㆍ영한 대역사전에 수록된
+    /// 서구 외래어를 중심으로」, 『한국학』 48(3), 166–204 (2025).
+    /// <https://doi.org/10.25024/ksq.48.3.202509.166>
+    ///
+    /// The journal's copyright policy lists the author (정동경) and publisher
+    /// (한국학중앙연구원) as joint copyright holders.
+    /// <https://copyright.oak.go.kr/search/copyInfo.do?jourCopySeq=443>
+    ///
+    /// These quotations are excluded from Nunjari's MIT license. CC BY-ND 4.0 permits
+    /// sharing them unchanged with attribution. <https://creativecommons.org/licenses/by-nd/4.0/>
     const QUOTED: [&str; 3] = [
         "이는 이 시기의 문헌에서 보이는 특징으로, 1908년에 간행된 池錫永의 『兒學編』에서 현대국어와 달리 [z]이 파찰음으로 음역되지 않은 것과 같은 양상을 띠고 있다.",
         "모든 사전에서 외래어로 음역된 서구어는 ‘opium’으로 ‘아편연’ 또는 ‘아편’으로 음역되었다.",
