@@ -691,6 +691,76 @@ fn server_pages_lead_to_their_source() {
 
 #[test]
 #[ignore = "needs a server"]
+fn server_finds_the_pdf_among_unrelated_ones() {
+    use crate::synctex::discover::{LIST, Search};
+    let server = Server::alone();
+    server.run("mkdir -p '문서 1/절'; : > '문서 1/절/child[1].tex'; : > '문서 1/own.tex'");
+    server.send("paper.synctex.gz", "문서 1/sample.gz");
+    // main.pdf is made from the child. own.pdf and copy.pdf are made from own.tex.
+    server.run(
+        r#"cd '문서 1' || exit 1
+        zcat sample.gz | sed "s|^Input:1:.*|Input:9999:$1/문서 1/main.tex\nInput:1:$1/문서 1/절/child[1].tex|" | gzip > main.synctex.gz
+        zcat sample.gz | sed "s|^Input:1:.*|Input:1:$1/문서 1/own.tex|" | gzip > own.synctex.gz
+        cp own.synctex.gz copy.synctex.gz
+        for i in $(seq -w 12); do cp sample.gz "그림 $i.synctex.gz"; : > "그림 $i.pdf"; done
+        : > main.pdf; : > own.pdf; : > copy.pdf"#,
+    );
+    let (tx, rx) = channel();
+    let wake: crate::app::Wake = Arc::new(move || tx.send(()).unwrap_or_default());
+    let find = |name: &str| {
+        let mut links = Links::default();
+        let (before, start) = (started(&server), Instant::now());
+        let mut search = Search::start(
+            server.at(name),
+            31,
+            vec![server.at("문서 1")],
+            Vec::new(),
+            wake.clone(),
+        );
+        wait(&rx, "PDF discovery");
+        let found = search.poll(&mut links).unwrap();
+        let connections = started(&server) - before;
+        println!("{name}: {connections} connections, {:?}", start.elapsed());
+        (found, connections)
+    };
+    let child = find("문서 1/절/child[1].tex");
+    let own = find("문서 1/own.tex");
+    assert_eq!(child.0, Ok(vec![server.at("문서 1/main.pdf")]));
+    assert_eq!(own.0, Ok(vec![server.at("문서 1/own.pdf")]));
+    // One for the list, one for the data and one for the sources in it.
+    assert!(child.1 <= 3 && own.1 <= 3, "{} {}", child.1, own.1);
+
+    // Without the commands, or with broken data, Nunjari reads the data itself.
+    let folder = server.at("문서 1").path();
+    let list = |script: &str| {
+        let sibling = format!("{folder}/none.pdf");
+        let args = [&sibling, "child[1].tex", "1", "32", &folder];
+        let done = ssh::run(&server.host, script, &args).unwrap();
+        assert_eq!(done.code, 0, "{}", done.error);
+        let text = String::from_utf8(done.output).unwrap();
+        let pdfs = text.split('\0').filter_map(|r| r.strip_prefix('p'));
+        pdfs.map(|p| p.rsplit('/').next().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(list(LIST), ["main.pdf"]);
+    assert_eq!(list(&format!("PATH=/nowhere\n{LIST}")).len(), 15);
+    server.run("cd '문서 1'; head -c 2000 sample.gz > broken.synctex.gz; : > broken.pdf");
+    assert_eq!(list(LIST), ["broken.pdf", "main.pdf"]);
+
+    // An unrelated PDF named after the child does not hide the right one.
+    server.run("cd '문서 1'; cp sample.gz '절/child[1].synctex.gz'; : > '절/child[1].pdf'");
+    let child = find("문서 1/절/child[1].tex");
+    assert_eq!(child.0, Ok(vec![server.at("문서 1/main.pdf")]));
+    // More than can be checked matter only without a PDF named after the source.
+    server.run("cd '문서 1'; for i in $(seq 33); do : > $i.pdf; : > $i.synctex.gz; done");
+    let (child, own) = (find("문서 1/절/child[1].tex"), find("문서 1/own.tex"));
+    let too_many = crate::language::too_many_pdfs().to_owned();
+    assert_eq!(child.0, Err(too_many));
+    assert_eq!(own.0, Ok(vec![server.at("문서 1/own.pdf")]));
+}
+
+#[test]
+#[ignore = "needs a server"]
 fn server_finds_parent_pdf_for_a_child_source() {
     use crate::synctex::discover::Search;
     let server = Server::alone();

@@ -32,6 +32,7 @@ impl Pdfs {
                 Location::Remote { path, .. } => path.clone(),
             })
             .collect();
+        let names = below_common_folder(&names);
         let mut list = Choice::new(&PDFS);
         list.show(names.clone(), None);
         Self {
@@ -53,6 +54,18 @@ impl Pdfs {
         let i = self.names.iter().position(|p| p == chosen)?;
         Some((self.from, self.line, self.paths[i].clone()))
     }
+}
+
+/// Remove the folders that all paths have in common.
+fn below_common_folder(paths: &[String]) -> Vec<String> {
+    let folder = |p: &str| p.rfind('/').map_or(0, |i| i + 1);
+    let mut common = paths.first().map_or("", |p| &p[..folder(p)]);
+    for path in paths {
+        while !path.starts_with(common) {
+            common = &common[..folder(&common[..common.len() - 1])];
+        }
+    }
+    paths.iter().map(|p| p[common.len()..].to_owned()).collect()
 }
 
 impl App {
@@ -85,8 +98,9 @@ impl App {
         let beside = discover::sibling(source);
         let mut matches = Vec::new();
         let mut unmapped = Vec::new();
-        let mut problem = None;
+        let mut problems = Vec::new();
         for pdf in &open {
+            let mut problem = None;
             match self.links.get(pdf, wake)? {
                 Ok(sync) if sync.has(source) => {
                     if sync.areas(source, line).is_empty() {
@@ -102,9 +116,13 @@ impl App {
                         matches.push(pdf.clone());
                     }
                 }
-                Err(e) if pdf.same(&beside) => problem = Some(e.clone()),
-                _ => {}
+                Ok(_) => {}
+                Err(e) => problem = Some(e.clone()),
             }
+            problems.push(problem);
+        }
+        if let Some(named) = matches.iter().position(|p| p.same(&beside)) {
+            return Some(Ok(vec![matches.swap_remove(named)]));
         }
         if !matches.is_empty() {
             return Some(Ok(matches));
@@ -123,10 +141,11 @@ impl App {
         {
             roots.push(folder.root().clone().normal());
         }
+        let open = open.into_iter().zip(problems).collect();
         let mut task = Search::start(source.clone(), line, roots, open, wake.clone());
         // Preserve the existing no-position message for an open source/PDF pair.
         task.fallback = match unmapped.len() {
-            0 => problem.map(Err),
+            0 => None,
             1 => Some(Ok(unmapped)),
             _ => Some(Err(language::no_place_in_pdf().to_owned())),
         };
@@ -142,6 +161,7 @@ mod tests {
     use crate::render::tests::TempDir;
     use crate::synctex::tests::sample;
     use flate2::{Compression, read::GzDecoder, write::GzEncoder};
+    use rune::Runtime;
     use std::fs;
     use std::io::{Read, Write};
 
@@ -312,5 +332,155 @@ mod tests {
         until(&mut rt, &rx, |s| s.jump.is_none());
         assert_eq!(rt.state.notice.as_deref(), Some(language::no_pdf()));
         assert_eq!(names(&rt.state), ["abstract.tex"]);
+    }
+
+    /// Write a PDF and a SyncTeX file that name no source.
+    fn unrelated(stem: &std::path::Path) {
+        for ext in ["pdf", "synctex.gz"] {
+            fs::write(stem.with_extension(ext), "").unwrap();
+        }
+    }
+
+    /// Open the files, the source last, and jump from it. Return the message.
+    fn jump_with(dir: &TempDir, files: Vec<Location>) -> (Runtime<App>, Option<String>) {
+        let (mut rt, rx) = begin(&dir.0.join("session.json"), files);
+        until(&mut rt, &rx, loaded);
+        rt.update(jump);
+        until(&mut rt, &rx, |s| s.jump.is_none() && loaded(s));
+        let notice = rt.state.notice.clone();
+        (rt, notice)
+    }
+
+    #[test]
+    fn a_pdf_named_after_the_source_comes_before_all_others() {
+        // The others map the line too. 33 are more than can be checked.
+        for others in [1, 33] {
+            let dir = TempDir::new("forward-named");
+            for ext in ["tex", "pdf", "synctex.gz"] {
+                fs::copy(
+                    sample(&format!("paper.{ext}")),
+                    dir.0.join(format!("paper.{ext}")),
+                )
+                .unwrap();
+            }
+            for i in 0..others {
+                for ext in ["pdf", "synctex.gz"] {
+                    fs::copy(
+                        sample(&format!("paper.{ext}")),
+                        dir.0.join(format!("a{i:02}.{ext}")),
+                    )
+                    .unwrap();
+                }
+            }
+            let source = Location::Local(dir.0.join("paper.tex"));
+            let (mut rt, notice) = jump_with(&dir, vec![source.clone()]);
+            assert_eq!(notice, None);
+            assert!(rt.state.choice().is_none());
+            assert_eq!(names(&rt.state), ["paper.tex", "paper.pdf"]);
+            assert!(rt.state.pdf().unwrap().is_marked(0));
+            drop(rt);
+            // The same in hidden tabs.
+            fs::remove_file(dir.0.join("session.json")).ok();
+            let open = ["a00.pdf", "paper.pdf"].map(|n| Location::Local(dir.0.join(n)));
+            let (rt, notice) = jump_with(&dir, [&open[..], &[source]].concat());
+            assert_eq!(notice, None);
+            assert!(rt.state.choice().is_none());
+            assert_eq!(rt.state.here().shown().unwrap().path.name(), "paper.pdf");
+        }
+    }
+
+    #[test]
+    fn more_pdfs_than_can_be_checked_are_reported() {
+        let dir = TempDir::new("forward-limit");
+        let source = project(&dir);
+        // Data left from an earlier build does not lead to a PDF that is gone.
+        fs::copy(
+            dir.0.join("main.synctex.gz"),
+            dir.0.join("sections/abstract.synctex.gz"),
+        )
+        .unwrap();
+        for i in 1..32 {
+            unrelated(&dir.0.join(format!("a{i:02}")));
+        }
+        let (rt, notice) = jump_with(&dir, vec![source.clone()]);
+        assert_eq!(notice, None);
+        assert_eq!(names(&rt.state), ["abstract.tex", "main.pdf"]);
+        drop(rt);
+        fs::remove_file(dir.0.join("session.json")).ok();
+        // One more, named after the source but without it.
+        unrelated(&dir.0.join("sections/abstract"));
+        let (rt, notice) = jump_with(&dir, vec![source]);
+        assert_eq!(notice.as_deref(), Some(language::too_many_pdfs()));
+        assert_eq!(names(&rt.state), ["abstract.tex"]);
+    }
+
+    #[test]
+    fn an_open_pdf_in_the_project_tells_why_it_cannot_be_used() {
+        let dir = TempDir::new("forward-open");
+        let source = project(&dir);
+        fs::remove_file(dir.0.join("main.synctex.gz")).unwrap();
+        fs::create_dir(dir.0.join("references")).unwrap();
+        for name in ["other.pdf", "references/study.pdf"] {
+            fs::copy(sample("paper.pdf"), dir.0.join(name)).unwrap();
+        }
+        let at = |name: &str| Location::Local(dir.0.join(name));
+        let ask = |open: &[&str]| {
+            fs::remove_file(dir.0.join("session.json")).ok();
+            let files = open.iter().map(|n| at(n)).chain([source.clone()]);
+            jump_with(&dir, files.collect()).1.unwrap()
+        };
+        let missing = language::no_synctex("main.synctex.gz");
+        // A PDF that is not open may belong to anything, and so may one outside the search.
+        assert_eq!(ask(&[]), language::no_pdf());
+        assert_eq!(ask(&["references/study.pdf"]), language::no_pdf());
+        assert_eq!(ask(&["references/study.pdf", "main.pdf"]), missing);
+        // Asking to open the PDF would not help.
+        for i in 0..33 {
+            unrelated(&dir.0.join(format!("a{i:02}")));
+        }
+        assert_eq!(ask(&[]), language::too_many_pdfs());
+        assert_eq!(ask(&["main.pdf"]), missing);
+        // The PDF on screen comes first.
+        fs::remove_file(dir.0.join("session.json")).ok();
+        let (mut rt, rx) = begin(
+            &dir.0.join("session.json"),
+            vec![at("other.pdf"), at("main.pdf"), source.clone()],
+        );
+        until(&mut rt, &rx, loaded);
+        let main = rt.state.tabs().find(|t| t.path.name() == "main.pdf");
+        let main = main.unwrap().id;
+        rt.update(|s, tx| s.move_tab(main, 1, tx));
+        until(&mut rt, &rx, loaded);
+        let from = rt.state.tabs().find(|t| t.path.name() == "abstract.tex");
+        let from = from.unwrap().id;
+        rt.update(|s, tx| s.go_to_page(from, 31, tx));
+        until(&mut rt, &rx, |s| s.jump.is_none());
+        assert_eq!(rt.state.notice.as_deref(), Some(missing.as_str()));
+        drop(rt);
+        // The repository of the source ends the search.
+        fs::write(dir.0.join("sections/.git"), "gitdir: elsewhere").unwrap();
+        assert_eq!(ask(&["main.pdf"]), language::no_pdf());
+    }
+
+    #[test]
+    fn pdfs_to_choose_from_are_named_from_their_common_folder() {
+        let names = |paths: &[&str]| {
+            let paths = paths.iter().map(|p| Location::remote("server", p).unwrap());
+            Pdfs::new(0, 0, paths.collect()).names
+        };
+        assert_eq!(
+            names(&["/home/me/support/main.pdf", "/home/me/support/a.pdf"]),
+            ["main.pdf", "a.pdf"]
+        );
+        assert_eq!(
+            names(&["/home/me/doc/a.pdf", "/home/me/doc/part/a.pdf"]),
+            ["a.pdf", "part/a.pdf"]
+        );
+        assert_eq!(names(&["/a.pdf", "/b/a.pdf"]), ["a.pdf", "b/a.pdf"]);
+        let drives = [r"C:\x\a.pdf", r"D:\x\a.pdf"].map(|p| Location::Local(p.into()));
+        assert_eq!(
+            Pdfs::new(0, 0, drives.to_vec()).names,
+            ["C:/x/a.pdf", "D:/x/a.pdf"]
+        );
     }
 }
