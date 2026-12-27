@@ -136,6 +136,25 @@ Open the **View** menu to change the theme, fonts, and language.
 
 You can also edit `~/.config/nunjari/settings.json`. Nunjari provides a JSON schema for validation and autocompletion.
 
+### Show files ignored by Git
+
+To see an ignored PDF or a solver's output in both the file tree and `Ctrl+P`, add patterns to `.nunjari.json` at the repository root. For SSH projects, edit the file on the server.
+
+```json
+{
+  "fileScanInclusions": [
+    "build/paper.pdf",
+    "output/**/result.sol"
+  ]
+}
+```
+
+This shows `build/paper.pdf` and every `result.sol` under `output`, even if Git ignores both directories. Refresh the file list or reopen `Ctrl+P` to apply changes.
+
+See [File visibility](docs/file-visibility.md) for pattern examples and ways to check which files a rule adds. To have an AI agent edit the file, try this prompt.
+
+> In the repository root, add `output/**/*.log` to `fileScanInclusions` in `.nunjari.json`. Create the file if needed. Keep existing rules and leave `.gitignore` unchanged.
+
 ## License
 
 [MIT](LICENSE)
