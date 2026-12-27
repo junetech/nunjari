@@ -368,3 +368,35 @@ fn server_pages_lead_to_their_source() {
     let above = "글 1/paper.tex";
     assert_eq!(read(above).file, server.at(above));
 }
+
+#[test]
+#[ignore = "needs a server"]
+fn server_finds_parent_pdf_for_a_child_source() {
+    use crate::synctex::discover::Search;
+    let server = Server::alone();
+    server
+        .run("mkdir -p '문서 1/sections'; : > '문서 1/sections/child.tex'; : > '문서 1/main.pdf'");
+    server.send("paper.synctex.gz", "문서 1/sample.gz");
+    server.run(r#"cd '문서 1' || exit 1
+        zcat sample.gz | sed "s|^Input:1:.*|Input:9999:$1/문서 1/main.tex\\nInput:1:$1/문서 1/sections/child.tex|" | gzip > main.synctex.gz"#);
+    let (tx, rx) = channel();
+    let wake: crate::app::Wake = Arc::new(move || tx.send(()).unwrap_or_default());
+    let source = server.at("문서 1/sections/child.tex");
+    let pdf = server.at("문서 1/main.pdf");
+    let mut links = Links::default();
+    let mut search = Search::start(
+        source.clone(),
+        31,
+        vec![server.at("문서 1")],
+        Vec::new(),
+        wake.clone(),
+    );
+    wait(&rx, "PDF discovery");
+    assert_eq!(
+        search.poll(&mut links).unwrap().unwrap(),
+        std::slice::from_ref(&pdf)
+    );
+    // No further SSH request is needed for the jump.
+    let sync = links.get(&pdf, &wake).unwrap().as_ref().unwrap();
+    assert_eq!(sync.areas(&source, 31)[0].0, 0);
+}

@@ -287,7 +287,9 @@ texts! {
     synctex_not_unpacked(name: &str) "{name}: 압축을 풀 수 없습니다.", "{name}: Could not decompress the file.";
     no_source_line() "클릭한 위치에 해당하는 소스 줄을 찾지 못했습니다.", "Could not find the source line for this position.";
     no_place_in_pdf() "이 줄에 해당하는 위치를 PDF에서 찾지 못했습니다.", "Could not find this line in the PDF.";
-    no_pdf() "이 소스 파일에 해당하는 PDF를 찾지 못했습니다.", "Could not find the PDF for this source file.";
+    no_pdf() "이 소스에 해당하는 PDF를 찾지 못했습니다. 전체 문서의 PDF를 열고 다시 시도하세요.", "Could not find a matching PDF. Open the PDF for the full document and try again.";
+    choose_pdf() "이동할 PDF 선택", "Choose a PDF to open";
+    too_many_pdfs() "확인할 PDF가 너무 많습니다. 해당 PDF를 열고 다시 시도하세요.", "Too many PDFs to check. Open the PDF you want and try again.";
 
     // Uncommitted changes.
     changes() "변경 내용", "Changes";

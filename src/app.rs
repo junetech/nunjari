@@ -1,5 +1,6 @@
 //! The main window contains a file list and one or two tabbed panes.
 
+mod forward;
 mod halves;
 #[cfg(test)]
 mod reference_tests;
@@ -115,6 +116,7 @@ struct Jump {
     /// The tab where it started.
     from: u64,
     to: Aim,
+    search: Option<crate::synctex::discover::Search>,
 }
 
 enum Aim {
@@ -133,6 +135,7 @@ enum Aim {
 /// What is open over the document area: a searchable picker, or information about Nunjari.
 enum Panel {
     Files(Files),
+    Pdfs(forward::Pdfs),
     Fonts(Fonts),
     About,
 }
@@ -641,6 +644,7 @@ impl App {
     fn typed(&mut self, tx: &mut Tx) {
         match &mut self.panel {
             Some(Panel::Files(files)) => return files.search(self.folder.as_ref(), None),
+            Some(Panel::Pdfs(pdfs)) => return pdfs.search(),
             Some(Panel::Fonts(fonts)) => {
                 fonts.search();
                 return self.try_font(tx);
@@ -682,6 +686,7 @@ impl App {
     pub fn choice(&self) -> Option<&Choice> {
         match self.panel.as_ref()? {
             Panel::Files(files) => Some(&files.list),
+            Panel::Pdfs(pdfs) => Some(&pdfs.list),
             Panel::Fonts(fonts) => Some(&fonts.list),
             Panel::About => None,
         }
@@ -690,6 +695,7 @@ impl App {
     pub fn choice_mut(&mut self) -> Option<&mut Choice> {
         match self.panel.as_mut()? {
             Panel::Files(files) => Some(&mut files.list),
+            Panel::Pdfs(pdfs) => Some(&mut pdfs.list),
             Panel::Fonts(fonts) => Some(&mut fonts.list),
             Panel::About => None,
         }
@@ -722,6 +728,16 @@ impl App {
                 if let Some(path) = path {
                     self.close_panel();
                     self.open_file(path, tx);
+                }
+            }
+            Some(Panel::Pdfs(pdfs)) => {
+                if let Some((from, line, path)) = pdfs.chosen() {
+                    self.close_panel();
+                    if self.tab(from).is_some() {
+                        self.open_beside(from, path, tx);
+                        let pdf = self.here().shown().map(|t| t.id);
+                        self.start_jump(from, Aim::Page { line, pdf }, tx);
+                    }
                 }
             }
             Some(Panel::Fonts(fonts)) if !fonts.list.is_empty() => {
@@ -963,7 +979,11 @@ impl App {
         // Show the loading message only for remote SyncTeX files.
         let slow = self.tab(from).is_some_and(|t| t.path.server().is_some());
         self.notice = slow.then(|| language::reading_synctex().to_owned());
-        self.jump = Some(Jump { from, to });
+        self.jump = Some(Jump {
+            from,
+            to,
+            search: None,
+        });
         self.go_on(tx);
     }
 
@@ -973,14 +993,40 @@ impl App {
             return false;
         };
         let Some(path) = self.tab(jump.from).map(|t| t.path.clone()) else {
+            self.notice = None;
             return true;
         };
-        if let Aim::Page { pdf, .. } = &mut jump.to
+        // Match both Windows separators in the source, without changing PDF cache keys.
+        let path = if matches!(jump.to, Aim::Page { .. }) {
+            path.normal()
+        } else {
+            path
+        };
+        if let Aim::Page { line, pdf } = &mut jump.to
             && pdf.is_none()
         {
-            match self.pdf_of(&path) {
-                Some(Ok(found)) => {
-                    self.open_beside(jump.from, found, tx);
+            if self.panel.is_some()
+                || !self
+                    .halves
+                    .iter()
+                    .filter_map(Half::shown)
+                    .any(|t| t.id == jump.from)
+            {
+                self.notice = None;
+                return true;
+            }
+            match self.pdfs_for_line(&path, *line, &mut jump.search) {
+                Some(Ok(mut found)) => {
+                    if found.len() > 1 {
+                        self.notice = None;
+                        self.panel = Some(Panel::Pdfs(forward::Pdfs::new(jump.from, *line, found)));
+                        return true;
+                    }
+                    let Some(target) = found.pop() else {
+                        self.notice = Some(language::no_pdf().to_owned());
+                        return true;
+                    };
+                    self.open_beside(jump.from, target, tx);
                     *pdf = self.here().shown().map(|t| t.id);
                 }
                 Some(Err(e)) => {
@@ -1055,31 +1101,6 @@ impl App {
         }
         self.pdf_in(id)?.mark(areas, tx);
         Some(Ok(()))
-    }
-
-    /// Find an open PDF that references `source`, or try a PDF with the same base name in the
-    /// source directory. Return None while the SyncTeX files load.
-    fn pdf_of(&mut self, source: &Location) -> Option<Result<Location, String>> {
-        let is_pdf = |t: &&Tab| t.kind == Kind::File && t.path.has_extension(&["pdf"]);
-        let open = self.tabs().filter(is_pdf).map(|t| t.path.clone());
-        let mut pdfs: Vec<Location> = open.filter(|p| p.server() == source.server()).collect();
-        let name = source.name();
-        let stem = name.rsplit_once('.').map_or(name.as_str(), |n| n.0);
-        let beside = source.parent().join(&format!("{stem}.pdf"));
-        match pdfs.iter().position(|p| p.same(&beside)) {
-            Some(i) => pdfs[..=i].rotate_right(1),
-            None => pdfs.push(beside),
-        }
-        let mut error = None;
-        for pdf in pdfs {
-            match self.links.get(&pdf, self.wake.as_ref()?)? {
-                Ok(sync) if sync.has(source) => return Some(Ok(pdf)),
-                Ok(_) => {}
-                Err(e) => error = error.or(Some(e.clone())),
-            }
-        }
-        let none = || language::no_pdf().to_owned();
-        Some(Err(error.unwrap_or_else(none)))
     }
 
     /// Show the tab and focus its pane.
@@ -1561,10 +1582,19 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         s.open(paths.iter().cloned().map(Location::Local).collect(), tx);
     })
     .child(col().grow(1.0).min_w(0.0).h_full().child(main))
-    .children(s.panel.as_ref().map(|p| match p {
-        Panel::Files(files) => files.view(s.folder.as_ref(), &k, dark),
-        Panel::Fonts(fonts) => fonts.view(&k, dark),
-        Panel::About => about::view(s.kept.as_ref().map(settings::Store::path), &k),
+    .children(s.panel.as_ref().map(|p| {
+        match p {
+            Panel::Files(files) => files.view(s.folder.as_ref(), &k, dark),
+            Panel::Pdfs(pdfs) => pdfs.list.view(
+                pdfs.list
+                    .is_empty()
+                    .then(|| language::no_such_file().to_owned()),
+                &k,
+                dark,
+            ),
+            Panel::Fonts(fonts) => fonts.view(&k, dark),
+            Panel::About => about::view(s.kept.as_ref().map(settings::Store::path), &k),
+        }
     }))
 }
 

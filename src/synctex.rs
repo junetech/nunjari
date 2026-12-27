@@ -10,6 +10,8 @@
 //! for the PDF, and SyncTeX records its contents as if they were level. [`turn`] recognizes these
 //! boxes by their sizes.
 
+pub mod discover;
+
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::Read;
 use std::ops::Range;
@@ -820,6 +822,12 @@ fn start(pdf: Location, wake: Wake) -> Receiver<Answer> {
 }
 
 fn read(pdf: &Location) -> Answer {
+    read_for(pdf, None)
+}
+
+/// During discovery, skip source file checks for unrelated documents.
+/// In particular this avoids an extra SSH call for each unrelated PDF.
+fn read_for(pdf: &Location, source: Option<&Location>) -> Answer {
     let name = pdf.name();
     let stem = name.rsplit_once('.').map_or(name.as_str(), |n| n.0);
     let name = format!("{stem}.synctex.gz");
@@ -838,6 +846,15 @@ fn read(pdf: &Location) -> Answer {
     // Paths may be in another encoding.
     let mut sync = Sync::parse(&String::from_utf8_lossy(&text));
     drop(text);
+    if let Some(source) = source {
+        let name = source.name();
+        if !sync.files.values().any(|input| {
+            let leaf = input.rsplit(['/', '\\']).next().unwrap_or_default();
+            leaf.eq_ignore_ascii_case(&name)
+        }) {
+            return Ok(sync);
+        }
+    }
     sync.locate(pdf, exist)?;
     Ok(sync)
 }
