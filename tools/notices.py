@@ -4,9 +4,9 @@ Run this from anywhere after Cargo.lock changes:
 
     python tools/notices.py
 
-The packages come from `cargo tree`, and their license texts from the package sources that cargo
-has downloaded. The script stops if a package has no license text. Add the text to
-tools/licenses/ then, and name it in WITHOUT_TEXT.
+The package list comes from `cargo tree`. Read the license texts from the source directories
+reported by `cargo metadata`, including local checkouts. If a package has no license text,
+the script stops. Add the text to tools/licenses/ and list it in WITHOUT_TEXT.
 """
 
 import html
@@ -58,7 +58,9 @@ def packages(manifest, target):
     known = json.loads(run("cargo", "metadata", *where, "--format-version", "1"))["packages"]
     found = [p for p in known if (p["name"], "v" + p["version"]) in names]
     assert len(found) == len(names), "cargo tree and cargo metadata differ"
-    return sorted((p for p in found if p["source"]), key=lambda p: (p["name"], p["version"]))
+    # Path dependencies also have a null source. Exclude just the root package.
+    dependencies = (p for p in found if Path(p["manifest_path"]) != manifest)
+    return sorted(dependencies, key=lambda p: (p["name"], p["version"]))
 
 
 def tidy(text):
@@ -140,7 +142,7 @@ def main():
     formulas = packages(rune / "tools" / "ratex-math-wasm" / "Cargo.toml", "wasm32-unknown-unknown")
     entries = []  # (title, license, texts)
     for p in own:
-        revision = re.search(r"#([0-9a-f]{8})", p["source"])
+        revision = re.search(r"#([0-9a-f]{8})", p["source"] or "")
         title = f"{p['name']} {p['version']}" + (f" ({revision.group(1)})" if revision else "")
         entries.append((title, p["license"], texts_of(p, rune)))
     count = len(entries)
