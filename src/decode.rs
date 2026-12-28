@@ -1,4 +1,4 @@
-//! Reads images and turns them into pixels on one background thread.
+//! Read and decode images on a dedicated worker thread.
 //!
 //! The thread waits on a condition variable when it has no work. It does not poll for jobs.
 
@@ -16,49 +16,48 @@ use crate::language;
 use crate::source::{self, Loaded, Location, RETRY, SETTLE, Stamp};
 use crate::svg::{self, Drawing, Lacks};
 
-/// The largest file that is read, in bytes.
+/// Maximum input file size in bytes.
 const MOST_FILE: u64 = 256 << 20;
-/// Limits for the pixels in a file. Many files can be reduced while they are read, so these are
-/// higher than what is kept in memory.
+/// Source dimensions can exceed the in-memory limits because some decoders downsample as they read.
 const MOST_SIDE: u32 = 65_535;
 const MOST_PIXELS: u64 = 400_000_000;
-/// The largest buffer for the pixels of a whole image. It exists only while a part is needed.
+/// Maximum size in bytes of the full bitmap buffer used for cropping.
 const MOST_DECODED: u64 = 256 << 20;
-/// The longest side of an image for the GPU.
+/// Maximum GPU texture dimension in pixels.
 pub const MOST_TEXTURE: u32 = 8192;
 
-/// How long the zoom has to stay the same before the picture is drawn at its new size.
+/// Wait for the zoom level to stabilize before rendering at the new size.
 const STILL: Duration = Duration::from_millis(120);
-/// How long buffers for the next part stay in memory.
+/// How long to retain buffers for the next region.
 const KEEP: Duration = Duration::from_secs(5);
-/// How long a picture stays without a message while its new file cannot be drawn.
+/// Delay before reporting a failed update while the previous image remains visible.
 const PATIENCE: Duration = Duration::from_secs(1);
-/// A local file larger than this is read again when it is needed.
+/// Reread larger local files on demand.
 const LARGE_FILE: usize = 32 << 20;
-/// All files from servers that hidden tabs keep in memory, in bytes.
+/// Total byte budget for remote files cached by hidden tabs.
 const MOST_KEPT: u64 = 64 << 20;
 static KEPT: AtomicU64 = AtomicU64::new(0);
 
-/// What the viewer has to know about a picture before it is drawn.
+/// Image metadata available before rendering.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Info {
-    /// Counts the pictures that the thread has read.
+    /// Image revision number on this worker.
     pub version: u64,
-    /// In pixels, or in CSS pixels for a drawing.
+    /// Dimensions in bitmap pixels or SVG CSS pixels.
     pub size: (f32, f32),
-    /// An SVG file, which has no pixels of its own.
+    /// Whether the image is an SVG.
     pub is_drawing: bool,
-    /// Whether a part can be drawn without the rest.
+    /// Whether the renderer can draw a region independently.
     pub has_parts: bool,
     pub lacks: Lacks,
 }
 
-/// What to draw. All numbers are pixels.
+/// Requested image or region, in pixels.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Area {
-    /// The whole picture in this size.
+    /// Full image at the requested dimensions.
     Whole(u32, u32),
-    /// Left, top, width and height in a picture of the size `of`.
+    /// Region (left, top, width, height) in an image scaled to `of`.
     Part { of: (u32, u32), at: [u32; 4] },
 }
 
@@ -68,35 +67,35 @@ pub struct Job {
     pub area: Area,
 }
 
-/// What a picture with transparent pixels needs behind it.
+/// Checkerboard behind transparent pixels.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Board {
     Light,
-    /// All visible pixels are light.
+    /// Use a dark background to make light content visible.
     Dark,
 }
 
 pub struct Image {
     pub job: Job,
-    /// Left, top, width and height as shares of the picture.
+    /// Left, top, width, and height relative to the full image dimensions.
     pub at: [f64; 4],
     pub width: u32,
     pub height: u32,
     /// Straight RGBA8, top row first.
     pub rgba: Vec<u8>,
-    /// Known for the whole picture. `None` if it has no transparent pixels.
+    /// Chosen for the whole image. `None` if all pixels are opaque.
     pub board: Option<Board>,
 }
 
 pub enum Event {
-    /// Another picture. It comes with its pixels if the size on screen is known.
+    /// New image metadata, plus pixels if the display size is known.
     Loaded(Info, Option<Image>),
     Drawn(Image),
-    /// This job cannot be done.
+    /// The decoder cannot render this job.
     Refused(Job),
-    /// The file is the one loaded before.
+    /// The file is unchanged since the last load.
     Same,
-    /// The picture cannot be shown. Keep the previous one available.
+    /// Keep the previous image visible if the new one fails to load.
     Failed(String),
 }
 
@@ -106,10 +105,10 @@ struct Queue {
     text: Option<Arc<Text>>,
     /// The tab is hidden.
     release: bool,
-    /// The tab is closed, and the thread has to end.
+    /// Stop the worker when the tab closes.
     closed: bool,
     jobs: Vec<Job>,
-    /// When to begin with them.
+    /// Earliest start time for pending jobs.
     due: Option<Instant>,
     running: Option<Job>,
 }
@@ -132,8 +131,8 @@ pub struct Decoder {
 }
 
 impl Decoder {
-    /// Starts the thread. It loads the file `at`, or waits for the text of an SVG file. `wake` is
-    /// called after each event.
+    /// Start a worker to load `at` or wait for SVG source from the text viewer. Call `wake` after
+    /// each event.
     pub fn start(at: Option<Location>, wake: impl Fn() + Send + 'static) -> std::io::Result<Self> {
         let shared = Arc::new(Shared::default());
         shared.lock().reload = at.is_some();
@@ -168,14 +167,14 @@ impl Decoder {
         self.shared.changed.notify_one();
     }
 
-    /// Shows this SVG file.
+    /// Queue new SVG source for the worker.
     pub fn set_text(&self, text: Arc<Text>) {
         self.shared.lock().text = Some(text);
         self.shared.changed.notify_one();
     }
 
-    /// Replaces the areas waiting to be drawn, most urgent first. They wait until the zoom is
-    /// `still`, unless they are the same as before.
+    /// Replace pending jobs in priority order. If the list changes while zooming, wait for the zoom
+    /// to settle.
     pub fn set_jobs(&self, mut jobs: Vec<Job>, still: bool) {
         let mut queue = self.shared.lock();
         jobs.retain(|j| queue.running != Some(*j));
@@ -184,7 +183,7 @@ impl Decoder {
         }
         let now = Instant::now();
         queue.due = match still {
-            // The last change of the zoom can be a moment ago.
+            // Honor any delay left from the last zoom change.
             true => queue.due.filter(|&due| due > now),
             false => Some(now + STILL),
         };
@@ -194,7 +193,7 @@ impl Decoder {
         }
     }
 
-    /// Frees the memory while another tab is on screen. The next job brings the picture back.
+    /// Release buffers while the tab is hidden. Restore the image on the next request.
     pub fn release(&self) {
         let mut queue = self.shared.lock();
         queue.jobs.clear();
@@ -264,17 +263,17 @@ enum Contents {
     Text(Arc<Text>),
 }
 
-/// The pixels of a large image, for parts of it.
+/// Decoded bitmap used to extract regions of a large image.
 struct Decoded {
     width: u32,
     height: u32,
     rgba: Vec<u8>,
-    /// The size that it was reduced to, unless the image itself is smaller.
+    /// Size limit used for decoding. The original image can be smaller.
     within: (u32, u32),
 }
 
 impl Decoded {
-    /// Whether decoding with another size would give the same pixels.
+    /// Whether decoding at the new size would produce identical pixels.
     fn serves(&self, within: (u32, u32)) -> bool {
         let longer = |size: (u32, u32)| size.0.max(size.1);
         let own = longer((self.width, self.height));
@@ -285,22 +284,22 @@ impl Decoded {
 struct Worker {
     shared: Arc<Shared>,
     out: Output,
-    /// `None` if the text of an SVG file comes from the text viewer.
+    /// `None` when the text viewer supplies the SVG source.
     at: Option<Location>,
     stamp: Option<Stamp>,
     contents: Contents,
     drawing: Option<Drawing>,
     version: u64,
-    /// The size of the whole picture in the last job.
+    /// Full image dimensions for the previous job.
     size: Option<(u32, u32)>,
     decoded: Option<Decoded>,
-    /// When to free what only the next part needs.
+    /// Deadline for releasing buffers used to render regions.
     free: Option<Instant>,
-    /// When to try the file again, and how many attempts have failed.
+    /// Next retry time and number of failed attempts.
     retry: Option<(Instant, usize)>,
-    /// Whether to wait [`SETTLE`] before loading; the first load starts at once.
+    /// Wait [`SETTLE`] before reloading. The first load starts immediately.
     settle: bool,
-    /// When to report that the text cannot be drawn.
+    /// When to report an SVG rendering failure.
     failure: Option<(Instant, String)>,
 }
 
@@ -401,7 +400,7 @@ impl Worker {
             }
             Err(message) => {
                 self.retry = (RETRY.get(failed)).map(|&wait| (Instant::now() + wait, failed + 1));
-                // Without a picture there is nothing to keep on screen.
+                // There is no previous image to display.
                 let is_empty = matches!(self.contents, Contents::Missing);
                 if self.retry.is_none() || (is_empty && failed == 0) {
                     // The same file must load again to clear the message.
@@ -413,7 +412,7 @@ impl Worker {
         }
     }
 
-    /// Replaces the picture if `data` can be drawn. Otherwise the previous one stays.
+    /// Replace the current image only if `data` renders successfully.
     fn open(&mut self, data: Vec<u8>) -> Result<(Info, Option<Image>), String> {
         let text;
         let drawing = match text_of(&data)? {
@@ -436,7 +435,7 @@ impl Worker {
                 .as_ref()
                 .map_or(Lacks::default(), |d| d.lacks.clone()),
         };
-        // The new pixels replace the old ones at once, and an incomplete file fails here.
+        // Render immediately so an incomplete file cannot replace the previous image.
         let image = self.size.map(|(width, height)| {
             let (width, height) = same_box(size, (width, height));
             let area = Area::Whole(width, height);
@@ -488,7 +487,7 @@ impl Worker {
                 self.contents = Contents::Text(text);
                 self.out.send(Event::Loaded(info, image))
             }
-            // Another program can still be writing the file. Its next change brings a new text.
+            // The next file change supplies fresh source if another program is still writing.
             Err(message) if self.version > 0 => {
                 self.failure = Some((Instant::now() + PATIENCE, message));
                 ControlFlow::Continue(())
@@ -577,7 +576,7 @@ impl Worker {
         self.drawing = None;
         let is_local = self.is_local();
         if let Contents::File(data, kept) = &mut self.contents {
-            // Files from servers are not transferred again.
+            // Cache remote files within the shared budget to avoid downloading them again.
             *kept = (!is_local).then(|| Kept::new(data.len() as u64)).flatten();
             if kept.is_none() {
                 self.contents = Contents::Missing;
@@ -586,7 +585,7 @@ impl Worker {
     }
 }
 
-/// The largest size for `of` within the longer side of `size`, which was for another picture.
+/// Scale `of` to match the previous image's longest side, preserving the aspect ratio.
 fn same_box(of: (f32, f32), size: (u32, u32)) -> (u32, u32) {
     let side = size.0.max(size.1) as f32;
     let scale = side / of.0.max(of.1);
@@ -594,7 +593,7 @@ fn same_box(of: (f32, f32), size: (u32, u32)) -> (u32, u32) {
     (fit(of.0), fit(of.1))
 }
 
-/// Runs a decoder, which could have a bug that a damaged file reaches.
+/// Catch decoder panics triggered by malformed files.
 fn safely<T>(run: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
     catch_unwind(AssertUnwindSafe(run))
         .unwrap_or_else(|_| Err(language::image_not_shown(language::damaged())))
@@ -604,7 +603,7 @@ fn compile(text: &str) -> Result<Drawing, String> {
     safely(|| Drawing::new(text).map_err(|e| language::image_not_shown(&e)))
 }
 
-/// The text of an SVG or SVGZ file. `None` for an image with pixels.
+/// Extract SVG or SVGZ source. Return `None` for bitmaps.
 fn text_of(data: &[u8]) -> Result<Option<String>, String> {
     let problem = |e: &str| language::image_not_shown(e);
     let unzipped;
@@ -634,7 +633,7 @@ fn limits() -> ImageLimits {
         .with_max_source_alloc(MOST_DECODED)
 }
 
-/// The upright size in pixels, from the start of the file where that is possible.
+/// Read the dimensions after orientation, using only the file header when possible.
 fn size_of(data: &[u8]) -> Result<(f32, f32), String> {
     safely(|| {
         let (width, height) = match probe(data) {
@@ -665,10 +664,10 @@ fn probe(data: &[u8]) -> Result<(u32, u32), String> {
     Ok((width, height))
 }
 
-/// Reads an image and reduces it to `within`. The result has the size of the image or less.
+/// Decode to fit `within` without upscaling.
 fn decode(data: &[u8], within: (u32, u32)) -> Result<(u32, u32, Vec<u8>), String> {
     safely(|| {
-        // One side decides the size. Rounding the other one as well could make both smaller.
+        // Round one dimension first. Rounding both independently can shrink the image twice.
         let within = match within.0 >= within.1 {
             true => (within.0, u32::MAX),
             false => (u32::MAX, within.1),
@@ -676,7 +675,7 @@ fn decode(data: &[u8], within: (u32, u32)) -> Result<(u32, u32, Vec<u8>), String
         raster_rgba_contain(data, within.0, within.1, limits()).map_err(|e| {
             let needed = |w: u32, h: u32| u64::from(w) * u64::from(h) * 3;
             match probe(data) {
-                // Some formats cannot be reduced while they are read.
+                // Some formats require a full decode before downsampling.
                 Ok((w, h)) if e.0.contains("exceed") && needed(w, h) > MOST_DECODED / 2 => {
                     language::large_image(w, h)
                 }
@@ -686,7 +685,7 @@ fn decode(data: &[u8], within: (u32, u32)) -> Result<(u32, u32, Vec<u8>), String
     })
 }
 
-/// Draws the whole picture.
+/// Render the full image.
 fn whole(
     drawing: Option<&Drawing>,
     data: &[u8],
@@ -739,8 +738,8 @@ fn shares([x, y, w, h]: [u32; 4], of: (u32, u32)) -> [f64; 4] {
     ]
 }
 
-/// Cuts a part out of an image. The whole image has to be decoded for it, in the size `of` or in
-/// the largest size that fits in [`MOST_DECODED`].
+/// Crop a region from a full bitmap decoded at `of` or the largest size that fits both
+/// [`MOST_TEXTURE`] and [`MOST_DECODED`].
 fn part_of_image(
     decoded: &mut Option<Decoded>,
     data: &[u8],
@@ -750,7 +749,7 @@ fn part_of_image(
 ) -> Result<Image, String> {
     let within = largest(of, MOST_TEXTURE, MOST_DECODED);
     if !decoded.as_ref().is_some_and(|d| d.serves(within)) {
-        // Two large buffers do not exist at the same time.
+        // Drop the previous buffer before allocating its replacement.
         *decoded = None;
         let (width, height, rgba) = decode(data, within)?;
         *decoded = Some(Decoded {
@@ -763,7 +762,7 @@ fn part_of_image(
     let Some(image) = decoded else {
         return Err(String::new());
     };
-    // The pixels that `at` touches.
+    // Include all pixels touched by `at`.
     let along = |from: u32, size: u32, all: u32, of: u32| {
         let scale = f64::from(all) / f64::from(of);
         let start = (f64::from(from) * scale + 1e-6).floor() as u32;
@@ -788,8 +787,8 @@ fn part_of_image(
     })
 }
 
-/// The largest size with the shape of `size`, but not more than it, whose sides have up to `side`
-/// pixels and whose pixels take up to `bytes`.
+/// Fit `size` within `side` pixels per axis and `bytes` total. Preserve the aspect ratio and never
+/// upscale.
 pub fn largest(size: (u32, u32), side: u32, bytes: u64) -> (u32, u32) {
     let (w, h) = (f64::from(size.0), f64::from(size.1));
     let by_side = f64::from(side) / w.max(h);
@@ -803,7 +802,7 @@ pub fn largest(size: (u32, u32), side: u32, bytes: u64) -> (u32, u32) {
     (fit(w), fit(h))
 }
 
-/// Chooses what goes behind transparent pixels, so that text in one colour can be read.
+/// Choose a checkerboard that keeps single-color text legible.
 fn board(rgba: &[u8]) -> Option<Board> {
     let (mut clear, mut dark, mut light, mut seen) = (false, 0u64, 0u64, 0u64);
     for pixel in rgba.as_chunks::<4>().0 {

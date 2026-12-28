@@ -30,16 +30,16 @@ find . -mindepth 1 -maxdepth 1 -printf '%Y%f\0'"#;
 #[derive(Clone, Debug, PartialEq)]
 pub struct Found {
     pub path: String,
-    /// The names of the folders in it.
+    /// Subfolder names.
     pub folders: Vec<String>,
-    /// The number of files in it.
+    /// Number of files in this folder.
     pub files: usize,
 }
 
 pub struct Servers {
     hosts: io::Result<Vec<String>>,
     host: Option<String>,
-    /// The folder on screen.
+    /// Current folder.
     shown: Option<Found>,
     /// The folders read so far on this server.
     read: HashMap<String, Found>,
@@ -48,7 +48,7 @@ pub struct Servers {
     message: Option<String>,
     /// ID of the latest request. Ignore responses to earlier requests.
     request: u64,
-    /// Counts the changes of the list.
+    /// List revision counter.
     revision: u64,
     wake: Wake,
     tx: Sender<(u64, Result<Found, String>)>,
@@ -80,7 +80,7 @@ impl Servers {
         servers
     }
 
-    /// The server and the folder on screen.
+    /// Server and folder currently on screen.
     pub fn place(&self) -> Option<(String, String)> {
         Some((self.host.clone()?, self.shown.as_ref()?.path.clone()))
     }
@@ -96,7 +96,7 @@ impl Servers {
         self.go(String::new());
     }
 
-    /// Goes back to the list of servers.
+    /// Return to the server list.
     fn leave(&mut self) {
         self.request += 1;
         self.host = None;
@@ -106,7 +106,7 @@ impl Servers {
         self.path = TextEdit::default();
     }
 
-    /// Reads what `path` names. An empty path is the home folder.
+    /// Read the folder at `path`. An empty path selects the home folder.
     fn go(&mut self, path: String) {
         let Some(host) = self.host.clone() else {
             return;
@@ -131,7 +131,7 @@ impl Servers {
         }
     }
 
-    /// Goes to the path that the user typed, which may start from the folder on screen.
+    /// Open the path the user entered, resolving relative paths from the current folder.
     fn go_to_typed(&mut self) {
         let typed = self.path.text.trim();
         let shown = self.shown.as_ref().map(|s| s.path.as_str());
@@ -188,7 +188,7 @@ impl Servers {
             .map_or(0, |s| s.folders.len() + usize::from(s.path != "/"))
     }
 
-    /// The path and the name of the folder in row `i`.
+    /// Folder path and name for row `i`.
     fn folder(&self, i: usize) -> Option<(String, &str)> {
         let shown = self.shown.as_ref()?;
         let up = usize::from(shown.path != "/");
@@ -291,7 +291,7 @@ impl Servers {
             )
             .virtual_rows_version(("server folders", self.revision, dark));
         let viewport = col()
-            // Each folder starts at its top.
+            // Start at the top of each folder.
             .key(format!("server folder{}", self.revision))
             .w_full()
             .grow(1.0)
@@ -399,7 +399,7 @@ pub fn find(host: &str, path: &str) -> Result<Found, String> {
             _ => {}
         }
     }
-    // Names that start with a dot come last: a home folder has many of them.
+    // List dot-prefixed folders last. Home directories often contain many of them.
     folders.sort_by_cached_key(|f| (f.starts_with('.'), f.to_lowercase()));
     Ok(Found {
         path: path.to_owned(),

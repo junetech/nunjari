@@ -26,13 +26,13 @@ use crate::reference;
 use crate::session::Place;
 use crate::source::{self, Loaded, Location};
 
-/// The name that Rune gives the list of blocks. A short document has none.
+/// Rune key for the block list. Short documents have no list.
 const BLOCKS: &str = "vblocks";
-/// How many places with the selected characters are compared in one text.
+/// Maximum number of candidate matches to compare per text element.
 const MOST_PLACES: usize = 100;
 
 pub struct Rendered {
-    /// The tab it is in.
+    /// ID of the tab showing this document.
     id: u64,
     /// The key of the scrolled element.
     key: String,
@@ -47,16 +47,16 @@ pub struct Rendered {
     /// Remember the top visible block. Use it to restore the scroll position before the heights of
     /// earlier blocks are known.
     top: Option<ScrollAnchor>,
-    /// Set until the blocks exist again and the document has been scrolled to `top`.
+    /// Set until the blocks exist again and the view scrolls to `top`.
     returning: bool,
 }
 
-/// What a link in a document leads to.
+/// Destination of a Markdown link.
 #[derive(Debug, PartialEq)]
 pub enum Target {
     Web,
     File(Location),
-    /// Anything else, which is not opened: it could start another program.
+    /// Ignore other targets because opening them could launch another program.
     Refused,
 }
 
@@ -127,7 +127,7 @@ impl Rendered {
         self.key = format!("{document}-rendered");
     }
 
-    /// Names the list of blocks. Another document beside this one has one too.
+    /// Identify the block list separately for each pane.
     fn blocks(&self) -> String {
         format!("{}/{BLOCKS}", self.key)
     }
@@ -143,8 +143,7 @@ impl Rendered {
         &self.key
     }
 
-    /// The lines of the file that show the selected text, as they follow its path. Empty if they
-    /// are not known.
+    /// Format the source line numbers that follow the path. Return an empty string if unknown.
     pub fn lines(&self, text: &Text, selected: &TextSelection) -> String {
         // As in `view`, so that Rune parses the document once.
         let dialect = Dialect::new().html_as_text(true);
@@ -246,10 +245,10 @@ impl Rendered {
     }
 }
 
-/// How the screen shows a text of the document.
+/// How the view renders a block of text.
 #[derive(Clone, Copy, PartialEq)]
 enum Shape {
-    /// One element has all of it.
+    /// One element contains all the text.
     Whole,
     /// Each line has its own element.
     Lines,
@@ -257,7 +256,7 @@ enum Shape {
     Image,
 }
 
-/// A text of the document: a paragraph, a heading, a code block or a cell of a table.
+/// Text from a paragraph, heading, code block, or table cell.
 struct Leaf<'a> {
     /// The keys that Rune gives to its block and to the blocks around it, such as `b2/i1/b0`.
     at: String,
@@ -265,12 +264,12 @@ struct Leaf<'a> {
     shape: Shape,
 }
 
-/// The first and the last line, counted from 0.
+/// Zero-based first and last line numbers.
 #[derive(Clone, Copy)]
 struct Lines {
     first: usize,
     last: usize,
-    /// Otherwise the lines are those of the whole text, because the place in it is not known.
+    /// If the exact position is unknown, use the lines for the entire text.
     is_exact: bool,
 }
 
@@ -288,7 +287,7 @@ struct Map<'a> {
     preview: &'a html::Preview,
     text: &'a Text,
     leaves: Vec<Leaf<'a>>,
-    /// The same texts in the same order, without those that are not drawn as text.
+    /// Text elements in document order, excluding content rendered as images.
     shown: Shown,
 }
 
@@ -301,8 +300,8 @@ impl Map<'_> {
             self.leaves.iter().position(|l| l.at == at)
         };
         let (from, to) = (leaf(first)?, leaf(last)?);
-        // The selection can start behind the last character of a text, or end before the first one
-        // of another. Rune does not always give the texts between them.
+        // A selection can start just after one text element and end just before another. Rune does
+        // not always report the intervening elements.
         let is_blank = |t: &SelectedText| from < to && t.text().trim().is_empty();
         let start = match is_blank(first) {
             true => (from + 1..=to).find_map(|i| self.whole(i)),
@@ -331,8 +330,7 @@ impl Map<'_> {
         let (part, range) = (selected.text(), selected.range());
         let around = self.lines_of(n, shown, 0..shown.len())?.around();
         let exact = |range| self.lines_of(n, shown, range).or(Some(around));
-        // Offsets on screen count characters that are not in the file, so only the two ends are
-        // the same.
+        // Only the endpoints reliably match because the rendered text includes extra characters.
         if self.leaves[leaf].shape == Shape::Whole {
             if range.start == 0 && shown.starts_with(part) {
                 return exact(0..part.len());
@@ -395,7 +393,7 @@ impl Map<'_> {
     }
 }
 
-/// The characters of a text without white space and without those that Rune puts around inline code.
+/// Strip whitespace and the characters Rune adds around inline code.
 fn visible(text: &str) -> impl Iterator<Item = char> {
     let added = |c: char| matches!(c, '\u{200b}' | '\u{2066}' | '\u{2069}');
     text.chars()

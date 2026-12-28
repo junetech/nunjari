@@ -1,4 +1,4 @@
-//! Tests of a selection dragged past the edge of the window in a PDF.
+//! Test PDF selection when the pointer moves beyond the window.
 
 use std::path::Path;
 use std::sync::mpsc::Receiver;
@@ -10,15 +10,15 @@ use super::tests::{PAGE, copied, on_page, open_pages, press, read_pages};
 use super::*;
 use crate::render::tests::TempDir;
 
-/// Draws the frame that follows input. Then lets up to `seconds` pass on the program's clock
-/// and returns whether the window comes to rest.
+/// Draw the first frame after input. Return true if the window becomes idle within `seconds` of
+/// simulated time.
 fn rests(rt: &mut Runtime<App>, rx: &Receiver<()>, seconds: f64) -> bool {
     let moving = rt.frame(0.0);
     comes_to_rest(rt, rx, moving, seconds)
 }
 
-/// As in the real window, a frame is drawn only when a timer, an animation or a worker thread
-/// asks for it. `moving`: the last frame left an animation running.
+/// As in the app, draw only when a timer, animation, or worker requests a frame. `moving` means an
+/// animation was still running after the last frame.
 fn comes_to_rest(rt: &mut Runtime<App>, rx: &Receiver<()>, mut moving: bool, seconds: f64) -> bool {
     let end = rt.clock + seconds;
     while rt.clock < end {
@@ -54,7 +54,7 @@ fn press_at_the_top(rt: &mut Runtime<App>, rx: &Receiver<()>) {
     assert!(rests(rt, rx, 5.0));
 }
 
-/// Where the pages are, and the farthest they can go.
+/// Current and maximum scroll offsets.
 fn place(rt: &Runtime<App>) -> ((f64, f64), (f64, f64)) {
     let at = rt.scroll_offset_f64("document0").expect("the pages");
     (at, rt.scroll_max_f64("document0").expect("the pages"))
@@ -66,7 +66,7 @@ fn run_poll(rt: &mut Runtime<App>) {
     });
 }
 
-/// How many of the pages have their text selected.
+/// Number of pages with selected text.
 fn selected(rt: &mut Runtime<App>, rx: &Receiver<()>) -> usize {
     while read_pages(&rt.state) < 6 {
         rx.recv_timeout(Duration::from_secs(20)).expect("text");
@@ -89,7 +89,7 @@ fn a_drag_held_past_the_last_page_lets_the_window_rest() {
     // The button is still down.
     assert_eq!(selected(&mut rt, &rx), 6);
 
-    // The pointer goes to the other side.
+    // Reverse the drag direction.
     rt.pointer_move(700.0, -100.0);
     assert!(!rests(&mut rt, &rx, 0.5), "the pages move up");
     assert!(rests(&mut rt, &rx, 30.0), "a timer goes on at the top");
@@ -106,8 +106,8 @@ fn a_drag_held_past_the_last_page_lets_the_window_rest() {
     assert_eq!(selected(&mut rt, &rx), 6);
 }
 
-/// The worker thread draws the last pages before it reads their text, so the text can arrive
-/// long after the pages have stopped.
+/// The worker renders the last pages before extracting their text. The text can arrive well after
+/// scrolling stops.
 #[test]
 fn text_that_arrives_after_the_pages_stop_is_selected() {
     let dir = TempDir::new("drag-late");

@@ -14,23 +14,23 @@ fn info(size: (f32, f32), is_drawing: bool) -> Info {
 fn a_picture_fits_into_the_window() {
     let fit =
         |size, is_drawing, scale| Frame::new(&info(size, is_drawing), None, (824.0, 624.0), scale);
-    // The margins are 12 points, and nothing is left to scroll.
+    // The image fits with 12-point margins and no scrolling.
     let frame = fit((1600.0, 900.0), false, 1.0);
     assert_eq!((frame.size, frame.at), ((800, 450), (12, 87)));
     assert_eq!(frame.content, (824, 624));
     let frame = fit((900.0, 1600.0), false, 1.0);
     assert_eq!(frame.size, (338, 600));
-    // On a display at 150% the window has more pixels, and they are all used.
+    // At 150% scaling the viewport uses all available device pixels.
     assert_eq!(fit((1600.0, 900.0), false, 1.5).size, (1200, 675));
-    // A small image keeps its size: one pixel of it is one pixel of the screen.
+    // Keep a small bitmap at one device pixel per image pixel.
     for scale in [1.0, 1.25, 1.5, 2.0] {
         let frame = fit((100.0, 50.0), false, scale);
         assert_eq!((frame.size, frame.factor), ((100, 50), 1.0));
     }
-    // A drawing has no pixels of its own and fills the window, but not without limit.
+    // Scale an SVG to fit the window up to the zoom limit.
     assert_eq!(fit((400.0, 100.0), true, 1.0).size, (800, 200));
     assert_eq!(fit((16.0, 16.0), true, 1.5).size, (192, 192));
-    // A window without room.
+    // No room for the image.
     let none = Frame::new(&info((9.0, 9.0), false), None, (5.0, 5.0), 1.0);
     assert_eq!(none.size, (1, 1));
 }
@@ -42,7 +42,7 @@ fn a_zoom_of_100_percent_is_defined_by_the_kind_of_picture() {
             let info = info((200.0, 100.0), is_drawing);
             Frame::new(&info, Some(zoom), (400.0, 300.0), scale).size
         };
-        // Pixels of the screen for an image, and points for a drawing.
+        // Bitmaps use device pixels. SVGs use logical points.
         assert_eq!(at(false, 1.0), (200, 100));
         assert_eq!(at(false, 2.0), (400, 200));
         let points = |p: f32| (p * scale).round() as u32;
@@ -88,7 +88,7 @@ fn the_part_on_screen_has_room_around_it() {
         around([0, 0, 800, 600], size, 8192, 32 << 20),
         [0, 0, 1200, 900]
     );
-    // Less room if there is less memory, and none at all if the part is too large already.
+    // Reduce padding as memory runs low. Omit it if the visible region already exceeds the budget.
     assert_eq!(
         around(shown, size, 8192, 1000 * 750 * 4),
         [2900, 1925, 1000, 750]

@@ -1,5 +1,5 @@
-//! References to a part of a document: the path of the file, the place in it, and a short excerpt.
-//! With this text, a program such as an AI agent can find the same part in the file.
+//! A reference gives the file path, location, and a short excerpt.
+//! An AI agent or another program can use it to find the same passage.
 //!
 //! The words in a reference are English in every language of the window.
 
@@ -13,7 +13,7 @@ use crate::language;
 use crate::source::Location;
 use crate::words::Area;
 
-/// The menu item that copies a reference, and the one that copies the text, as Rune names it.
+/// Rune menu identifiers for copying a reference and copying text.
 pub const REFERENCE: &str = "reference";
 pub const COPY: &str = "copy";
 
@@ -23,7 +23,7 @@ const WHOLE: usize = 80;
 const PART: usize = 40;
 /// The size of a page in the unit of the coordinates: they have four decimal places.
 const PAGE: u32 = 10_000;
-/// With more ranges or files than this, only the first two and the last are listed.
+/// Above this limit, list only the first two ranges or files and the last one.
 const LISTED: usize = 3;
 
 pub static SHORTCUT: LazyLock<Shortcut> =
@@ -67,7 +67,7 @@ pub fn path<'a>(
         .ok_or_else(|| language::path_not_written().to_owned())
 }
 
-/// The absolute path with `/` between its parts. `None` if it is not valid Unicode.
+/// Absolute path with `/` separators, or `None` for invalid Unicode.
 fn written(at: &Location) -> Option<String> {
     match at {
         Location::Local(path) => path.to_str().map(|p| p.replace('\\', "/")),
@@ -99,7 +99,7 @@ fn below(file: &Location, folder: &Location) -> Option<String> {
     (!rest.is_empty()).then_some(rest)
 }
 
-/// The place and the excerpt, as they follow the path. `label` names the excerpt.
+/// Location and excerpt after the file path. `label` identifies the excerpt.
 pub fn with_excerpt(place: String, label: &str, selected: &str) -> String {
     match excerpt(selected) {
         Some(excerpt) => format!("{place}\n{label}: {excerpt}"),
@@ -152,14 +152,14 @@ pub fn span(first: usize, last: usize) -> String {
     }
 }
 
-/// The part of `text` between white space at both ends.
+/// Trim leading and trailing whitespace from `text`.
 pub fn trimmed(text: &str) -> Range<usize> {
     let start = text.len() - text.trim_start().len();
     start..start + text.trim().len()
 }
 
-/// The line numbers of `range` as they follow the path. Empty if other programs can number the
-/// lines of this file in another way.
+/// Format line numbers for `range` after the path. Omit them if programs can disagree on line
+/// numbering.
 pub fn lines(text: &Text, range: Range<usize>) -> String {
     if text.has_lone_cr {
         return String::new();
@@ -200,7 +200,7 @@ pub fn ranges(lines: &[u32]) -> String {
     shortened(ranges.collect(), |_| "…".to_owned()).join(",")
 }
 
-/// The first two and the last of many entries. `rest` says how many are left out.
+/// Keep the first two entries and the last. `rest` counts the omitted entries.
 pub fn shortened(mut entries: Vec<String>, rest: impl Fn(usize) -> String) -> Vec<String> {
     let out = entries.len().saturating_sub(LISTED);
     if out > 0 {
@@ -209,7 +209,7 @@ pub fn shortened(mut entries: Vec<String>, rest: impl Fn(usize) -> String) -> Ve
     entries
 }
 
-/// Pages, counted from 0, with a part of each, as they follow the path.
+/// Zero-based page numbers and selected areas following the file path.
 pub fn on_pages(places: &[(usize, Option<Area>)]) -> String {
     let place = |&(page, area): &(usize, Option<Area>)| {
         let page = page + 1;

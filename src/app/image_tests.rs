@@ -1,4 +1,4 @@
-//! Images in the window: opening, zooming, moving, and the two views of an SVG file.
+//! Test image loading, zoom, panning, and switching between SVG source and preview.
 
 use std::path::Path;
 use std::sync::mpsc::Receiver;
@@ -27,7 +27,7 @@ fn begin_with(dir: &TempDir, names: &[&str]) -> (Runtime<App>, Receiver<()>) {
     begin(&dir.0.join("session.json"), paths)
 }
 
-/// Draws the window and handles events until `done`.
+/// Render frames and process events until `done`.
 fn wait(rt: &mut Runtime<App>, rx: &Receiver<()>, done: impl Fn(&mut App) -> bool) {
     rt.frame(0.1);
     while !done(&mut rt.state) {
@@ -39,7 +39,7 @@ fn wait(rt: &mut Runtime<App>, rx: &Receiver<()>, done: impl Fn(&mut App) -> boo
     }
 }
 
-/// Waits until all pictures on screen are drawn and nothing more happens for a while.
+/// Wait for all visible images to render and the window to become idle.
 fn rest(rt: &mut Runtime<App>, rx: &Receiver<()>) {
     loop {
         wait(rt, rx, |s| {
@@ -70,7 +70,7 @@ fn zoom(rt: &mut Runtime<App>) -> Option<f32> {
     shown(&mut rt.state).view_place().zoom
 }
 
-/// The size of the pixels for the whole picture, and whether there is also a part.
+/// Pixel dimensions of the full image and whether a separate region is available.
 fn pixels(rt: &mut Runtime<App>) -> ((u32, u32), bool) {
     let (_, _, [whole, part]) = shown(&mut rt.state).state();
     match whole.unwrap().area {
@@ -110,7 +110,7 @@ fn an_image_opens_fitted_and_zooms_around_the_pointer() {
     rest(&mut rt, &rx);
     assert_eq!(pixels(&mut rt), ((1800, 900), false));
 
-    // A drag moves the picture, and not beyond its margin.
+    // Dragging pans the image within its margins.
     let before = picture(&rt, "그림 1.PNG");
     rt.pointer_move(400.0, 300.0);
     rt.pointer_down(400.0, 300.0);
@@ -141,7 +141,7 @@ fn an_image_opens_fitted_and_zooms_around_the_pointer() {
 #[test]
 fn a_large_image_keeps_only_a_small_one_and_the_part_on_screen() {
     let dir = TempDir::new("large image");
-    // All pixels would need 41 MiB.
+    // The full image needs 41 MiB at this resolution.
     write(&dir.0.join("a.png"), 4500, 2400);
     let (mut rt, rx) = begin_with(&dir, &["a.png"]);
     rest(&mut rt, &rx);
@@ -158,7 +158,7 @@ fn a_large_image_keeps_only_a_small_one_and_the_part_on_screen() {
     };
     let before = part(&mut rt);
     assert!(before[2] < 2000 && before[3] < 1500, "{before:?}");
-    // A short way needs no new pixels.
+    // A short pan reuses the cached pixels.
     rt.wheel(400.0, 300.0, -100.0);
     rest(&mut rt, &rx);
     assert_eq!(part(&mut rt), before);
@@ -177,7 +177,7 @@ fn an_image_is_drawn_again_only_after_a_change() {
     rest(&mut rt, &rx);
     assert!(rx.recv_timeout(Duration::from_millis(500)).is_err());
 
-    // Written in place, and then by a program that replaces the file.
+    // Test both an in-place write and a file replacement.
     write(&path, 200, 300);
     wait(&mut rt, &rx, |s| {
         s.here().shown().is_some_and(is_size((200.0, 300.0)))
@@ -190,7 +190,7 @@ fn an_image_is_drawn_again_only_after_a_change() {
     });
     std::fs::remove_file(&path).unwrap();
     rest(&mut rt, &rx);
-    // The picture stays while the file is missing.
+    // Keep the previous image visible while the file is missing.
     assert_eq!(pixels(&mut rt).0, (120, 90));
     write(&path, 50, 40);
     wait(&mut rt, &rx, |s| {
@@ -212,7 +212,7 @@ fn hidden_images_hold_no_pixels() {
     std::fs::write(dir.0.join("b.gif"), files::gif(2)).unwrap();
     let (mut rt, rx) = begin_with(&dir, &["a.png", "b.gif"]);
     rest(&mut rt, &rx);
-    // The first tab has never been on screen.
+    // The first tab has never been visible.
     let viewers = |s: &App| -> Vec<Option<bool>> {
         let drawn = |t: &Tab| match &t.viewer {
             Some(Viewer::Image(i)) => Some(i.is_drawn()),
@@ -224,7 +224,7 @@ fn hidden_images_hold_no_pixels() {
     rt.update(|s, tx| s.activate(0, 0, tx));
     rest(&mut rt, &rx);
     assert_eq!(viewers(&rt.state), [Some(true), Some(false)]);
-    // Quickly there and back: what arrives late does not get into the other tab.
+    // Switch tabs twice in quick succession. Late results must stay in the original tab.
     for i in [1, 0, 1, 0, 1] {
         rt.update(|s, tx| s.activate(0, i, tx));
         rt.frame(0.1);
@@ -250,20 +250,20 @@ fn an_svg_file_has_a_picture_and_a_source() {
     let before = shown(&mut rt.state).view_place();
     assert!(before.zoom.is_some());
 
-    // Searching leads to the source, as in Markdown.
+    // Search switches to source view, as in Markdown.
     press(&mut rt, Key::Command('f'));
     let id = rt.state.here().shown().unwrap().id;
     assert!(rt.state.image_in(id).is_none());
     assert!(rt.state.text_in(id).unwrap().is_searching());
     rest(&mut rt, &rx);
-    // The size of the text changes there, and not the zoom of the picture.
+    // Zooming in source view changes the font size without affecting the preview.
     press(&mut rt, Key::Command('='));
     rt.click_by_role("button", "그림으로 보기");
     rest(&mut rt, &rx);
     assert_eq!(shown(&mut rt.state).view_place(), before);
     assert!(shown(&mut rt.state).is_drawn());
 
-    // Damaged: the source is still there.
+    // The source remains accessible even if the SVG is malformed.
     std::fs::write(&path, "<svg><g>\n").unwrap();
     wait(&mut rt, &rx, |s| shown(s).state().1.is_some());
     rt.click_by_role("button", "원문 보기");
@@ -323,7 +323,7 @@ fn a_new_start_shows_pictures_as_they_were() {
     let (mut rt, rx) = begin_with(&dir, &[]);
     rest(&mut rt, &rx);
     let id = rt.state.here().shown().unwrap().id;
-    // The source of the drawing was on screen.
+    // The tab was in SVG source view.
     assert!(rt.state.image_in(id).is_none());
     assert_eq!(rt.state.text_in(id).unwrap().lines(), 2);
     rt.update(|s, tx| s.activate(0, 1, tx));
@@ -346,10 +346,10 @@ fn a_larger_window_does_not_lose_the_place() {
     rest(&mut rt, &rx);
     let place = shown(&mut rt.state).view_place();
     let before = picture(&rt, "a.png");
-    // The whole height fits into the larger window, where the picture can be moved sideways.
+    // The larger window fits the full image height but still allows horizontal panning.
     let resize = |rt: &mut Runtime<App>, height: f32| {
         rt.set_viewport((900.0, height), 1.0);
-        // The first frame tells the picture about the new size.
+        // The first frame updates the viewport size.
         rt.frame(0.1);
         rest(rt, &rx);
     };

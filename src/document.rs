@@ -12,14 +12,13 @@ use crate::source::{self, Loaded, Location, RETRY, SETTLE, Stamp};
 /// A larger file opens only after the user agrees.
 pub const LARGE: u64 = 10_000_000;
 
-/// The text and the byte offset of each line start. Only a newline character (\n) starts a new
-/// line.
+/// Text and byte offsets of line starts. Only a newline character (\n) starts a new line.
 #[derive(Debug, PartialEq)]
 pub struct Text {
     pub body: String,
     starts: Vec<usize>,
-    /// The file has a carriage return that is not part of `\r\n`. Programs disagree on whether it
-    /// ends a line, so they number the lines of this file in different ways.
+    /// A standalone carriage return outside a `\r\n` pair. Programs disagree on whether it ends a
+    /// line, so their line numbers can differ.
     pub has_lone_cr: bool,
 }
 
@@ -74,7 +73,7 @@ impl Text {
         self.starts.partition_point(|&s| s <= byte) - 1
     }
 
-    /// How many lines at the start and at the end are the same in `other`.
+    /// Number of matching lines at the start and end of this document and `other`.
     pub fn common(&self, other: &Text) -> (usize, usize) {
         let most = self.count().min(other.count());
         let start = (0..most)
@@ -86,7 +85,7 @@ impl Text {
         (start, end)
     }
 
-    /// The part between two positions, each a line and a byte offset in it.
+    /// Text between two positions, each given as a line and a byte offset within it.
     pub fn part(&self, from: (usize, usize), to: (usize, usize)) -> Option<std::ops::Range<usize>> {
         let at = |(line, byte): (usize, usize)| {
             (line < self.count()).then(|| {
@@ -140,11 +139,11 @@ pub fn without_tabs(line: &str) -> Cow<'_, str> {
 
 pub enum Event {
     Loaded(Arc<Text>),
-    /// Highlights for each line of the text loaded last.
+    /// Line highlights for the most recently loaded text.
     Colours(Vec<Vec<Highlight>>),
-    /// The file has no text to show, and this says why.
+    /// Reason the viewer cannot display the file as text.
     Notice(&'static str),
-    /// The file has this many bytes, more than [`LARGE`].
+    /// File size in bytes, above the [`LARGE`] threshold.
     Large(u64),
     /// The read failed. Keep the previously loaded text available.
     Failed(String),
@@ -162,8 +161,8 @@ pub struct Loader {
 }
 
 impl Loader {
-    /// Starts the thread and loads a file. `wake` is called after each event. Without `colours`
-    /// the text comes without syntax highlighting until [`Self::colour`].
+    /// Start the worker and load the file. Call `wake` after each event. If `colours` is false,
+    /// defer syntax highlighting until [`Self::colour`].
     pub fn start(
         at: Location,
         colours: bool,
@@ -190,7 +189,7 @@ impl Loader {
         self.commands.send(Command::Reload).ok();
     }
 
-    /// Computes syntax highlighting from now on.
+    /// Enable syntax highlighting for this and subsequent loads.
     pub fn colour(&self) {
         self.commands.send(Command::Colour).ok();
     }
@@ -205,7 +204,7 @@ impl Loader {
     }
 }
 
-/// Ends when the window has gone.
+/// Stop when the window closes.
 fn run(
     at: &Location,
     mut coloured: bool,

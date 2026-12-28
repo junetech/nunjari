@@ -1,4 +1,4 @@
-//! Discover PDFs only on a forward jump that no open PDF can answer.
+//! Look for PDFs on a forward jump only if no open PDF maps the source line.
 //!
 //! A PDF named after the source is checked alone first. Only when it does not map the line are the
 //! PDFs in the folder of the source and its ancestors listed.
@@ -95,8 +95,7 @@ struct Candidates {
     too_many: bool,
 }
 
-/// List the PDFs that have SyncTeX data. If `alone`, return only the one named after the source when
-/// there is one.
+/// List PDFs with SyncTeX data. If `alone` and a PDF matches the source name, return only that PDF.
 fn candidates(
     source: &Location,
     dirs: &[Location],

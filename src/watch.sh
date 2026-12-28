@@ -1,5 +1,4 @@
-# $1 contains the Python script. The remaining arguments are file paths. Stop when standard input
-# closes.
+# $1 is the Python script. The remaining arguments are file paths. Stop when stdin closes.
 program=$1
 shift
 poll=

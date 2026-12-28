@@ -1,18 +1,18 @@
-//! Splits SVG files into tags and text, and style sheets into declarations. The parts together are
-//! the whole file, so that unchanged parts can be written back as they were.
+//! Split SVG into tags and text, and CSS into declarations. Preserve every byte so unchanged spans
+//! pass through verbatim.
 //!
-//! A file with errors ends in one part with the rest of it. The renderer tells what is wrong.
+//! On a parse error, keep the remaining input as one token and let the renderer report the error.
 
 use std::ops::Range;
 
-/// The start of an element.
+/// Opening tag.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Tag<'a> {
-    /// With the prefix of its namespace.
+    /// Element name including the namespace prefix.
     pub name: &'a str,
-    /// Everything between the name and the end of the tag.
+    /// Text between the element name and the end of the tag.
     pub attributes: &'a str,
-    /// It ends with `/>`.
+    /// Whether the tag ends with `/>`.
     pub is_empty: bool,
 }
 
@@ -25,7 +25,7 @@ impl<'a> Tag<'a> {
         prefix(self.name)
     }
 
-    /// The value of an attribute, whatever the prefix of its name is.
+    /// Look up an attribute by its local name, ignoring namespace prefixes.
     pub fn attribute(&self, name: &str) -> Option<&'a str> {
         attributes(self.attributes)
             .find(|a| local(a.0) == name)
@@ -33,12 +33,12 @@ impl<'a> Tag<'a> {
     }
 }
 
-/// A name without the prefix of its namespace.
+/// Local name without the namespace prefix.
 pub fn local(name: &str) -> &str {
     name.rsplit(':').next().unwrap_or(name)
 }
 
-/// The prefix of a name such as `svg:text`, with its colon.
+/// Namespace prefix including the colon, such as `svg:` in `svg:text`.
 pub fn prefix(name: &str) -> &str {
     &name[..name.len() - local(name).len()]
 }
@@ -68,7 +68,7 @@ impl<'a> Token<'a> {
     }
 }
 
-/// The first part of `text` and its length.
+/// First token in `text` and its length.
 fn first(text: &str) -> Option<(Token<'_>, usize)> {
     if !text.starts_with('<') {
         let end = text.find('<').unwrap_or(text.len());
@@ -112,8 +112,8 @@ fn first(text: &str) -> Option<(Token<'_>, usize)> {
     ))
 }
 
-/// The end of a tag, after its `>`. Values in quotes can have that character. The document type
-/// can also have declarations in brackets.
+/// Find the end of a tag. Skip `>` inside quoted values and bracketed declarations in a document
+/// type.
 fn end_of(text: &str, is_type: bool) -> Option<usize> {
     let mut quote = None;
     let mut brackets = 0usize;
@@ -131,7 +131,7 @@ fn end_of(text: &str, is_type: bool) -> Option<usize> {
     None
 }
 
-/// The names and values of attributes, and where each value is.
+/// Attribute names, values, and positions of the values.
 pub fn attributes(text: &str) -> impl Iterator<Item = (&str, &str, Range<usize>)> {
     let mut at = 0;
     std::iter::from_fn(move || {
@@ -146,8 +146,7 @@ pub fn attributes(text: &str) -> impl Iterator<Item = (&str, &str, Range<usize>)
     })
 }
 
-/// Calls `change` with the name and the value of each CSS declaration, and returns the CSS with
-/// the declarations that it changed.
+/// Call `change` with each CSS property name and value. Return the CSS with the requested changes.
 pub fn declarations(css: &str, mut change: impl FnMut(&str, &str) -> Option<String>) -> String {
     let mut out = String::with_capacity(css.len());
     let mut start = 0;
@@ -167,7 +166,7 @@ pub fn declarations(css: &str, mut change: impl FnMut(&str, &str) -> Option<Stri
             (None, Some(b'/')) if bytes.get(i + 1) == Some(&b'*') => {
                 let end = css[i + 2..].find("*/").map(|e| i + 2 + e + 2);
                 i = end.unwrap_or(bytes.len());
-                // A comment before a declaration is not a part of its name.
+                // Exclude leading comments from property names.
                 if colon.is_none() {
                     start = i;
                 }
@@ -176,7 +175,7 @@ pub fn declarations(css: &str, mut change: impl FnMut(&str, &str) -> Option<Stri
             (None, Some(b @ (b'"' | b'\''))) => quote = Some(b),
             (None, Some(b'{')) => (start, colon) = (i + 1, None),
             (None, Some(b':')) if colon.is_none() => colon = Some(i),
-            // `&quot;` in an attribute is a quotation mark, and its semicolon ends nothing.
+            // The semicolon in `&quot;` ends the entity, not the declaration.
             (None, Some(b';')) if ends_entity(&css[start..i]) => {}
             (None, Some(b';' | b'}') | None) | (Some(_), None) => {
                 if let Some(colon) = colon.take() {
@@ -198,7 +197,7 @@ pub fn declarations(css: &str, mut change: impl FnMut(&str, &str) -> Option<Stri
     out
 }
 
-/// Whether the text ends in a character reference that lacks its semicolon.
+/// Whether the text ends with a character reference missing its semicolon.
 fn ends_entity(text: &str) -> bool {
     let start = text.rfind('&').map(|at| &text[at + 1..]);
     start.is_some_and(|name| {
@@ -207,8 +206,8 @@ fn ends_entity(text: &str) -> bool {
     })
 }
 
-/// The characters of text, each with the way to write it. An unknown entity counts as a space, so
-/// that no font is needed for it.
+/// Pair each character with its original spelling. Treat unknown entities as spaces so they require
+/// no font lookup.
 pub fn units(raw: &str, is_data: bool) -> impl Iterator<Item = (char, String)> {
     let mut rest = raw;
     std::iter::from_fn(move || {
@@ -278,7 +277,7 @@ mod tests {
                 Token::Close("svg"),
             ]
         );
-        // A file that is still being written.
+        // Simulate a partial write.
         for end in 0..file.len() {
             let _ = Token::all(&file[..end]).count();
         }

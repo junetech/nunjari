@@ -18,7 +18,7 @@ def watch(d):
     if wd >= 0:
         dirs[wd] = d
     elif ctypes.get_errno() in (errno.ENOSPC, errno.EMFILE, errno.ENOMEM):
-        # The limit of the server is reached.
+        # The server hit a resource limit.
         say("off")
         sys.exit()
 
@@ -32,7 +32,7 @@ def ignored(paths):
         known.update((p, os.fsencode(p) in hits) for p in new)
     return {p for p in paths if known[p]}
 
-# Watch folders and the folders below them, except ignored folders and other repositories.
+# Watch subdirectories recursively, skipping ignored folders and other repositories.
 def watch_all(level):
     while level:
         below = []
@@ -54,7 +54,7 @@ def forget(d):
             libc.inotify_rm_watch(fd, wd)
             del dirs[wd]
 
-# Whether the events may change the output of Git.
+# Whether these events can affect Git output.
 def matters(buf):
     paths, new, changed, again = [], [], False, False
     i = 0

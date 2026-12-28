@@ -28,7 +28,7 @@ enum Source {
 }
 
 impl Watch {
-    /// `wake` is called when the file may have changed, once until [`Self::take`].
+    /// Call `wake` on the first possible change after each [`Self::take`].
     pub fn start(at: &Location, wake: impl Fn() + Send + 'static) -> rune_fs_watch::Result<Self> {
         let changed = Arc::new(AtomicBool::new(false));
         let flag = changed.clone();
@@ -49,7 +49,7 @@ impl Watch {
         })
     }
 
-    /// Whether [`Self::take`] will say that the file may have changed.
+    /// Whether [`Self::take`] would report a possible change.
     pub fn changed(&self) -> bool {
         self.changed.load(Ordering::Acquire)
     }
@@ -60,7 +60,7 @@ impl Watch {
     }
 }
 
-/// Watches the folder of a file, so that an editor may replace the file with a new one.
+/// Watch the parent directory so the watcher also detects file replacements.
 fn local(path: &Path, changed: impl Fn() + Send + 'static) -> rune_fs_watch::Result<Watcher> {
     let name = path.file_name().map(|n| n.to_string_lossy().to_lowercase());
     let mut watcher = Watcher::new(move |event: rune_fs_watch::Result<WatchEvent>| {
@@ -105,12 +105,12 @@ struct Screen {
     /// Whether each open window is on screen.
     windows: BTreeMap<u64, bool>,
     next_id: u64,
-    /// Time when the last window left the screen.
+    /// Time when the last visible window became hidden.
     hidden: Option<Instant>,
 }
 
 impl Screen {
-    /// Return how long all windows were hidden if one is on screen again.
+    /// When a window becomes visible again, return how long all windows were hidden.
     fn update(&mut self) -> Option<Duration> {
         let hidden = !self.windows.is_empty() && self.windows.values().all(|visible| !visible);
         if !hidden {
@@ -121,7 +121,7 @@ impl Screen {
     }
 }
 
-/// A window that shows watched files. Dropping it means that the window is closed.
+/// Track visibility until the window closes and drops this handle.
 pub struct Window(u64);
 
 impl Default for Window {
@@ -133,7 +133,7 @@ impl Default for Window {
 }
 
 impl Window {
-    /// Tells whether the window is on screen.
+    /// Report whether this window is visible.
     pub fn set_visible(&self, visible: bool) {
         let mut screen = lock(&SCREEN);
         if screen.windows.insert(self.0, visible) != Some(visible) {
@@ -164,7 +164,7 @@ struct Server {
 struct State {
     files: BTreeMap<u64, File>,
     next_id: u64,
-    /// Counts the changes of `files`, and the other reasons to connect again.
+    /// Count changes to `files` and other events that require a new connection.
     version: u64,
     /// ID of the current or most recent connection.
     connection: u64,
@@ -187,7 +187,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Continue watching after all windows were hidden for this long.
+/// Resume watching after all windows were hidden for the given duration.
 fn seen_again(hidden: Option<Duration>) {
     let Some(hidden) = hidden else { return };
     let long = hidden > LONGEST_WAIT;
@@ -209,7 +209,7 @@ impl Registration {
             .or_insert_with(|| {
                 let server = Arc::new(Server::default());
                 let (thread, host) = (server.clone(), host.to_owned());
-                // Without the thread the file is still read once.
+                // If the thread fails to start, the initial read still works.
                 let _ = std::thread::Builder::new()
                     .name("watch".into())
                     .spawn(move || thread.run(&host));
@@ -250,7 +250,7 @@ impl Server {
         self.changed.wait(state).unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Keeps a connection while there are files to watch. Sleeps the rest of the time.
+    /// Keep the connection open while watching files. Sleep otherwise.
     fn run(self: Arc<Self>, host: &str) {
         let mut wait = Duration::from_secs(1);
         loop {
@@ -300,7 +300,7 @@ impl Server {
         }
     }
 
-    /// Starts `ssh` and a thread that reads what it reports.
+    /// Start `ssh` and a thread to read its output.
     fn connect(
         self: &Arc<Self>,
         host: &str,

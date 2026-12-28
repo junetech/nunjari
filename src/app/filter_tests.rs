@@ -156,7 +156,7 @@ fn a_search_without_a_match_can_go_on_in_all_files() {
     let dir = TempDir::new("offer");
     let (mut rt, rx) = open(&dir);
     press(&mut rt, Key::Command('p'));
-    // While the list is read, no match is not an answer yet.
+    // Wait for the file list before reporting no matches.
     type_text(&mut rt, "debug");
     assert!(shows(&rt, language::reading_files()));
     assert!(!has(&rt, language::search_all_files()));
@@ -169,7 +169,7 @@ fn a_search_without_a_match_can_go_on_in_all_files() {
     until(&mut rt, &rx, all_searched);
     assert_eq!(query(&rt), "debug");
     assert!(found(&rt, "output/run 01/debug.log"));
-    // All files have been searched, so there is nothing to offer.
+    // The search covered all files, so there is no wider search to offer.
     type_text(&mut rt, "zzz");
     assert!(shows(&rt, language::no_such_file()));
     assert!(!has(&rt, language::search_all_files()));
@@ -180,7 +180,7 @@ fn a_search_without_a_match_can_go_on_in_all_files() {
     until(&mut rt, &rx, loaded);
     assert_eq!(names(&rt.state), ["debug.log"]);
 
-    // The tab stays when the rules hide its file again, and only the tab is stored.
+    // Reapplying the filters keeps the tab open. Only the tab persists.
     press_filter(&mut rt, 0);
     assert!(!rt.state.folder().unwrap().shows_all());
     assert_eq!(names(&rt.state), ["debug.log"]);
@@ -222,7 +222,7 @@ fn the_choice_lasts_until_another_folder_is_opened() {
     let all = |rt: &Runtime<App>| rt.state.folder().unwrap().shows_all();
     press_filter(&mut rt, 0);
     until(&mut rt, &rx, all_read);
-    // The changes have no such filter, so its button is not there.
+    // The changes view has no file filter button.
     rt.click_by_role("button", language::changed_files());
     for _ in 0..4 {
         rt.frame(0.1);
@@ -239,7 +239,7 @@ fn the_choice_lasts_until_another_folder_is_opened() {
     rt.update(|s, tx| s.open_folder(repo, tx));
     until(&mut rt, &rx, is_git);
     assert!(!all(&rt) && has(&rt, "paper.pdf") && !has(&rt, "paper.aux"));
-    // Without Git there is nothing to choose, in the tree or in the finder.
+    // Outside Git, neither the tree nor the finder has a filter button.
     let plain = Location::Local(dir.0.clone());
     rt.update(|s, tx| s.open_folder(plain, tx));
     until(&mut rt, &rx, |s| !s.folder().unwrap().rows().is_empty());
@@ -250,7 +250,7 @@ fn the_choice_lasts_until_another_folder_is_opened() {
     assert!(shows(&rt, language::no_such_file()));
     assert!(filters(&rt).is_empty() && !has(&rt, language::search_all_files()));
     press(&mut rt, Key::Escape);
-    // Nor in the picker of fonts, which shares its code with the finder.
+    // The font picker shares the finder code but has no filter button.
     choose_look(&mut rt, TEXT_FONT);
     assert!(rt.state.choice().is_some() && filters(&rt).is_empty());
 }
@@ -340,7 +340,7 @@ fn the_tree_stays_in_place_when_rows_come_and_go() {
         assert!(!has(&rt, "a27.pdf"));
         assert_eq!(place(&mut rt, "a26.tex"), before);
     }
-    // If the first row goes, the next one that stays keeps its place.
+    // If the first row disappears, the next surviving row stays in place.
     press_filter(&mut rt, 0);
     until(&mut rt, &rx, all_read);
     rt.update(|_, tx| tx.scroll_to_y(TREE, 61.0 * ROW));
@@ -355,7 +355,7 @@ fn the_tree_stays_in_place_when_rows_come_and_go() {
     assert_eq!(place(&mut rt, ".github"), BAR);
 }
 
-/// So does the selected match, when others come in above it.
+/// The selected match also stays in place when new rows appear above it.
 #[test]
 fn the_selected_match_stays_in_place() {
     let dir = TempDir::new("match place");
@@ -407,7 +407,7 @@ fn the_best_match_is_on_screen_after_typing() {
     let root = dir.0.join("repo");
     std::fs::create_dir_all(root.join("lx")).unwrap();
     project(&root);
-    // The file that is first for "l" comes after the others for "lo".
+    // The top match for "l" ranks lower for "lo".
     std::fs::write(root.join("l_o"), "").unwrap();
     for i in 0..60 {
         std::fs::write(root.join(format!("lx/x{i:02}lo")), "").unwrap();
@@ -427,7 +427,7 @@ fn the_best_match_is_on_screen_after_typing() {
     }
 }
 
-/// A folder with many files below it is not searched until the finder needs it.
+/// Defer the recursive search until the finder needs it.
 #[test]
 fn showing_all_files_reads_one_folder() {
     let dir = TempDir::new("many");
@@ -469,7 +469,7 @@ fn f5_reads_the_list_on_the_left_again() {
     assert_eq!(requests(&rt), before + 1);
     until(&mut rt, &rx, |s| !s.changes().unwrap().waiting());
 
-    // This key has no meaning.
+    // F8 no longer triggers an action.
     let mut is_used = true;
     rt.update(|s, tx| is_used = on_key(s, &Key::Function(8).into(), tx));
     assert!(!is_used);

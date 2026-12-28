@@ -4,11 +4,11 @@ use super::*;
 use crate::render::tests::TempDir;
 use crate::svg::tests::{JPEG, PNG, svg};
 
-/// Files of one kind each. They are made here, because the repository holds no images for tests.
+/// Generate samples of each format here to avoid storing test images in the repository.
 pub mod files {
     use super::*;
 
-    /// Red on the left and blue on the right, or transparent in place of blue.
+    /// Red on the left, blue or transparent on the right.
     pub fn halves(w: u32, h: u32, is_clear: bool) -> Vec<u8> {
         let right = if is_clear { [0; 4] } else { [0, 0, 255, 255] };
         let pixel = |i: u32| {
@@ -58,7 +58,7 @@ pub mod files {
         [&length[..], &body, &crc(&body).to_be_bytes()].concat()
     }
 
-    /// The chunks of a PNG file: names and contents.
+    /// PNG chunk names and contents.
     fn chunks(png: &[u8]) -> Vec<(&[u8], &[u8])> {
         let mut rest = &png[8..];
         let mut all = Vec::new();
@@ -70,7 +70,7 @@ pub mod files {
         all
     }
 
-    /// Two frames: the first one is `png`, and the second one has another size.
+    /// Two frames. The first uses `png`, and the second has different dimensions.
     pub fn apng(w: u32, h: u32) -> Vec<u8> {
         let first = png(w, h);
         let data = |png: &[u8]| -> Vec<u8> {
@@ -134,7 +134,7 @@ pub mod files {
         file.extend(b"\x21\xFF\x0BNETSCAPE2.0\x03\x01\0\0\0");
         for frame in 0..frames {
             file.extend(b"\x21\xF9\x04\x04\x05\0\0\0\x2C\0\0\0\0\x10\0\x08\0\0\x02");
-            // Codes of three bits. A clear code before every pair keeps them at this length.
+            // Insert a clear code before each pair to keep the codes three bits wide.
             let mut bits: Vec<bool> = Vec::new();
             let mut code = |c: usize| bits.extend((0..3).map(|i| c >> i & 1 == 1));
             for _ in 0..64 {
@@ -153,7 +153,7 @@ pub mod files {
         file
     }
 
-    /// Icons of several sizes. `kind` is 1 for an icon and 2 for a cursor.
+    /// Icons at several sizes. Use `kind` 1 for icons and 2 for cursors.
     pub fn ico(kind: u8, sizes: &[u32]) -> Vec<u8> {
         let mut file = vec![0, 0, kind, 0, sizes.len() as u8, 0];
         let images: Vec<Vec<u8>> = sizes.iter().map(|&s| png(s, s)).collect();
@@ -189,7 +189,7 @@ pub mod files {
         "UklGRoQAAABXRUJQVlA4WAoAAAACAAAADwAABwAAQU5JTQYAAAAAAAAAAABBTk1GKAAAAAAAAAAAAA8AAAcAAGQAAAJWUDhMDwAAAC8PwAEABxD9j/4HIqL/AQBBTk1GKAAAAAAAAAAAAA8AAAcAAGQAAABWUDhMDwAAAC8PwAEABxDR//4HIqL/AQA=",
     ];
 
-    /// A JPEG image of 16 × 8 pixels that is stored with this EXIF orientation.
+    /// A 16 × 8 JPEG with the specified EXIF orientation.
     pub fn turned(orientation: u8) -> Vec<u8> {
         let jpeg = base64(JPEG);
         let mut exif = b"Exif\0\0MM\0\x2A\0\0\0\x08\0\x01\x01\x12\0\x03\0\0\0\x01\0".to_vec();
@@ -223,7 +223,7 @@ fn is_blue(pixel: &[u8]) -> bool {
     pixel[0] < 90 && pixel[1] < 90 && pixel[2] > 180 && pixel[3] == 255
 }
 
-/// The size, and the first and the last pixel.
+/// Dimensions and colors of the first and last pixels.
 fn read(data: &[u8]) -> ((u32, u32), Vec<u8>, Vec<u8>) {
     let size = size_of(data).unwrap();
     let (w, h, rgba) = decode(data, (u32::MAX, u32::MAX)).unwrap();
@@ -302,7 +302,7 @@ fn reduces_to_the_size_on_screen() {
 
 #[test]
 fn refuses_images_that_need_too_much_memory() {
-    // The header is enough to know.
+    // The header alone gives the dimensions.
     let header = |w: u32, h: u32| {
         let mut png = files::png(2, 2);
         png[16..20].copy_from_slice(&w.to_be_bytes());
@@ -331,12 +331,12 @@ fn a_part_is_cut_out_of_the_image() {
     assert_eq!((image.width, image.height), (20, 5));
     assert_eq!(image.at, [0.4, 0.2, 0.2, 0.1]);
     assert!(is_red(&image.rgba[9 * 4..]) && is_blue(&image.rgba[10 * 4..]));
-    // Zoomed in, whole pixels of the image are used.
+    // At high zoom, use the original bitmap pixels.
     let image = part((1000, 500), [495, 0, 9, 11]);
     assert_eq!((image.width, image.height), (2, 2));
     assert_eq!(image.at, [0.49, 0.0, 0.02, 0.04]);
     assert!(is_red(&image.rgba) && is_blue(&image.rgba[4..]));
-    // Zoomed out, the image is reduced first.
+    // At low zoom, downsample before cropping.
     let image = part((50, 25), [20, 5, 10, 5]);
     assert_eq!((image.width, image.height), (10, 5));
     assert!(is_red(&image.rgba[4 * 4..]) && is_blue(&image.rgba[5 * 4..]));
@@ -415,7 +415,7 @@ impl Reader {
         }
     }
 
-    /// Asks for the whole picture and waits for it.
+    /// Request the full image and wait for it to render.
     fn draw(&self, version: u64, w: u32, h: u32) -> Image {
         let area = Area::Whole(w, h);
         self.decoder.set_jobs(vec![Job { version, area }], true);
@@ -445,7 +445,7 @@ fn reads_a_file_again_when_it_changes() {
     reader.decoder.reload();
     assert!(matches!(reader.next(), Event::Same));
 
-    // Another size. The pixels come at once, within the same longer side.
+    // The replacement has different dimensions. Its initial render uses the previous longest side.
     std::fs::write(&path, files::bmp(30, 60)).unwrap();
     reader.decoder.reload();
     let Event::Loaded(info, Some(image)) = reader.next() else {
@@ -454,7 +454,7 @@ fn reads_a_file_again_when_it_changes() {
     assert_eq!((info.version, info.size), (2, (30.0, 60.0)));
     assert_eq!((image.width, image.height), (10, 20));
 
-    // A job for the previous picture is not done.
+    // Skip pending work for the previous image.
     let area = Area::Whole(5, 5);
     reader
         .decoder
@@ -476,7 +476,7 @@ fn an_incomplete_file_does_not_replace_the_picture() {
         reader.decoder.reload();
         assert!(reader.is_quiet(Duration::from_millis(250)), "{part}");
     }
-    // The rest arrives without a new event, and the next attempt finds it.
+    // The next retry picks up the remaining bytes without another file event.
     std::fs::write(&path, &whole).unwrap();
     assert_eq!(reader.info().version, 2);
 }
@@ -495,7 +495,7 @@ fn a_file_that_is_gone_comes_back() {
     assert_eq!(reader.info().size, (4.0, 4.0));
     std::fs::write(&path, "text").unwrap();
     reader.decoder.reload();
-    // Damaged for good: reported after the last attempt.
+    // Report persistent corruption after the last retry.
     assert!(matches!(reader.next(), Event::Failed(_)));
 }
 
@@ -509,7 +509,7 @@ fn a_hidden_picture_comes_back_with_the_next_job() {
     reader.draw(1, 40, 20);
     reader.decoder.release();
     assert!(reader.is_quiet(Duration::from_millis(100)));
-    // The file is read again, and it is another one.
+    // Rereading the path now yields a different file.
     std::fs::write(&path, files::png(20, 40)).unwrap();
     let image = reader.draw(1, 40, 20);
     assert_eq!((image.job.version, image.width, image.height), (2, 20, 40));
@@ -550,7 +550,7 @@ fn waits_until_the_zoom_is_still() {
             .set_jobs(vec![Job { version: 1, area }], false);
         std::thread::sleep(Duration::from_millis(10));
     }
-    // Only the last size is drawn.
+    // Render only the final size.
     assert_eq!(reader.image().width, 190);
     assert!(reader.is_quiet(Duration::from_millis(300)));
 }
@@ -567,7 +567,7 @@ fn shows_drawings_from_files_and_from_texts() {
     for reader in [&file, &text] {
         let info = reader.info();
         assert_eq!((info.size, info.is_drawing), ((30.0, 20.0), true));
-        // Larger than its own size, and not blurred.
+        // Zoom past the intrinsic size without blurring the image.
         let image = reader.draw(1, 300, 200);
         assert_eq!((image.width, image.board), (300, Some(Board::Light)));
         let is_partly = |p: &[u8]| (1..255).contains(&p[3]);
@@ -584,7 +584,7 @@ fn shows_drawings_from_files_and_from_texts() {
     let image = text.image();
     assert_eq!((image.width, image.height, image.at[0]), (200, 300, 0.5));
 
-    // A text that cannot be drawn is reported only if no better one follows.
+    // Report malformed SVG only if valid source does not arrive in time.
     let new = |body: &str| text.decoder.set_text(Arc::new(Text::new(body.to_owned())));
     new("<svg xmlns=\"http://www.w3.org/2000/svg\"><g>");
     assert!(text.is_quiet(Duration::from_millis(300)));
@@ -612,12 +612,12 @@ fn server_images_are_transferred_once() {
     let reader = Reader::start(Some(server.at("그림 1.PNG")));
     assert_eq!(reader.info().size, (40.0, 20.0));
     assert_eq!(reader.draw(1, 40, 20).width, 40);
-    // The tab is hidden, and the picture comes back from memory: the server has no file.
+    // Restore the hidden tab from memory. The remote file no longer exists.
     reader.decoder.release();
     server.run("rm *.PNG");
     let image = reader.draw(1, 20, 10);
     assert_eq!((image.job.version, image.width), (1, 20));
-    // Another file with the same name.
+    // Replace the file under the same name.
     server.write("그림 1.PNG", &files::gif(2));
     reader.decoder.reload();
     let info = reader.info();

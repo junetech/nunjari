@@ -1,5 +1,5 @@
-//! The open windows. Each has its own tabs, panes and folder. They share the settings, the session
-//! file, and the files that another start of Nunjari passes on.
+//! Each window has its own tabs, panes, and folder. Windows share settings and a session file. The
+//! most recently used window receives paths from subsequent launches.
 
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
@@ -15,9 +15,9 @@ use crate::source::Location;
 
 struct Open {
     id: u64,
-    /// What the next start restores.
+    /// Window state to restore on the next launch.
     session: Session,
-    /// Runs code in this window from another one. The tests have no event loop.
+    /// Handle for updates from other windows. Tests run without an event loop.
     handle: Option<AppHandle<App>>,
 }
 
@@ -26,10 +26,10 @@ struct Shared {
     store: Option<PathBuf>,
     /// The sessions last saved to disk.
     stored: Vec<Session>,
-    /// Starts with the most recently used window.
+    /// Open windows, most recently used first.
     open: Vec<Open>,
     next_id: u64,
-    /// The windows that the tests would show.
+    /// Windows queued for display in tests.
     #[cfg(test)]
     shown: Vec<App>,
 }
@@ -38,7 +38,7 @@ struct Shared {
 pub(super) struct Windows(Rc<RefCell<Shared>>);
 
 impl Windows {
-    /// Read the windows of the last session, starting with the most recently used one.
+    /// Load the previous session in order of most recent use.
     pub(super) fn read(store: Option<PathBuf>) -> (Self, Vec<(u64, Session)>) {
         let stored = store
             .as_deref()
@@ -60,7 +60,7 @@ impl Windows {
         (windows, sessions)
     }
 
-    /// Add a window in front of the others.
+    /// Add a window to the front of the list.
     fn add(&self, session: Session) -> u64 {
         let mut all = self.0.borrow_mut();
         let id = all.next_id;
@@ -77,7 +77,7 @@ impl Windows {
         id
     }
 
-    /// The folder where Nunjari keeps its own data.
+    /// Directory containing the session file.
     pub(super) fn data_folder(&self) -> Option<PathBuf> {
         let all = self.0.borrow();
         all.store.as_deref().and_then(Path::parent).map(Into::into)
@@ -92,7 +92,7 @@ impl Windows {
         all.write();
     }
 
-    /// Bring the window that the user has gone to forward.
+    /// Move the active window to the front of the list.
     pub(super) fn used(&self, id: u64) {
         let open = &mut self.0.borrow_mut().open;
         if let Some(index) = open.iter().position(|w| w.id == id) {
@@ -100,8 +100,7 @@ impl Windows {
         }
     }
 
-    /// Forget a closed window. The last one stays because closing it ends Nunjari, and the next
-    /// start restores it.
+    /// Remove closed windows from the session. Keep the last one to restore on the next launch.
     fn close(&self, id: u64) {
         let mut all = self.0.borrow_mut();
         if all.open.len() > 1 {
@@ -158,7 +157,7 @@ impl Shared {
 }
 
 impl App {
-    /// Connect the state to Rune.
+    /// Build the Rune app for this window.
     pub fn build(self) -> rune::App<App> {
         let scheme = self.settings.theme.scheme();
         // Rune requires font family names that remain valid for the lifetime of the app.
@@ -182,7 +181,7 @@ impl App {
         app
     }
 
-    /// Show the windows that wait for the event loop.
+    /// Show the remaining windows once the event loop starts.
     pub(super) fn show_others(&mut self) {
         for app in std::mem::take(&mut self.others) {
             self.windows.show(app);
@@ -213,14 +212,14 @@ impl App {
             && (self.folder.is_some() || self.tabs().count() > 1)
     }
 
-    /// Move a tab to a new window. It keeps the reading position.
+    /// Move a tab to a new window without losing the reading position.
     pub(super) fn move_to_window(&mut self, id: u64, tx: &mut Tx) {
         let found = self.find_tab(|t| t.id == id);
         let Some((half, index)) = found.filter(|_| self.can_leave(id)) else {
             return;
         };
         let tab = &self.halves[half].tabs[index];
-        // The list of changed files is in the sidebar of the folder.
+        // The Changes tab needs its folder to show changed files in the sidebar.
         let folder = (tab.kind == Kind::Changes).then(|| tab.path.clone());
         self.open_window(Session {
             folder,
@@ -233,7 +232,7 @@ impl App {
         self.close(half, index, tx);
     }
 
-    /// Show the settings of this window in the other windows too.
+    /// Apply this window's settings to all other windows.
     pub(super) fn share_settings(&self) {
         for window in self.windows.others(self.window) {
             let settings = self.settings.clone();
@@ -248,8 +247,8 @@ impl App {
         self.apply(|s| *s = settings, tx);
     }
 
-    /// Note that the user has come to this window. A font that another window only previews goes
-    /// back to the saved one, because all windows show the same fonts.
+    /// Mark this window as active and cancel any font preview in another window. All windows share
+    /// the saved fonts.
     pub(super) fn come_back(&self) {
         self.windows.used(self.window);
         for window in self.windows.others(self.window) {
@@ -264,8 +263,8 @@ impl App {
     }
 }
 
-/// Handle paths from another start of Nunjari in the most recently used window. A start without
-/// paths, such as a middle click on the taskbar button, opens an empty window.
+/// Route paths from a new launch to the most recently used window. Without paths, open an empty
+/// window, as when the user middle-clicks the taskbar icon.
 pub fn on_open_args(s: &mut App, launch: LaunchArgs, tx: &mut Tx) {
     if launch.args().is_empty() {
         s.open_empty_window();
@@ -286,7 +285,7 @@ pub fn on_open_args(s: &mut App, launch: LaunchArgs, tx: &mut Tx) {
     }
 }
 
-/// The next start does not restore a window that the user closes while others are open.
+/// Exclude individually closed windows from the next session unless this is the last one.
 pub fn on_close(s: &mut App, _: &mut Tx) {
     if !rune::quitting() {
         s.windows.close(s.window);

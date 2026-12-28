@@ -1,4 +1,4 @@
-//! Tests of references to a part of a document, from the mouse to the clipboard.
+//! Test how selections become references, from mouse input to clipboard output.
 
 use std::path::Path;
 use std::sync::mpsc::Receiver;
@@ -13,7 +13,7 @@ use super::tests::{
 use super::*;
 use crate::render::tests::TempDir;
 
-/// The path of a file as a reference without a known folder has it.
+/// File path in a reference when no folder is open.
 fn absolute(path: &Path) -> String {
     path.to_str().unwrap().replace('\\', "/")
 }
@@ -38,7 +38,7 @@ fn frames(rt: &mut Runtime<App>) {
 
 #[track_caller]
 fn drag(rt: &mut Runtime<App>, from: (f32, f32), to: (f32, f32)) {
-    // Not a second click at the same place, and not a click on the numbers of the lines.
+    // Avoid a double-click and keep the pointer off the line numbers.
     let other = (from.0 + 60.0, from.1 + 100.0);
     rt.pointer_move(other.0, other.1);
     rt.pointer_down(other.0, other.1);
@@ -61,7 +61,7 @@ fn right_click(rt: &mut Runtime<App>, (x, y): (f32, f32)) {
     rt.frame(0.1);
 }
 
-/// Right-clicks, chooses the item, and returns what was copied.
+/// Right-click, choose the menu item, and return the copied text.
 #[track_caller]
 fn refer(rt: &mut Runtime<App>, at: (f32, f32)) -> Option<String> {
     let _ = copied(rt);
@@ -142,7 +142,7 @@ fn select(rt: &mut Runtime<App>, path: &str, range: std::ops::Range<usize>) {
     frames(rt);
 }
 
-/// Where a byte of a text on screen is in the window.
+/// Window coordinates of a byte in the visible text.
 #[track_caller]
 fn point(rt: &mut Runtime<App>, path: &str, byte: usize) -> (f32, f32) {
     let mut elements = rt.elements().into_iter();
@@ -182,7 +182,7 @@ fn a_reference_to_text_has_its_lines_and_an_excerpt() {
         ((&first, 7), (&first, 10), ":1", "둘"),
         ((&first, 10), (&first, 17), ":1:6", "하나"),
         ((&first, 7), (&third, 4), ":1-3", "둘 하나 가"),
-        // From behind the last character of a line.
+        // Start just past the last character on the line.
         ((&first, 17), (&third, 7), ":3", "가나"),
         ((&third, 1), (&fourth, 2), ":3", "가나 = [1, 2] 😀"),
         ((&third, 17), (&fifth, 0), ":3-4", "😀 다라 마바"),
@@ -264,7 +264,7 @@ fn the_menu_needs_selected_text() {
     );
     assert!(rt.resolve_popup(Some(REFERENCE)).is_err());
     let _ = rt.resolve_popup(None);
-    // Below "Copy", also when there are items for a link.
+    // Keep the item below "Copy" even when the menu includes link actions.
     select(&mut rt, &paragraph, 0..6);
     right_click(&mut rt, link);
     let menu = ids(&rt);
@@ -512,7 +512,7 @@ fn a_reference_to_rendered_markdown_has_the_lines_of_the_file() {
     let dir = TempDir::new("reference md");
     let path = dir.0.join("a.md");
     let name = absolute(&path);
-    // Rune draws only a part of the blocks of a long document.
+    // Rune renders only some blocks of a long document.
     let more: String = (0..200).map(|i| format!("\n문단 {i} **글**\n")).collect();
     for body in [DOCUMENT.to_owned(), format!("{DOCUMENT}{more}")] {
         std::fs::write(&path, &body).unwrap();
@@ -539,7 +539,7 @@ fn a_reference_to_rendered_markdown_has_the_lines_of_the_file() {
             ("안쪽 항목", 0, 0..6, ":9", "안쪽"),
             ("안쪽 항목", 0, 14..24, ":10", "둘째 줄"),
             ("할 일", 0, 0..7, ":12", "- [ ] 할 일"),
-            // The same line is twice in the block.
+            // The same line appears twice in the block.
             ("x = 1", 0, 0..5, ":15", "x = 1"),
             ("x = 1", 0, 13..18, ":18", "x = 1"),
             ("x = 1", 0, 4..5, ":15-18 (containing block)", "1"),
@@ -573,7 +573,7 @@ fn a_reference_to_rendered_markdown_has_the_lines_of_the_file() {
                 ":1-3",
                 "목 code 첫 문단은",
             ),
-            // From behind the last character of a text, and up to the start of one.
+            // Select backward from the end of one text element to the start of another.
             (("제목", 0, 35), ("첫 문단은", 0, 3), ":3", "첫"),
             (("같은 말", 1, 0), ("안쪽 항목", 0, 0), ":8", "- 같은 말"),
             (
@@ -737,7 +737,7 @@ fn a_new_version_of_a_pdf_is_not_referred_to_with_the_old_place() {
         }
         right_click(&mut rt, at);
         let version = old(&rt.state);
-        // Later than the last time, because a file with the same stamp is not read again.
+        // Advance the timestamp so Nunjari reads the file again.
         std::thread::sleep(Duration::from_millis(20));
         let pages = [PAGE, "", PAGE];
         let count = if select { 3 } else { 1 };
@@ -788,7 +788,7 @@ fn paragraphs_of_the_samples_have_the_places_of_the_plan() {
         rt.pointer_move(from.0, from.1);
         rt.frame(0.1);
         until(&mut rt, &rx, |s| read_pages(s) > 0);
-        // The third click selects a paragraph, and the drag goes on to another one.
+        // Triple-click to select a paragraph, then drag into another.
         for _ in 0..2 {
             rt.pointer_down(from.0, from.1);
             rt.pointer_up(from.0, from.1);
@@ -976,7 +976,7 @@ fn a_reference_to_a_diff_names_the_version_of_the_lines() {
     let old = refer_lines(rt, ("줄 7", 0), ("줄 8", 0));
     let expected = "a.txt:7-8 in HEAD (removed lines, uncommitted changes)\nText: \"줄 7 줄 8\"";
     assert_eq!(old, expected);
-    // The removed lines between the selected ones are not selected, and one line has no text.
+    // Skip the removed lines between the selected lines. One selected line is empty.
     let new = refer_lines(rt, ("줄 6", 0), ("줄 11", 0));
     let expected = "a.txt:6-11 in worktree (uncommitted changes)\n\
                     Text: \"줄 6 행 8 행 8.5 줄 9 줄 11\"";
@@ -1187,7 +1187,7 @@ fn server_references_start_no_ssh_and_do_not_name_the_server() {
         }
         all
     };
-    // The folder is below the root of the repository.
+    // The folder is a subdirectory of the repository.
     let folder = server.at("절 1/");
     for (file, text, expected) in [
         ("절 1/a.txt", "넷", "절 1/a.txt:2\nText: \"넷\""),
@@ -1200,7 +1200,7 @@ fn server_references_start_no_ssh_and_do_not_name_the_server() {
         until(&mut rt, &rx, |s| s.folder.as_ref().unwrap().top().is_some());
         let at = if text.is_empty() {
             let (from, to) = (on_page(&rt, 1, 0.1, 0.05), on_page(&rt, 1, 0.9, 0.5));
-            // The text of the page is read when the pointer is first on it.
+            // Read the page text when the pointer first enters the page.
             drag(&mut rt, from, to);
             settled(&mut rt);
             assert_eq!(read_pages(&rt.state), 1);

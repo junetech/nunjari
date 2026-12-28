@@ -1,4 +1,4 @@
-//! The image viewer: state, input and drawing. It also draws the preview of SVG files.
+//! Image viewer and SVG preview. Handle zoom, panning, and rendering.
 
 use std::sync::Arc;
 
@@ -17,7 +17,7 @@ use crate::source::Location;
 use crate::svg::{self, Lacks};
 use crate::watch::Watch;
 
-/// The files that this viewer opens. SVG files open in the text viewer, which has a preview.
+/// Standalone image formats. The text viewer handles SVG files with a switchable preview.
 pub const EXTENSIONS: [&str; 12] = [
     "png", "apng", "jpg", "jpeg", "jfif", "webp", "bmp", "gif", "ico", "cur", "icns", "svgz",
 ];
@@ -27,40 +27,40 @@ const ZOOMS: [u16; 24] = [
     1, 2, 3, 5, 7, 10, 15, 20, 25, 33, 50, 67, 75, 90, 100, 125, 150, 200, 300, 400, 600, 800,
     1600, 3200,
 ];
-/// The levels in the menu.
+/// Zoom levels available in the menu.
 const MENU: [u16; 13] = [
     10, 25, 50, 75, 100, 125, 150, 200, 300, 400, 800, 1600, 3200,
 ];
-/// Space around a picture, in points.
+/// Margin around the image in points.
 const MARGIN: f32 = 12.0;
-/// A small drawing fills the window up to this zoom.
+/// Maximum zoom when fitting a small SVG to the viewport.
 const MOST_FIT: f32 = 8.0;
-/// From this zoom on, the pixels of an image are drawn as squares.
+/// Minimum zoom for displaying individual bitmap pixels as squares.
 const SQUARES: f32 = 3.0;
 
-/// Memory for the whole picture and for the part on screen, in bytes. A part that fills a large
-/// screen can take more.
+/// Byte budgets for the full image and the visible region. The region can exceed its budget on
+/// large displays.
 const WHOLE_BYTES: u64 = 32 << 20;
 const PART_BYTES: u64 = 32 << 20;
 
-/// Where a picture is on screen, in device pixels.
+/// Image layout in device pixels.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct Frame {
-    /// Device pixels for each pixel of the picture.
+    /// Device pixels per image pixel.
     factor: f32,
-    /// The size of the picture.
+    /// Displayed image dimensions.
     size: (u32, u32),
-    /// The size of what is scrolled, with the margins.
+    /// Scrollable area including margins.
     content: (u32, u32),
-    /// Where the picture starts in it.
+    /// Image origin in the scrollable area.
     at: (u32, u32),
     /// Device pixels per point.
     scale: f32,
 }
 
 impl Frame {
-    /// `zoom` is `None` to fit the picture into `viewport`, which is in points. At a zoom of 1.0 a
-    /// pixel of an image is one pixel of the screen, and a CSS pixel of a drawing is one point.
+    /// Fit the image to `viewport` (in points) when `zoom` is `None`. At 1.0, one bitmap pixel maps
+    /// to one device pixel and one SVG CSS pixel maps to one point.
     fn new(info: &Info, zoom: Option<f32>, viewport: (f32, f32), scale: f32) -> Self {
         let own = if info.is_drawing { scale } else { 1.0 };
         let margin = (MARGIN * scale).round() as u32;
@@ -75,7 +75,7 @@ impl Frame {
                 fit.min(most * own)
             }
         };
-        // One side decides the other one, as in the decoder.
+        // Derive the second dimension from the first, as the decoder does.
         let round = |v: f32| (v.round() as u32).max(1);
         let (w, h) = info.size;
         let size = if w >= h {
@@ -98,8 +98,7 @@ impl Frame {
         }
     }
 
-    /// The share of the picture that is left of and above a position in the scrolled content, in
-    /// points.
+    /// Convert a point in the scrollable area to fractions of the image width and height.
     fn share(&self, x: f32, y: f32) -> (f32, f32) {
         let along = |v: f32, at: u32, size: u32| (v * self.scale - at as f32) / size as f32;
         (
@@ -117,7 +116,7 @@ impl Frame {
         )
     }
 
-    /// The part of the picture in the window: left, top, width and height.
+    /// Visible rectangle in image pixels (left, top, width, height).
     fn shown(&self, scroll: (f32, f32), viewport: (f32, f32)) -> [u32; 4] {
         let along = |scroll: f32, viewport: f32, at: u32, size: u32| {
             let start = scroll * self.scale - at as f32;
@@ -134,8 +133,8 @@ impl Frame {
     }
 }
 
-/// `part` with more around it, so that a short way does not need new pixels. Up to `side` pixels on
-/// each side and `bytes` in all, unless `part` itself is larger than that.
+/// Cap each dimension at `side`. Pad `part` within the byte budget so short pans reuse pixels.
+/// If the region alone exceeds `bytes`, return it without padding.
 fn around(part: [u32; 4], size: (u32, u32), side: u32, bytes: u64) -> [u32; 4] {
     let [x, y, w, h] = part;
     let along = |start: u32, length: u32, size: u32, share: u32| {
@@ -178,49 +177,49 @@ impl Drawn {
         }
     }
 
-    /// The width that the whole picture would have in this resolution.
+    /// Width of the full image at this resolution.
     fn resolution(&self) -> f64 {
         f64::from(self.width) / self.at[2]
     }
 }
 
 pub struct ImageView {
-    /// The tab it is in.
+    /// Tab ID.
     id: u64,
-    /// The key of the scrolled element.
+    /// Key of the scrollable element.
     key: String,
-    /// What a screen reader says.
+    /// Screen reader label.
     name: String,
     decoder: Option<Decoder>,
-    /// `None` for the preview of a text, which the text viewer reads.
+    /// `None` for SVG previews because the text viewer loads the file.
     watch: Option<Watch>,
     info: Option<Info>,
-    /// Why there is no picture, or why it may be out of date.
+    /// Why the image is missing or out of date.
     message: Option<String>,
-    /// `None` fits the picture into the window. 1.0 is 100%.
+    /// Zoom factor. 1.0 means 100%. `None` fits the image to the viewport.
     zoom: Option<f32>,
-    /// The share of the picture in the middle of the window.
+    /// Image coordinates at the viewport center, relative to the image dimensions.
     middle: (f32, f32),
     frame: Frame,
     /// Zero until the first frame.
     viewport: (f32, f32),
     scale: f32,
     scroll: (f32, f32),
-    /// The scroll position that belongs to `middle`.
+    /// Scroll offset corresponding to `middle`.
     placed: (f32, f32),
-    /// Where it was scrolled to when a drag began.
+    /// Scroll offset at the start of a drag.
     grabbed: Option<(f32, f32)>,
     whole: Option<Drawn>,
     part: Option<Drawn>,
-    /// Squares behind transparent pixels.
+    /// Checkerboard behind transparent pixels.
     board: Option<(Board, Pixels)>,
-    /// What could not be drawn, so that it is not asked for again.
+    /// Remember failed jobs to avoid requesting them again.
     refused: Option<Job>,
-    /// Parts cannot be drawn, because the whole image would need too much memory.
+    /// Stop requesting regions after the decoder rejects one for this image version.
     no_parts: bool,
-    /// The size for which the pixels were asked last.
+    /// Image size in the most recent request.
     asked: (u32, u32),
-    /// A text that arrived while the preview was not on screen.
+    /// SVG source received while the preview was hidden.
     text: Option<Arc<Text>>,
     hidden: bool,
 }
@@ -244,7 +243,7 @@ impl ImageView {
         }
     }
 
-    /// The preview of an SVG file. [`Self::set_text`] gives it the text.
+    /// Create an SVG preview. [`Self::set_text`] supplies the source.
     pub fn preview(at: &Location, id: u64, wake: Wake, view: View) -> Self {
         let decoder = Decoder::start(None, move || wake());
         let mut preview = Self::new(at, id, decoder, view);
@@ -299,7 +298,7 @@ impl ImageView {
         Place::Picture(self.view_place())
     }
 
-    /// Assign a new key to the scrolled element. The preview of a text differs from its source.
+    /// Assign a new scroll key to distinguish the SVG preview from its source.
     pub fn rename(&mut self, document: &str) {
         self.key = match self.watch {
             Some(_) => document.to_owned(),
@@ -307,7 +306,7 @@ impl ImageView {
         };
     }
 
-    /// Shows another version of an SVG file.
+    /// Update the preview with new SVG source.
     pub fn set_text(&mut self, text: Arc<Text>) {
         match &self.decoder {
             Some(decoder) if !self.hidden => decoder.set_text(text),
@@ -315,7 +314,7 @@ impl ImageView {
         }
     }
 
-    /// Frees the pixels while something else is on screen.
+    /// Release pixel buffers while the tab or preview is hidden.
     pub fn hide(&mut self) {
         self.hidden = true;
         self.grabbed = None;
@@ -336,8 +335,7 @@ impl ImageView {
         self.request();
     }
 
-    /// Handles what has happened to the file. Runs only while the viewer is on screen, as
-    /// [`crate::pdf::Pdf::poll`] does.
+    /// Process file events only while the viewer is visible, as in [`crate::pdf::Pdf::poll`].
     pub fn poll(&mut self, tx: &mut Tx) -> bool {
         let mut changed = false;
         if self.scale != tx.scale() {
@@ -362,7 +360,7 @@ impl ImageView {
                     self.info = Some(info);
                     self.relayout(tx);
                     if let Some(image) = image {
-                        // The part belongs to the previous picture.
+                        // Discard the region from the previous image.
                         self.part = None;
                         self.take(image);
                     }
@@ -384,7 +382,7 @@ impl ImageView {
     }
 
     fn take(&mut self, image: Image) {
-        // A picture that has been replaced or hidden in the meantime.
+        // Ignore results for a hidden or replaced image.
         let is_current = |i: &Info| i.version == image.job.version;
         if self.hidden || !self.info.as_ref().is_some_and(is_current) {
             return;
@@ -399,7 +397,7 @@ impl ImageView {
         }
     }
 
-    /// Places the picture again and keeps the middle of the window.
+    /// Recalculate the layout around the saved center.
     fn relayout(&mut self, tx: &mut Tx) {
         let Some(frame) = self.new_frame() else {
             return;
@@ -408,8 +406,8 @@ impl ImageView {
         let (x, y) = frame.position(self.middle);
         let (w, h) = self.viewport;
         self.go(x - w / 2.0, y - h / 2.0, tx);
-        // In a larger window, the picture can be moved less. The middle stays as the user left it
-        // for when the window is small again.
+        // A larger viewport limits how far the image can pan. Preserve the user's center in case
+        // the viewport shrinks again.
         self.placed = self.scroll;
     }
 
@@ -420,7 +418,7 @@ impl ImageView {
     }
 
     fn go(&mut self, x: f32, y: f32, tx: &mut Tx) {
-        // Otherwise the picture would grow or shrink to its new size over many frames.
+        // Skip the resize animation to keep the image aligned with the pointer.
         tx.instant();
         let limit = |v: f32, size: u32, viewport: f32| {
             v.clamp(0.0, (size as f32 / self.scale - viewport).max(0.0))
@@ -446,14 +444,14 @@ impl ImageView {
         self.request();
     }
 
-    /// The share of the picture that is in the middle of the window now.
+    /// Current viewport center as a fraction of each image dimension.
     fn now_in_middle(&self) -> (f32, f32) {
         let (x, y) = self.scroll;
         let (w, h) = self.viewport;
         self.frame.share(x + w / 2.0, y + h / 2.0)
     }
 
-    /// Notes the place in the directions in which the picture was moved.
+    /// Update the saved center only along axes where the image moved.
     fn note_move(&mut self) {
         if self.info.is_none() {
             return;
@@ -469,8 +467,8 @@ impl ImageView {
         }
     }
 
-    /// What to draw: the whole picture, and the part on screen if the whole one would need too
-    /// much memory at this zoom.
+    /// Request the full image and, if it exceeds the memory budget at this zoom, a separate
+    /// rendering of the visible region.
     fn wanted(&self) -> Option<(Job, Option<Job>)> {
         let info = self.info.as_ref()?;
         let frame = self.new_frame()?;
@@ -480,7 +478,7 @@ impl ImageView {
         } else {
             MOST_TEXTURE
         };
-        // More pixels than an image has would add nothing.
+        // A bitmap gains no detail beyond its native resolution.
         let own = (info.size.0 as u32, info.size.1 as u32);
         let full = match info.is_drawing || frame.size.0 <= own.0 {
             true => frame.size,
@@ -514,7 +512,7 @@ impl ImageView {
                 },
             },
         };
-        // The part covers what is on screen, and this is for the way to the next part.
+        // Use a lower-resolution full image to cover gaps while the next region loads.
         let room = |v: f32| (v * self.scale) as u32;
         let screen = room(self.viewport.0).max(room(self.viewport.1)).max(1);
         Some((
@@ -540,10 +538,10 @@ impl ImageView {
         jobs.extend(Some(whole).filter(|job| is_new(job, &self.whole)));
         jobs.extend(part.filter(|job| is_new(job, &self.part)));
         if self.whole.is_some() {
-            // The part on screen is more urgent.
+            // Prioritize the visible region.
             jobs.reverse();
         }
-        // The size of a picture changes many times while the user zooms or resizes the window.
+        // Zooming or resizing can trigger many requests in quick succession.
         let is_still = self.whole.is_none() || self.asked == self.frame.size;
         decoder.set_jobs(jobs, is_still);
         self.asked = self.frame.size;
@@ -558,7 +556,7 @@ impl ImageView {
         let at = at.unwrap_or((w / 2.0, h / 2.0));
         let share = self.frame.share(self.scroll.0 + at.0, self.scroll.1 + at.1);
         self.frame = frame;
-        // Outside of the picture there is nothing to keep in place.
+        // Outside the image, there is no image point to anchor.
         let (x, y) = frame.position((share.0.clamp(0.0, 1.0), share.1.clamp(0.0, 1.0)));
         self.go(x - at.0, y - at.1, tx);
         self.middle = self.now_in_middle();
@@ -566,7 +564,7 @@ impl ImageView {
         self.request();
     }
 
-    /// The zoom on screen. 1.0 is 100%.
+    /// Displayed zoom factor. 1.0 means 100%.
     fn now(&self) -> Option<f32> {
         let info = self.info.as_ref()?;
         let own = if info.is_drawing { self.scale } else { 1.0 };
@@ -576,7 +574,7 @@ impl ImageView {
     /// Keep the point under the pointer fixed during zoom.
     pub fn step(&mut self, by: Step, at: Option<(f32, f32)>, tx: &mut Tx) {
         let Some(now) = self.now() else { return };
-        // As the toolbar shows it, so that each step changes the number there.
+        // Use the rounded toolbar value so each step changes the displayed percentage.
         let now = (now * 100.0).round() as u16;
         let next = match by {
             Step::Reset => return self.set_zoom(None, None, tx),
@@ -627,7 +625,7 @@ impl ImageView {
         }
     }
 
-    /// The pixels on screen are fewer than the image has for this place.
+    /// Whether the final rendering has fewer pixels than needed at this zoom.
     fn is_reduced(&self) -> bool {
         let Some((whole, part)) = self.wanted() else {
             return false;
@@ -792,7 +790,7 @@ impl ImageView {
         self.whole.is_some()
     }
 
-    /// Everything that was asked for has arrived.
+    /// All requested images are ready.
     #[cfg(test)]
     pub fn is_settled(&self) -> bool {
         let Some((whole, part)) = self.wanted() else {
@@ -814,7 +812,7 @@ fn centered(message: El) -> El {
     area.center().child(message)
 }
 
-/// Squares behind transparent pixels.
+/// Checkerboard behind transparent pixels.
 fn tile(board: Board) -> Pixels {
     let shades: [u8; 2] = match board {
         Board::Light => [255, 236],
@@ -827,7 +825,7 @@ fn tile(board: Board) -> Pixels {
     Pixels::from_rgba(2, 2, (0..4).flat_map(pixel).collect::<Vec<u8>>())
 }
 
-/// Tells how a preview differs from what a browser shows.
+/// Summarize known differences between the SVG preview and browser rendering.
 fn lacks(lacks: &Lacks) -> Option<String> {
     let letters: String = lacks.letters.iter().take(5).collect();
     let names: Vec<&str> = lacks.names.iter().take(4).copied().collect();

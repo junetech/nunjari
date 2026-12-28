@@ -1,5 +1,5 @@
-//! Names files on this computer and on servers, and reads them while other programs may be
-//! writing them. Used by every viewer.
+//! Shared file access for all viewers. Resolve local and remote paths and read files even while
+//! other programs write to them.
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
@@ -10,7 +10,7 @@ use crate::ssh;
 
 /// Events that arrive within this time are handled together.
 pub const SETTLE: Duration = Duration::from_millis(100);
-/// Waits before each new attempt to read a file that is missing or incomplete.
+/// Retry delays for missing or incomplete files.
 pub const RETRY: [Duration; 5] = [
     Duration::from_millis(300),
     Duration::from_millis(600),
@@ -19,7 +19,7 @@ pub const RETRY: [Duration; 5] = [
     Duration::from_millis(4800),
 ];
 
-/// Modification time since 1970 and size: a file with the same stamp is not read again.
+/// Modification time since 1970 and file size. Skip files with an unchanged stamp.
 pub type Stamp = (Option<Duration>, u64);
 
 /// A file or a folder.
@@ -34,11 +34,11 @@ pub enum Location {
 }
 
 impl Location {
-    /// Reads `server:/path`, or a path on this computer, which may start from `folder`.
+    /// Parse `server:/path` or a local path. Resolve relative paths from `folder`.
     pub fn parse(arg: &OsStr, folder: Option<&Path>) -> Self {
         let remote = arg.to_str().and_then(|a| a.split_once(':'));
         if let Some((host, path)) = remote
-            // One letter is a drive.
+            // A single letter denotes a drive.
             && host.len() > 1
             && let Some(remote) = Location::remote(host, path)
         {
@@ -72,7 +72,7 @@ impl Location {
         }
     }
 
-    /// The server it is on.
+    /// Server name for a remote path.
     pub fn server(&self) -> Option<&str> {
         match self {
             Location::Local(_) => None,
@@ -120,7 +120,7 @@ impl Location {
         }
     }
 
-    /// The folder of a file.
+    /// Parent directory.
     pub fn parent(&self) -> Self {
         match self {
             Location::Local(path) => {
@@ -172,9 +172,9 @@ impl Location {
 }
 
 pub enum Loaded {
-    /// The stamp is the one given.
+    /// The stamp matches the one supplied by the caller.
     Same,
-    /// The file is larger than the limit and was not read.
+    /// File exceeds the size limit. No data was read.
     Large(Stamp),
     Data(Stamp, Vec<u8>),
 }
@@ -211,7 +211,7 @@ pub fn stamp(path: &Path) -> Result<Stamp, String> {
     Ok((time, meta.len()))
 }
 
-/// Writes the stamp, and the file after it unless `$2` is the same stamp or `$3` is smaller.
+/// Print the stamp, then the file unless the stamp matches `$2` or the size exceeds `$3`.
 const READ: &str = r#"[ -e "$1" ] || exit 44
 [ -d "$1" ] && exit 45
 stamp=$(stat -L -c '%.9Y %s' -- "$1") || exit 1

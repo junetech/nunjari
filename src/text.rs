@@ -58,32 +58,31 @@ struct Wide {
     /// Cache key for the text revision, font size, and font epoch.
     of: (u64, u32, u64),
     style: TextStyle,
-    /// Where the text of a line starts.
+    /// Start of the text on a line.
     start: f32,
     /// Width of the widest measured line, including its line number and margins.
     width: f32,
 }
 
 pub struct TextView {
-    /// The tab it is in.
+    /// ID of the tab showing this document.
     id: u64,
     /// The key of the scrolled element.
     key: String,
     loader: Option<Loader>,
     watch: Option<Watch>,
     text: Option<Arc<Text>>,
-    /// A number for each line that stays the same when lines are added or removed elsewhere, so
-    /// that the reader's place stays on screen.
+    /// Stable line IDs keep visible lines in place when other lines change.
     ids: Vec<u32>,
     next_id: u32,
     colours: Vec<Vec<Highlight>>,
-    /// Counts the texts loaded.
+    /// Number of text versions loaded.
     revision: u64,
-    /// The one on screen, to which the selection belongs.
+    /// Visible version that owns the selection.
     drawn: Cell<u64>,
     /// Why there is no text, or why it may be out of date.
     message: Option<String>,
-    /// The size of a file that needs the user's consent.
+    /// Size of the file awaiting confirmation.
     large: Option<u64>,
     /// The first line on screen.
     top: usize,
@@ -104,9 +103,9 @@ pub struct TextView {
     marked: Option<(u32, Option<Range<usize>>)>,
     /// Exists for a Markdown file.
     markdown: Option<Rendered>,
-    /// Exists for an SVG file.
+    /// Preview for SVG files only.
     picture: Option<Box<ImageView>>,
-    /// Shows the source of a Markdown or SVG file.
+    /// Whether the tab shows Markdown or SVG source.
     source: bool,
 }
 
@@ -114,7 +113,7 @@ fn line_key(line: u32) -> String {
     format!("line{line}")
 }
 
-/// The key of the field for the number of a line.
+/// Key of the line number field.
 fn go_to_key(id: u64) -> String {
     format!("goto{id}")
 }
@@ -267,7 +266,7 @@ impl TextView {
         self.key = key;
     }
 
-    /// Goes back to the first line that was on screen.
+    /// Restore the first visible line.
     pub fn show(&mut self, tx: &mut Tx) {
         if let Some(picture) = self.picture() {
             return picture.show(tx);
@@ -317,7 +316,7 @@ impl TextView {
         self.markdown.is_some() && !self.source
     }
 
-    /// The preview of an SVG file, unless its source is on screen.
+    /// Return the SVG preview only when visible.
     pub fn picture(&mut self) -> Option<&mut ImageView> {
         self.picture.as_deref_mut().filter(|_| !self.source)
     }
@@ -326,7 +325,7 @@ impl TextView {
         self.picture.is_some() && !self.source
     }
 
-    /// Something else than the source is on screen.
+    /// Whether the tab shows rendered Markdown or an SVG preview.
     fn is_preview(&self) -> bool {
         self.is_rendered() || self.is_picture()
     }
@@ -480,7 +479,7 @@ impl TextView {
         search.current = Some(next);
         drop(search);
         let line = text.line_at(found.start);
-        // A line can be higher than the window.
+        // A single line can be taller than the viewport.
         let path = self.path_of(self.ids[line]);
         tx.scroll_center_highlight_in_instant(self.key.as_str(), path, FOUND);
         let start = text.range(line).start;
@@ -551,7 +550,7 @@ impl TextView {
         }
     }
 
-    /// Puts a line, counted from 0, at the top of the window.
+    /// Scroll the zero-based line to the top of the viewport.
     pub fn scroll_to(&mut self, line: usize, tx: &mut Tx) {
         if let Some(&id) = self.ids.get(line).or(self.ids.last()) {
             // Offset the target by one point to hide the previous line even when line heights are
@@ -590,7 +589,7 @@ impl TextView {
         (line < text.count()).then(|| text.line(line))
     }
 
-    /// Another version of the text, as if it had been loaded.
+    /// Simulate loading a new version of the text.
     #[cfg(test)]
     pub fn replace(&mut self, body: &str) {
         self.set_text(Arc::new(Text::new(body.to_owned())));
@@ -602,7 +601,7 @@ impl TextView {
     }
 
     pub fn on_key(&mut self, key: &KeyEvent, tx: &mut Tx) -> bool {
-        // These keys switch from a rendered Markdown document or a picture to its source.
+        // Switch to the source before handling these keys in a Markdown or SVG preview.
         let rendered = self.is_preview();
         match key.key {
             Key::Command('f') => self.open_search(tx),

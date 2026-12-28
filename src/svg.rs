@@ -1,12 +1,11 @@
-//! Draws SVG files with the SVG renderer of Rune.
+//! Render SVG previews with Rune.
 //!
-//! The renderer draws a run of text with one font and does not look for another one if a letter is
-//! missing. It also ignores the `font` shorthand and uses only the first position of a list, both
-//! of which Matplotlib writes. It turns circles into curves with an error of up to 0.25 units of
-//! the file, so that small ones are not round when they are enlarged. [`prepare`] rewrites both
-//! before the renderer reads them, and [`css::resolve`] does so for the variables of style sheets.
+//! Rune uses one font per text run without fallback. It ignores the CSS `font` shorthand and uses
+//! only the first position in a list. Matplotlib emits both. Rune also approximates circles to
+//! within 0.25 SVG units, which distorts small circles at high zoom. [`prepare`] adapts the SVG
+//! before rendering. [`css::resolve`] resolves CSS variables.
 //!
-//! Nothing outside the file is read, and scripts do not run.
+//! Ignore external references and never execute scripts.
 
 mod css;
 mod markup;
@@ -28,13 +27,13 @@ use markup::{Tag, Token, attributes, units};
 pub const MAX_SIDE: u32 = 4096;
 /// The renderer accepts files of up to this many bytes.
 const MOST_BYTES: usize = 32 << 20;
-/// The element for HTML inside a picture.
+/// SVG element that can contain HTML.
 const HTML: &str = "foreignObject";
-/// Fonts for the generic names, and for text whose fonts are not installed.
+/// Default fonts for generic and unavailable font families.
 const SANS: &str = "Arial";
 const SERIF: &str = "Times New Roman";
 const MONO: &str = "Consolas";
-/// Fonts that come with Windows, for letters that the fonts of the file do not have.
+/// Windows fallback fonts for characters missing from the requested fonts.
 const SUBSTITUTES: [&str; 12] = [
     "Malgun Gothic",
     "Segoe UI",
@@ -50,40 +49,40 @@ const SUBSTITUTES: [&str; 12] = [
     "Segoe UI Emoji",
 ];
 
-/// What the picture lacks or shows in another way than a browser does.
+/// Known differences between the preview and browser rendering.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Lacks {
-    /// Images and other files outside this one.
+    /// Skipped references to external files.
     pub files: usize,
-    /// Images inside this file that cannot be read.
+    /// Embedded images that failed to decode.
     pub images: usize,
-    /// Text without shapes, such as text in an SVG file inside this one.
+    /// Text that could not be rendered, for example in a nested SVG.
     pub text: bool,
-    /// Letters without a font.
+    /// Characters missing from all available fonts.
     pub letters: BTreeSet<char>,
-    /// HTML inside the picture. Only its text is shown.
+    /// HTML rendered as plain text.
     pub html: bool,
-    /// Text along a curve, which is shown on a straight line.
+    /// Text on a curve rendered in a straight line.
     pub curved: bool,
-    /// Animations, which stay at their first state.
+    /// Animations held at their initial state.
     pub animated: bool,
     pub scripts: bool,
-    /// Fonts inside the file. Installed fonts are used in their place.
+    /// Installed fonts substituted for embedded fonts.
     pub fonts: bool,
-    /// Names from CSS that the renderer does not know.
+    /// Unsupported CSS features.
     pub names: BTreeSet<&'static str>,
 }
 
-/// An SVG file that has been read and can be drawn at any size.
+/// Compiled SVG ready to render at different scales.
 pub struct Drawing {
     compiled: CompiledSvg,
-    /// Its own size in CSS pixels.
+    /// Intrinsic dimensions in CSS pixels.
     pub size: (f32, f32),
     view_box: Option<(ViewBox, PreserveAspectRatio)>,
-    /// Whether a part of it can be drawn. Otherwise lengths relative to the size of the picture
-    /// would change.
+    /// Whether a region can render independently without changing lengths relative to the full
+    /// image.
     pub has_parts: bool,
-    /// The colour behind the picture.
+    /// Image background color.
     background: Option<[u8; 4]>,
     pub lacks: Lacks,
 }
@@ -120,15 +119,15 @@ impl Drawing {
         })
     }
 
-    /// Draws `part` (left, top, width, height) of the picture, in pixels of the whole picture at
-    /// `grid` pixels. Returns straight RGBA8, top row first.
+    /// Render `part` (left, top, width, height) in pixels relative to the full image at size
+    /// `grid`. Return straight RGBA8, top row first.
     pub fn draw(&self, grid: (u32, u32), part: [u32; 4]) -> Result<Vec<u8>, String> {
         let [x, y, w, h] = part;
         let whole = part == [0, 0, grid.0, grid.1];
         let options = RenderOptions {
             target_px: [w, h],
             view_box_override: (!whole).then(|| {
-                // One scale for both axes. Otherwise the rounded size of `grid` would shift parts.
+                // Use one scale for both axes to prevent rounding from shifting adjacent regions.
                 let scale = match self.size.0 >= self.size.1 {
                     true => grid.0 as f32 / self.size.0,
                     false => grid.1 as f32 / self.size.1,
@@ -144,7 +143,7 @@ impl Drawing {
         Ok(rgba)
     }
 
-    /// Converts an area from CSS pixels to the units inside the picture.
+    /// Convert a rectangle from CSS pixels to SVG user units.
     fn in_view_box(&self, [x, y, w, h]: [f32; 4]) -> [f32; 4] {
         let Some((view_box, ratio)) = self.view_box else {
             return [x, y, w, h];
@@ -185,23 +184,23 @@ fn options(fonts: Option<Arc<FontSet>>, broken: Arc<AtomicUsize>) -> SvgOptions 
     }
 }
 
-/// What has to be known about a file before its text can be rewritten.
+/// Information needed to rewrite SVG text.
 #[derive(Default)]
 struct Scan {
     /// The file has text to draw.
     has_text: bool,
-    /// The values of `font-family` in style sheets, where it is unknown which text they are for.
+    /// Stylesheet values of `font-family` whose target text is unknown.
     sheet_fonts: Vec<String>,
     /// All style sheets.
     sheets: String,
     /// Text can be bold or italic.
     has_styles: bool,
     view_box: Option<(ViewBox, PreserveAspectRatio)>,
-    /// A gradient has lengths relative to the size of the picture.
+    /// A gradient uses lengths relative to the image dimensions.
     relative_paint: bool,
     /// The file has circles, ellipses or round corners.
     has_round: bool,
-    /// Elements that style sheets name. They have to keep their names.
+    /// Preserve element names referenced by CSS selectors.
     named: BTreeSet<&'static str>,
     background: Option<[u8; 4]>,
     lacks: Lacks,
@@ -308,7 +307,7 @@ impl Scan {
                 let relative = positions
                     .iter()
                     .any(|p| of(p).is_some_and(|v| v.contains('%')));
-                // Without a value the end of a gradient is at 100%.
+                // The default gradient endpoint is 100%.
                 let end = if tag.local() == "linearGradient" {
                     "x2"
                 } else {
@@ -331,13 +330,13 @@ impl Scan {
     }
 }
 
-/// Whether a link leads to a part of the same file.
+/// Whether a link points within the same file.
 fn is_inside(link: &str) -> bool {
     let start = link.get(..5).unwrap_or_default();
     link.is_empty() || link.starts_with('#') || start.eq_ignore_ascii_case("data:")
 }
 
-/// Whether a link has data in a format that the renderer does not know.
+/// Whether a link embeds data in an unsupported format.
 fn has_other_format(link: &str) -> bool {
     let known = ["png", "jpeg", "jpg", "gif", "webp", "svg+xml"];
     let link = link.get(..30).unwrap_or(link).to_ascii_lowercase();
@@ -370,7 +369,7 @@ fn view_box(root: &Tag) -> Option<(ViewBox, PreserveAspectRatio)> {
     (w > 0.0 && h > 0.0).then_some((ViewBox { x, y, w, h }, ratio))
 }
 
-/// The parts of the `font` shorthand that the renderer knows by themselves.
+/// Properties that Rune supports individually but ignores in the `font` shorthand.
 #[derive(Debug, PartialEq)]
 struct Shorthand {
     style: &'static str,
@@ -400,7 +399,7 @@ fn shorthand(value: &str) -> Option<Shorthand> {
             _ if is_number => font.weight = word.to_owned(),
             _ if word.starts_with(|c: char| c.is_ascii_digit() || c == '.') => {
                 font.size = word.split('/').next()?.to_owned();
-                // The height of a line can follow after a space.
+                // Line height can follow a space.
                 if let Some(height) = rest.strip_prefix('/') {
                     rest = height.trim_start().split_once(char::is_whitespace)?.1;
                 }
@@ -413,11 +412,11 @@ fn shorthand(value: &str) -> Option<Shorthand> {
     }
 }
 
-/// Chooses installed fonts for the text of one file.
+/// Choose installed fonts for one SVG document.
 struct Fonts {
     /// Whether a font is installed.
     known: BTreeMap<String, bool>,
-    /// The fonts that style sheets use.
+    /// Fonts used by style sheets.
     sheet: Vec<String>,
     /// The fonts to load.
     used: BTreeSet<String>,
@@ -447,14 +446,14 @@ impl Fonts {
         if let Some(&known) = self.known.get(family) {
             return known;
         }
-        // A character that ends the value of the style would break the file.
+        // Reject characters that could prematurely end a style value.
         let plain = !family.contains(['"', '\'', '<', '&', ';', '{', '}', ',']);
         let usable = plain && family_coverage(family, &[]).is_some();
         self.known.insert(family.to_owned(), usable);
         usable
     }
 
-    /// The first installed font of a `font-family` value.
+    /// First installed font in a `font-family` list.
     fn choose(&mut self, value: &str) -> String {
         for name in value.split(',') {
             let name = name.replace("&quot;", "").replace("&apos;", "");
@@ -481,15 +480,15 @@ impl Fonts {
         *(self.covered.entry(key)).or_insert_with(|| family_coverage(family, &[letter]) == Some(1))
     }
 
-    /// Whether text where the file asks for `family` can be drawn as it is. With style sheets
-    /// every font that they use has to have the letters.
+    /// Can the renderer use `family` without rewriting the text? If style sheets apply, every
+    /// candidate font must cover the characters.
     fn is_enough(&mut self, letters: &[char], family: &str) -> bool {
         let sheet = self.sheet.clone();
         let mut fonts = std::iter::once(family).chain(sheet.iter().map(String::as_str));
         fonts.all(|f| letters.iter().all(|&c| self.has(f, c)))
     }
 
-    /// The first of `families` that has all letters.
+    /// First entry in `families` that covers every character.
     fn find(&mut self, letters: &[char], families: &[&str]) -> Option<String> {
         let mut families = families.iter();
         let found = families.find(|f| letters.iter().all(|&c| self.has(f, c)))?;
@@ -497,7 +496,7 @@ impl Fonts {
         Some((*found).to_owned())
     }
 
-    /// Reads the font files. The fonts are needed only until the text has become shapes.
+    /// Keep font data only until the renderer converts text to outlines.
     fn load(&self) -> Arc<FontSet> {
         let mut set = FontSet::new();
         let mut read = BTreeSet::new();
@@ -511,31 +510,30 @@ impl Fonts {
                 if read.insert(path.clone())
                     && let Ok(bytes) = std::fs::read(&path)
                 {
-                    // The set refuses a font that exceeds its limit. The regular ones come first.
+                    // Load the regular face first in case later faces exceed the font set's limits.
                     let _ = set.add_font_bytes(bytes);
                 }
             }
         }
         set.set_fallback_family(SANS);
-        // Lookups keep the list of installed fonts in memory for this thread.
+        // Cache the list of installed fonts per thread.
         direct_write::rest();
         Arc::new(set)
     }
 }
 
-/// Whether a font has to have this character.
+/// Whether the font needs a glyph for this character.
 fn needs_font(c: char) -> bool {
     !(c.is_whitespace() || c.is_control() || joins(c))
 }
 
-/// Characters that change or join the letter before them.
+/// Characters that modify or join the preceding character.
 fn joins(c: char) -> bool {
     matches!(c, '\u{300}'..='\u{36f}' | '\u{200b}'..='\u{200f}' | '\u{2060}'..='\u{2064}'
         | '\u{fe00}'..='\u{fe0f}' | '\u{feff}')
 }
 
-/// The attributes that give a circle or an ellipse the shape of a path. `None` if a length has a
-/// unit.
+/// Path attributes for a circle or ellipse. Return `None` for lengths with units.
 fn round_path(tag: &Tag) -> Option<String> {
     let number = |name: &str| -> Option<f64> {
         let value = tag.attribute(name).unwrap_or("0").trim();
@@ -553,8 +551,8 @@ fn round_path(tag: &Tag) -> Option<String> {
     is_round.then(|| format!(" d=\"M{right} {y}{arc} {left} {y}{arc} {right} {y}Z\""))
 }
 
-/// The renderer draws round corners exactly only if their width and height differ. Returns the
-/// attribute to set, and its value.
+/// Rune draws rounded corners accurately only when the radii differ. Return the attribute to set
+/// and its value.
 fn round_corners(tag: &Tag) -> Option<(&'static str, String)> {
     let of = |name| {
         tag.attribute(name)
@@ -570,9 +568,8 @@ fn round_corners(tag: &Tag) -> Option<(&'static str, String)> {
     (radius > 0.01).then(|| (name, (radius * 0.9999 - 2e-5).to_string()))
 }
 
-/// Rewrites a file so that the renderer draws all of its text and exact circles, and reads the
-/// fonts for it. Returns `None` in place of a file that needs no change, and the letters that no
-/// font has.
+/// Prepare text and curves for rendering and load the required fonts. Return `None` for unchanged
+/// source. Report characters missing from all available fonts.
 fn prepare(text: &str, scan: &Scan) -> (Option<String>, Option<Arc<FontSet>>, BTreeSet<char>) {
     if !scan.has_text && !scan.has_round {
         return (None, None, BTreeSet::new());
@@ -593,21 +590,21 @@ fn prepare(text: &str, scan: &Scan) -> (Option<String>, Option<Arc<FontSet>>, BT
     (Some(out), set, fonts.missing)
 }
 
-/// An element that has not ended.
+/// An open XML element.
 struct Open<'a> {
     name: &'a str,
-    /// It has become a path.
+    /// Whether this element became a path.
     is_path: bool,
     /// The font of its text.
     family: String,
-    /// Positions for each letter of its text.
+    /// Per-character text positions.
     places: Option<Places<'a>>,
 }
 
-/// Lists of positions in the attributes `x`, `y`, `dx` and `dy`.
+/// Position lists from `x`, `y`, `dx`, and `dy`.
 struct Places<'a> {
     lists: Vec<(&'static str, Vec<&'a str>)>,
-    /// How many letters have been placed.
+    /// Number of characters positioned so far.
     used: usize,
 }
 
@@ -625,7 +622,7 @@ impl<'a> Places<'a> {
         (!lists.is_empty()).then_some(Places { lists, used: 0 })
     }
 
-    /// The attributes for the next letter.
+    /// Position attributes for the next character.
     fn next(&mut self) -> String {
         let mut attributes = String::new();
         for (name, list) in &self.lists {
@@ -643,7 +640,7 @@ struct Writer<'a, 'f> {
     fonts: &'f mut Fonts,
     scan: &'f Scan,
     open: Vec<Open<'a>>,
-    /// How many elements are open inside an element that is left out.
+    /// Nesting depth inside a skipped element.
     skipped: usize,
 }
 
@@ -665,7 +662,7 @@ impl<'a> Writer<'a, '_> {
                 self.open.truncate(at.unwrap_or(self.open.len()));
                 let prefix = markup::prefix(name);
                 let _ = match markup::local(name) {
-                    // Words of two paragraphs are apart.
+                    // Separate adjacent paragraphs to avoid joining words.
                     _ if self.is_within(HTML) => write!(self.out, " "),
                     HTML => write!(self.out, "</{prefix}text></{prefix}g>"),
                     _ if is_path => write!(self.out, "</{prefix}path>"),
@@ -695,13 +692,13 @@ impl<'a> Writer<'a, '_> {
         self.open.iter().any(|o| markup::local(o.name) == name)
     }
 
-    /// Whether text at this place is drawn letter by letter.
+    /// Whether to position each character separately here.
     fn is_drawn(&self) -> bool {
         let is_within_any = |names: &[&str]| names.iter().any(|name| self.is_within(name));
         is_within_any(&["text", HTML]) && !is_within_any(&["title", "desc", "style", "script"])
     }
 
-    /// Writes the start of a line of text in the place of HTML.
+    /// Start an SVG text line in place of the HTML content.
     fn start_html(&mut self, tag: &Tag) {
         let of = |name| tag.attribute(name).unwrap_or("0");
         let (prefix, x, y) = (tag.prefix(), of("x"), of("y"));
@@ -717,7 +714,7 @@ impl<'a> Writer<'a, '_> {
     fn start(&mut self, tag: Tag<'a>) {
         let parent = self.open.last();
         if tag.local() == HTML && parent.is_some_and(|p| markup::local(p.name) == "switch") {
-            // draw.io puts text or an image for programs without HTML next to it.
+            // draw.io supplies fallback text or an image for renderers without HTML support.
             self.skipped = usize::from(!tag.is_empty);
             return;
         }
@@ -788,8 +785,7 @@ impl<'a> Writer<'a, '_> {
         }
     }
 
-    /// Replaces the fonts in CSS declarations by installed ones, and the `font` shorthand by the
-    /// properties that the renderer knows.
+    /// Substitute installed fonts in CSS declarations and expand `font` into supported properties.
     fn with_fonts(&mut self, css: &str) -> String {
         markup::declarations(css, |name, value| match name {
             "font-family" => Some(format!("font-family:{}", self.fonts.choose(value))),
@@ -805,7 +801,7 @@ impl<'a> Writer<'a, '_> {
         })
     }
 
-    /// Writes text. Letters that the font does not have get another font.
+    /// Write text using fallback fonts for missing glyphs.
     fn letters(&mut self, raw: &str, is_data: bool) {
         let family = self.open.last().map(|o| o.family.clone());
         let family = family.filter(|f| !f.is_empty());
@@ -827,8 +823,8 @@ impl<'a> Writer<'a, '_> {
             .filter(|&c| needs_font(c))
             .collect();
         let is_enough = self.fonts.is_enough(&letters, &family);
-        // Where the file asks for no font in particular, one font for the whole text looks better
-        // than two. These have both upright and bold letters.
+        // If the SVG specifies no font, prefer one family for the entire run. These families have
+        // regular and bold faces.
         let is_free = self.fonts.sheet.is_empty() && family == SANS && !is_enough;
         let one = is_free
             .then(|| self.fonts.find(&letters, &SUBSTITUTES[..2]))
@@ -853,7 +849,7 @@ impl<'a> Writer<'a, '_> {
         self.span(prefix, "", run.0.as_deref(), &run.1);
     }
 
-    /// The font for a letter if the font in use does not have it.
+    /// Find a fallback font for a missing character.
     fn font_of(&mut self, letter: char, family: &str) -> Option<String> {
         if !needs_font(letter) || self.fonts.is_enough(&[letter], family) {
             return None;

@@ -19,7 +19,7 @@ fn drawing(text: &str) -> Drawing {
     }
 }
 
-/// Draws the whole picture at `scale` pixels for each CSS pixel.
+/// Render the full SVG at `scale` device pixels per CSS pixel.
 fn draw(drawing: &Drawing, scale: f32) -> ((u32, u32), Vec<u8>) {
     let (w, h) = drawing.size;
     let grid = ((w * scale).round() as u32, (h * scale).round() as u32);
@@ -28,7 +28,7 @@ fn draw(drawing: &Drawing, scale: f32) -> ((u32, u32), Vec<u8>) {
     (grid, rgba)
 }
 
-/// Writes the pictures to the folder in `NUNJARI_PICTURES`, to look at them.
+/// Save images for visual inspection in the directory specified by `NUNJARI_PICTURES`.
 fn save((w, h): (u32, u32), rgba: &[u8]) {
     let Some(folder) = std::env::var_os("NUNJARI_PICTURES") else {
         return;
@@ -45,7 +45,7 @@ fn save((w, h): (u32, u32), rgba: &[u8]) {
     std::fs::write(file, png).unwrap();
 }
 
-/// How many pixels of an area are at least half opaque.
+/// Count pixels with at least 50% opacity in a region.
 fn ink((grid, rgba): &((u32, u32), Vec<u8>), [x, y, w, h]: [u32; 4]) -> usize {
     let row = |y: u32| (x..x + w).map(move |x| (y * grid.0 + x) as usize * 4 + 3);
     (y..y + h).flat_map(row).filter(|&a| rgba[a] >= 128).count()
@@ -56,7 +56,7 @@ fn colour((grid, rgba): &((u32, u32), Vec<u8>), x: u32, y: u32) -> [u8; 4] {
     rgba[at..at + 4].try_into().unwrap()
 }
 
-/// The file as the renderer gets it.
+/// SVG source after preprocessing.
 fn prepared(text: &str) -> String {
     prepare(text, &Scan::new(text)).0.unwrap()
 }
@@ -84,7 +84,7 @@ fn the_font_shorthand_is_split() {
     assert_eq!(shorthand("inherit"), None);
     assert_eq!(shorthand("12px"), None);
 
-    // Matplotlib with `svg.fonttype` set to `none`. The font that it asks for is not installed.
+    // Matplotlib with `svg.fonttype` set to `none` and an unavailable font.
     let file = svg(
         (200, 80),
         "<text style=\"font: 40px 'No Such Font', sans-serif; text-anchor: middle\" \
@@ -94,7 +94,7 @@ fn the_font_shorthand_is_split() {
     let new = "font-style:normal;font-weight:normal;font-size:40px;font-family:Arial; text-anchor";
     assert!(text.contains(new), "{text}");
     let picture = draw(&drawing(&file), 1.0);
-    // The digits are as high as the size of the font asks for, and in the middle.
+    // The digits are centered and match the requested font size.
     let rows = (0..80)
         .filter(|&y| ink(&picture, [0, y, 200, 1]) > 0)
         .count();
@@ -114,7 +114,7 @@ fn letters_get_a_font_that_has_them() {
     let expected = "<text font-family=\"Arial\">\
         <tspan style=\"font-family:Malgun Gothic\">처리 시간 (s)</tspan></text>";
     assert!(new.contains(expected), "{new}");
-    // The font of the file has all letters.
+    // The requested font covers every character.
     for same in [
         "<text font-family=\"Arial\">time (s)</text>",
         "<text font-family=\"Batang\">시간</text>",
@@ -122,12 +122,12 @@ fn letters_get_a_font_that_has_them() {
     ] {
         assert!(text(same).contains(same), "{same}");
     }
-    // No font has all letters of this text.
+    // No single font covers the entire string.
     let new = text("<text font-family=\"Arial\">가 \u{12000}</text>");
     let expected = "<tspan style=\"font-family:Malgun Gothic\">가 </tspan>\
         <tspan style=\"font-family:Segoe UI Historic\">\u{12000}</tspan>";
     assert!(new.contains(expected), "{new}");
-    // It is unknown which text has the font of the style sheet.
+    // The style sheet does not tell us which text uses the font.
     let new = text("<style>.a{font-family:Consolas,serif}</style><text class=\"a\">가</text>");
     assert!(new.contains(".a{font-family:Consolas}"), "{new}");
     assert!(
@@ -138,7 +138,7 @@ fn letters_get_a_font_that_has_them() {
 
 #[test]
 fn letters_that_no_font_has_are_reported() {
-    // The script Mro, and a code point without a character.
+    // Mro script and an unassigned code point.
     let file = svg(
         (100, 50),
         "<text y=\"40\">a\u{16a40}b\u{16a40}&#x378;</text>",
@@ -212,7 +212,7 @@ fn letters_are_put_where_the_lists_say() {
     assert_eq!(ink(&picture, [30, 10, 25, 25]), 0);
 }
 
-/// How far the edge of a black shape is from `(x, y)` in the direction of `angle` degrees.
+/// Distance from `(x, y)` to the edge of a black shape along a ray at `angle` degrees.
 fn reach(picture: &((u32, u32), Vec<u8>), (x, y): (f32, f32), angle: f32) -> f32 {
     let (sin, cos) = angle.to_radians().sin_cos();
     let is_black = |r: f32| colour(picture, (x + r * cos) as u32, (y + r * sin) as u32)[3] >= 128;
@@ -246,7 +246,7 @@ fn small_circles_are_round_when_they_are_enlarged() {
             );
         }
     }
-    // A style sheet finds the element by its name, and the renderer knows other units.
+    // Preserve names used by CSS selectors. Leave other length units to the renderer.
     for same in [
         svg(
             (10, 10),
@@ -297,7 +297,7 @@ fn shapes_colours_and_pictures_are_drawn() {
     }
 }
 
-/// The size on screen differs from the units inside.
+/// The display dimensions differ from the SVG coordinate system.
 #[test]
 fn parts_are_the_same_as_the_whole() {
     let marks: String = (0..20)
@@ -356,8 +356,8 @@ fn parts_are_the_same_as_the_whole() {
     }
 }
 
-/// At the largest zoom a picture has more pixels on each side than the renderer accepts for one
-/// drawing, and shapes reach far beyond the part.
+/// At maximum zoom, both dimensions exceed Rune's limit for a single render. Shapes extend far
+/// beyond the visible region.
 #[test]
 fn a_part_is_exact_at_a_large_zoom() {
     let marks = "<path d=\"M0 0L800 600\" stroke=\"#000\" stroke-width=\"0.5\"/>\
@@ -371,7 +371,7 @@ fn a_part_is_exact_at_a_large_zoom() {
         save((400, 300), &rgba);
         ((400, 300), rgba)
     };
-    // The diagonal goes through opposite corners of each of these parts.
+    // The diagonal passes through opposite corners of each region.
     for i in [0, 10, 48, 95] {
         let part = part(i * 400, i * 300);
         for x in (20..380).step_by(40) {
@@ -379,7 +379,7 @@ fn a_part_is_exact_at_a_large_zoom() {
         }
         assert_eq!(colour(&part, 300, 100)[3], 0, "{i}");
     }
-    // The outline is 12 pixels wide, and one half of it is inside.
+    // Half of the 12-pixel stroke lies inside the shape.
     let end = part(grid.0 - 400, grid.1 - 700);
     assert_eq!(ink(&end, [0, 0, 400, 1]), 6);
     let circle = part(400 * zoom - 200, 100 * zoom - 150);
@@ -435,7 +435,7 @@ fn what_is_not_drawn_is_reported() {
         <div xmlns=\"http://www.w3.org/1999/xhtml\">노드 a</div></foreignObject>";
     let lacks = of(html);
     assert!(lacks.html && lacks.letters.is_empty());
-    // draw.io writes the same text again for programs without HTML.
+    // draw.io duplicates the text for renderers without HTML support.
     let both = format!("<switch>{html}<text x=\"50\" y=\"30\">노드</text></switch>");
     assert_eq!(of(&both), Lacks::default());
     assert!(!prepared(&svg((100, 50), &both)).contains("foreignObject"));
@@ -476,7 +476,7 @@ fn variables_that_depend_on_the_place_are_reported() {
     assert_eq!(names(wide, ""), (true, vec!["@media"]));
     assert_eq!(names("@media print{.a{fill:red}}", ""), (true, vec![]));
 
-    // Each variable has the previous one many times.
+    // Each variable references its predecessor multiple times.
     let many = |i: usize| format!("--v{}:{};", i + 1, format!("var(--v{i}) ").repeat(99));
     let bomb: String = (0..9).map(many).collect();
     let css = format!(":root{{--v0:1;{bomb}}} .a{{x:var(--v9)}}");
@@ -583,7 +583,7 @@ fn broken_files_are_refused() {
     ] {
         assert!(Drawing::new(file).is_err(), "{file}");
     }
-    // Every start of a file with text.
+    // Try every prefix of an SVG containing text.
     let file = svg(
         (10, 10),
         "<text style=\"font:1px 가\">가&amp;</text><!-- a --><![CDATA[ ]]>",

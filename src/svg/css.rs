@@ -1,5 +1,5 @@
-//! Rewrites the parts of CSS that the renderer does not know: variables, `light-dark()`, `:root`,
-//! and rules with conditions. Tells which other properties the renderer would ignore.
+//! Resolve CSS variables, `light-dark()`, `:root`, and conditional rules before rendering. Report
+//! other unsupported CSS features.
 
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -9,22 +9,22 @@ use rune_svg::css::color::parse_color;
 
 use super::markup::{Token, attributes, declarations};
 
-/// The text that the values of variables can add to one file. Variables can have other variables
-/// in their values, so that a small file could otherwise become very large.
+/// Limit the extra bytes from CSS variable expansion. Nested references can turn a small file into
+/// a large one.
 const MOST_ADDED: usize = 16 << 20;
 
-/// What the values of variables are.
+/// CSS variables in scope and remaining expansion budget.
 struct Variables {
-    /// From style sheets and the root element. The first definition counts.
+    /// Definitions from style sheets and the root element. The first definition wins.
     all: BTreeMap<String, String>,
-    /// From the elements around the current one.
+    /// Definitions inherited from enclosing elements.
     near: Vec<(String, String)>,
-    /// How much text can still be added.
+    /// Bytes left in the expansion budget.
     left: Cell<usize>,
 }
 
-/// Returns the file with the values of its variables, or `None` if nothing changes, and the names
-/// of what cannot be known without a full style engine.
+/// Return the rewritten SVG (`None` if unchanged) and the names of features that need a full CSS
+/// engine.
 pub fn resolve(text: &str) -> (Option<String>, BTreeSet<&'static str>) {
     let mut unknown = BTreeSet::new();
     let known = ["var(", "light-dark(", ":root", "@media", "@supports"];
@@ -36,7 +36,7 @@ pub fn resolve(text: &str) -> (Option<String>, BTreeSet<&'static str>) {
         near: Vec::new(),
         left: Cell::new(MOST_ADDED),
     };
-    // Variables of single elements. A rule in a style sheet can have another value for each.
+    // Element-specific overrides can give a variable different values in the same CSS rule.
     let mut inner: BTreeSet<String> = BTreeSet::new();
     let mut has_root = false;
     let mut is_sheet = false;
@@ -68,7 +68,7 @@ pub fn resolve(text: &str) -> (Option<String>, BTreeSet<&'static str>) {
     }
 
     let mut out = String::with_capacity(text.len());
-    // How many variables there are outside of each open element.
+    // Number of variables in scope before entering each open element.
     let mut open: Vec<usize> = Vec::new();
     is_sheet = false;
     for token in Token::all(text) {
@@ -116,7 +116,7 @@ pub fn resolve(text: &str) -> (Option<String>, BTreeSet<&'static str>) {
     (Some(out), unknown)
 }
 
-/// Calls `found` with the name and the value of each variable that CSS defines.
+/// Call `found` with each variable name and value.
 fn own_variables(css: Option<&str>, mut found: impl FnMut(String, String)) {
     declarations(css.unwrap_or_default(), |name, value| {
         if name.starts_with("--") {
@@ -126,7 +126,7 @@ fn own_variables(css: Option<&str>, mut found: impl FnMut(String, String)) {
     });
 }
 
-/// Whether CSS has the variable in a `var()`.
+/// Whether a `var()` expression references this variable.
 fn uses(css: &str, name: &str) -> bool {
     let starts = css.match_indices("var(").map(|(at, word)| at + word.len());
     starts.into_iter().any(|at| {
@@ -142,7 +142,7 @@ impl Variables {
         near.or_else(|| self.all.get(&name)).map(String::as_str)
     }
 
-    /// Puts values in the place of `var()` and `light-dark()`. The light one is the first.
+    /// Replace `var()` with its value and `light-dark()` with its first (light) argument.
     fn expand(&self, css: &str, depth: usize) -> String {
         let mut out = String::with_capacity(css.len());
         let mut rest = css;
@@ -177,7 +177,7 @@ impl Variables {
     }
 }
 
-/// The end of `name(...)`, after its closing parenthesis.
+/// Offset just after the closing parenthesis of `name(...)`.
 fn end_of_call(call: &str) -> Option<usize> {
     let mut depth = 0usize;
     for (i, b) in call.bytes().enumerate() {
@@ -191,7 +191,7 @@ fn end_of_call(call: &str) -> Option<usize> {
     None
 }
 
-/// The first comma that is not inside parentheses.
+/// First comma outside parentheses.
 fn top_comma(text: &str) -> Option<usize> {
     let mut depth = 0usize;
     text.bytes().position(|b| {
@@ -204,8 +204,8 @@ fn top_comma(text: &str) -> Option<usize> {
     })
 }
 
-/// Leaves out `@media` and `@supports`, as the renderer does. `unknown` gets their names unless
-/// they are for a dark theme, for paper, or for animations.
+/// Skip `@media` and `@supports` as Rune does. Add their names to `unknown` except for rules
+/// targeting dark mode, print, or animation.
 fn without_conditions(css: &str, unknown: &mut BTreeSet<&'static str>) -> String {
     let mut out = String::with_capacity(css.len());
     let mut rest = css;
@@ -238,13 +238,13 @@ fn without_conditions(css: &str, unknown: &mut BTreeSet<&'static str>) -> String
     out
 }
 
-/// Selectors that the renderer does not know and that still change how a picture looks.
+/// Selectors that affect the image but are unsupported by Rune.
 pub fn unknown_selectors(css: &str) -> impl Iterator<Item = &'static str> {
     let names = [":nth-", ":not(", ":is(", ":where(", ":has("];
     names.into_iter().filter(|name| css.contains(name))
 }
 
-/// The name of a property that the renderer ignores although it changes the picture.
+/// Name of an unsupported property that affects the rendered image.
 pub fn ignored(name: &str, value: &str, is_css: bool) -> Option<&'static str> {
     let value = value.split('!').next().unwrap_or_default();
     let value = value.trim().to_ascii_lowercase();
@@ -272,7 +272,7 @@ pub fn ignored(name: &str, value: &str, is_css: bool) -> Option<&'static str> {
             "writing-mode",
             value.starts_with("lr") || value == "horizontal-tb",
         ),
-        // These are drawn only as attributes.
+        // Rune supports these only as attributes.
         "transform" if is_css => ("transform", false),
         "r" if is_css => ("r", false),
         "rx" | "ry" if is_css => ("rx", false),
@@ -286,7 +286,7 @@ pub fn ignored(name: &str, value: &str, is_css: bool) -> Option<&'static str> {
     (!is_drawn).then_some(name)
 }
 
-/// The colour behind the picture that CSS asks for. `Err` if it cannot be read, such as an image.
+/// Background color from CSS. Return `Err` for unsupported values such as images.
 pub fn background(css: &str) -> Result<Option<[u8; 4]>, ()> {
     let mut found = Ok(None);
     declarations(css, |name, value| {
@@ -302,7 +302,7 @@ pub fn background(css: &str) -> Result<Option<[u8; 4]>, ()> {
     found
 }
 
-/// Puts a colour behind straight RGBA8 pixels.
+/// Composite straight RGBA8 pixels over a background color.
 pub fn put_behind(rgba: &mut [u8], behind: [u8; 4]) {
     let base = u32::from(behind[3]);
     for pixel in rgba.as_chunks_mut::<4>().0 {

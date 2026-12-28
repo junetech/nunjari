@@ -19,7 +19,7 @@ const CLOSE: &str = "close";
 #[derive(Default)]
 pub(super) struct Half {
     pub(super) tabs: Vec<Tab>,
-    /// The tab on screen.
+    /// The visible tab.
     pub(super) active: usize,
 }
 
@@ -57,7 +57,7 @@ impl Half {
     }
 }
 
-/// A tab that is being dragged.
+/// Tab being dragged.
 pub(super) struct Dragged(pub(super) u64);
 
 impl App {
@@ -103,7 +103,7 @@ impl App {
         })
     }
 
-    /// Add a second pane. Both start with the same width, whatever the width was before.
+    /// Split the view into equal halves, regardless of the previous split ratio.
     fn add_half(&mut self, at: usize) {
         self.halves.insert(at, Half::default());
         self.ratio = 0.5;
@@ -261,7 +261,7 @@ impl App {
         );
     }
 
-    /// The viewers on screen.
+    /// Visible viewers.
     pub(super) fn viewers(&mut self) -> impl Iterator<Item = &mut Viewer> {
         let shown = self.halves.iter_mut().filter_map(Half::shown_mut);
         shown.filter_map(|t| t.viewer.as_mut())
@@ -525,7 +525,7 @@ mod tests {
         assert_eq!(go(&mut rt, "a.txt", 1), ["*[a.txt]"]);
     }
 
-    /// Drags what is at `from` to `to`, in steps.
+    /// Drag from `from` to `to` in steps.
     fn drag(rt: &mut Runtime<App>, from: (f32, f32), to: (f32, f32)) {
         rt.pointer_move(from.0, from.1);
         rt.frame(0.1);
@@ -594,7 +594,7 @@ mod tests {
         choose(&mut rt, "b.txt", MOVE);
         assert_eq!(tabs(&rt.state), ["[a.txt]", "*a.txt [b.txt]"]);
 
-        // The files go where they are dropped, once each.
+        // Each dropped file opens once in the target pane.
         for (path, x) in [(&paths[2], 200.0), (&paths[3], 700.0)] {
             rt.drop_files(vec![path.clone()], Some((x, 300.0)));
             until(&mut rt, &rx, loaded);
@@ -767,7 +767,7 @@ mod tests {
         assert_eq!(change(&|s, tx| s.split(tx)), (2, 0.5));
         assert_eq!(change(&|s, _| s.go_to_half(0)), (2, 0.25));
         assert_eq!(change(&join).0, 1);
-        // A tab that is dragged to either side.
+        // Drag a tab to either side.
         for to in [1, 0] {
             assert_eq!(change(&|s, tx| s.move_tab(ids[0], to, tx)), (2, 0.5));
             assert_eq!(change(&join).0, 1);

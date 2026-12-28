@@ -47,8 +47,8 @@ fn command_error(message: &str, detail: &str) -> String {
     }
 }
 
-// Rune loads both title bar and taskbar icons when it creates the window.
-// Windows can use a different theme for the taskbar than for app content.
+// Rune loads the title bar and taskbar icons at window creation. Windows can use different themes
+// for the taskbar and app content.
 fn icon_resource() -> u16 {
     let light = windows_registry::CURRENT_USER
         .open(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize")

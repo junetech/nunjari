@@ -45,7 +45,7 @@ impl Theme {
         Theme::ALL.into_iter().find(|t| t.id() == id)
     }
 
-    /// For the title bar and the menus, which Windows draws.
+    /// Theme for the title bar and menus drawn by Windows.
     pub fn scheme(self) -> ColorScheme {
         match self {
             Theme::System => ColorScheme::System,
@@ -143,8 +143,8 @@ pub fn sized(k: &Kit, from: f32, to: f32) -> Kit {
     k.with_text_scale(to * PER_POINT / from)
 }
 
-/// The names of files that only the view of all files has. They open like any other file, so they
-/// must stay readable on a selected row too, where the color of notes has too little contrast.
+/// Names of files visible only in the unfiltered view. The usual note color has too little contrast
+/// on selected rows. Keep these filenames legible because users can open them too.
 pub fn faded(k: &Kit) -> Color {
     k.c.text_muted.mix(k.c.text_base, 0.15)
 }

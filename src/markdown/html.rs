@@ -1,5 +1,5 @@
-//! Translate only comments and images in the rendered view. Source view and search
-//! continue to use the file as read.
+//! Transform HTML comments and images only for the rendered view. Source view and search use the
+//! original file.
 use std::fmt::Write;
 use std::iter::Peekable;
 use std::ops::Range;
@@ -190,7 +190,7 @@ impl Writer<'_> {
                 at += ch.len_utf8();
             }
         }
-        // The last line break stays, so that the blocks around this one stay apart.
+        // Keep the final line break to separate neighboring blocks.
         let end = source[..block.span.end]
             .trim_end_matches(['\r', '\n'])
             .len();
@@ -567,7 +567,7 @@ mod tests {
             let preview = Preview::new(doc);
             let body = preview.body(doc);
             assert_eq!(decoded(body), expected, "{doc}");
-            // The text of HTML has no marks of Markdown.
+            // HTML text contains no Markdown formatting.
             let html = body.split("\n\n").next().unwrap();
             assert!(!html.contains(['*', '[', '<', '`']), "{body}");
             // Every letter leads back to itself in the file.

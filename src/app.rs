@@ -87,8 +87,8 @@ enum Viewer {
 }
 
 impl Viewer {
-    /// Returns Some(true) for rendered Markdown and Some(false) for source text and diffs. The
-    /// others have no font size and return None.
+    /// Return `Some(true)` for rendered Markdown and `Some(false)` for source text and diffs.
+    /// Views without a font size return `None`.
     fn is_document(&self) -> Option<bool> {
         match self {
             Viewer::Text(t) if t.is_picture() => None,
@@ -119,7 +119,7 @@ struct Tab {
 }
 
 impl Tab {
-    /// Where the reader is.
+    /// Current reading position.
     fn place(&self) -> Place {
         match &self.viewer {
             Some(Viewer::Pdf(p)) => p.place(),
@@ -141,7 +141,7 @@ impl Tab {
 
 /// A pending SyncTeX jump between a PDF and its source.
 struct Jump {
-    /// The tab where it started.
+    /// Tab that initiated the jump.
     from: u64,
     to: Aim,
     search: Option<crate::synctex::discover::Search>,
@@ -160,7 +160,7 @@ enum Aim {
     Page { line: usize, pdf: Option<u64> },
 }
 
-/// What is open over the document area: a searchable picker, or information about Nunjari.
+/// Overlay above the document area, either a searchable picker or the About dialog.
 enum Panel {
     Files(Files),
     Pdfs(forward::Pdfs),
@@ -170,16 +170,16 @@ enum Panel {
 
 /// The state of one window.
 pub struct App {
-    /// The number of this window in `windows`.
+    /// Window ID in `windows`.
     window: u64,
     windows: Windows,
-    /// Tells the file watcher whether this window is on screen.
+    /// Report this window's visibility to the file watcher.
     screen: watch::Window,
-    /// What this window restores, until it exists.
+    /// Session to restore when this window opens.
     first: Session,
-    /// The paths from the command line, until the window exists.
+    /// Command-line paths to open when the window is ready.
     start: Vec<Location>,
-    /// The other windows of the last session, until the event loop runs.
+    /// Remaining windows to restore once the event loop starts.
     others: Vec<App>,
     settings: Settings,
     /// Settings store. `None` disables persistence.
@@ -204,7 +204,7 @@ pub struct App {
     ratio: f32,
     /// Target pane for the current tab drag.
     over: Option<usize>,
-    /// What the title bar shows.
+    /// Current window title.
     title: String,
     next_id: u64,
     /// The last server and folder the user viewed.
@@ -229,8 +229,8 @@ fn action(what: &str) -> &'static str {
 }
 
 impl App {
-    /// Restore the windows of the last session, and return the one that opens first. The window
-    /// that the user left last opens after the others, so that it is in front, and shows `start`.
+    /// Restore the session and return the first window to open. Open the most recently used window
+    /// last so that it appears in front and receives `start`.
     pub fn new(
         store: Option<PathBuf>,
         mut kept: Option<settings::Store>,
@@ -464,7 +464,7 @@ impl App {
         }
     }
 
-    /// Nunjari reads the file again when the user comes back to its window.
+    /// Open the settings file in an editor. Nunjari rereads it when the window regains focus.
     fn edit_settings(&mut self) {
         let (Some(kept), Some(wake)) = (&mut self.kept, &self.wake) else {
             return;
@@ -487,7 +487,7 @@ impl App {
         true
     }
 
-    /// Change the font size, or the zoom of a PDF or a picture. With a zoom, keep the point at the
+    /// Change the font size or zoom level. For PDFs and images, keep the point under the
     /// specified position fixed.
     pub fn step(&mut self, id: u64, by: Step, at: Option<(f32, f32)>, tx: &mut Tx) {
         if let Some(image) = self.image_in(id) {
@@ -570,7 +570,7 @@ impl App {
         true
     }
 
-    /// The path of a file in a reference. Uses only folders that are known already.
+    /// Format the file path for a reference using only known folders.
     fn path_in_reference(&self, file: &Location) -> Result<String, String> {
         let folder = self.folder.as_ref();
         let roots = [
@@ -580,7 +580,7 @@ impl App {
         reference::path(file, roots.into_iter().flatten(), folder.map(Folder::root))
     }
 
-    /// The tab with the selected text. It can be in the other pane.
+    /// Find the tab with the selection, even in the other pane.
     fn tab_with(&self, selected: &TextSelection) -> Option<&Tab> {
         self.tabs().find(|t| match &t.viewer {
             Some(Viewer::Text(t)) => t.has(selected),
@@ -595,7 +595,7 @@ impl App {
         selected.is_some_and(|s| self.tab_with(s).is_some())
     }
 
-    /// Copies a reference to the text that was selected when the menu opened.
+    /// Copy a reference to the text selected when the menu opened.
     pub fn copy_reference(&mut self, menu: &SelectionMenuContext, tx: &mut Tx) {
         let reference = tx
             .text_selection()
@@ -705,7 +705,7 @@ impl App {
         }
     }
 
-    /// The image in a tab, or the preview of an SVG file while it is on screen.
+    /// Return the tab's image or its visible SVG preview.
     pub fn image_in(&mut self, id: u64) -> Option<&mut ImageView> {
         match self.viewer_in(id) {
             Some(Viewer::Image(i)) => Some(i),
@@ -910,15 +910,15 @@ impl App {
         }
     }
 
-    /// Rune keeps the first row on screen in place when others come in above it. At the top of the
-    /// tree, they should come into sight instead.
+    /// Rune anchors the first visible row when new rows appear above it.
+    /// At the top of the tree, show the new rows instead.
     fn keep_top(&self, tx: &mut Tx) {
         if self.scrolled == 0.0 {
             tx.scroll_to_y(TREE, 0.0);
         }
     }
 
-    /// Reads the list on the left again: the files of the folder, or the changes.
+    /// Refresh the sidebar file list or Git changes.
     fn refresh(&mut self) {
         if self.list_changes {
             if let Some(changes) = self.changes_mut() {
@@ -971,7 +971,7 @@ impl App {
         }
     }
 
-    /// Whether the diff or the list of changed files is on screen.
+    /// Whether the diff or the list of changed files is visible.
     fn shows_changes(&self) -> bool {
         let mut shown = self.halves.iter().filter_map(Half::shown);
         self.list_changes || shown.any(|t| t.kind == Kind::Changes)
@@ -1155,7 +1155,7 @@ impl App {
         self.go_on(tx);
     }
 
-    /// Advance the jump as far as the available data allows. Return true when the jump finishes.
+    /// Advance the jump with the available data. Return true when it finishes.
     fn go_on(&mut self, tx: &mut Tx) -> bool {
         let Some(mut jump) = self.jump.take() else {
             return false;
@@ -1254,7 +1254,7 @@ impl App {
     ) -> Option<Result<(), String>> {
         let mut shown = self.halves.iter().filter_map(Half::shown);
         let Some(pdf) = shown.find(|t| t.id == id).map(|t| t.path.clone()) else {
-            // The user has gone elsewhere in the meantime.
+            // The user navigated away while the jump was pending.
             return Some(Ok(()));
         };
         if self.pdf_in(id)?.is_reading() {
@@ -1450,8 +1450,8 @@ pub fn setup(s: &mut App, wake: Waker) {
 }
 
 impl App {
-    /// Restore the tabs of the window and open the paths from the command line. Load only the
-    /// visible documents.
+    /// Restore tabs and open command-line paths.
+    /// Load only the visible documents.
     fn begin(&mut self, wake: Wake) {
         self.wake = Some(wake.clone());
         let session = std::mem::take(&mut self.first);
@@ -1571,7 +1571,7 @@ pub fn on_key(s: &mut App, key: &KeyEvent, tx: &mut Tx) -> bool {
         Key::Command('+' | '=') => step(Step::Larger),
         Key::Command('-') => step(Step::Smaller),
         Key::Command('0') => step(Step::Reset),
-        // A key that is held down would read the list again and again.
+        // Ignore key repeats so holding F5 triggers only one refresh.
         Key::Function(5) if tx.key_repeat() => {}
         Key::Function(5) => s.refresh(),
         Key::Command('p') => s.find_file(),
@@ -1686,13 +1686,13 @@ pub fn bar(k: &Kit, first: Vec<El>, items: El, sizes: El) -> El {
         .child(sizes)
 }
 
-/// Controls for the font size or the zoom. The middle button shows the current value and opens the
-/// menu.
+/// Controls for font size and zoom. The middle button shows the current value.
+/// Click it to choose a size from the menu.
 pub fn sizes(k: &Kit, id: u64, help: &'static str, shown: String) -> El {
     let step = |label: &str, help, by| {
         button(k, help, label).on_press(move |s: &mut App, tx: &mut Tx| s.step(id, by, None, tx))
     };
-    // The menu opens at the button of this tab.
+    // Anchor the menu to this tab's button.
     let key = format!("sizes{id}");
     let choose =
         button(k, help, shown)
@@ -2151,7 +2151,7 @@ pub mod tests {
         (rt, rx)
     }
 
-    /// Handles `events` wake-ups as the window would.
+    /// Handle wake-ups from `events` as the window does.
     fn run(rt: &mut Runtime<App>, rx: &Receiver<()>, events: usize) {
         for _ in 0..events {
             rx.recv_timeout(Duration::from_secs(10)).expect("a wake-up");
@@ -2399,7 +2399,7 @@ pub mod tests {
         s.go_to_page(s.here().shown().unwrap().id, line, tx);
     }
 
-    /// Whether the document on screen has been read.
+    /// Whether the visible document has finished loading.
     pub(super) fn loaded(s: &App) -> bool {
         match s.viewer() {
             Some(Viewer::Pdf(p)) => p.pages() > 0,
@@ -2446,7 +2446,7 @@ pub mod tests {
             rt.wheel(400.0, 300.0, -300.0);
             rt.frame(0.1);
         }
-        // The headings on screen, and how far down they are.
+        // Visible headings and their vertical positions.
         let headings = |rt: &Runtime<App>| -> Vec<(usize, f32)> {
             (0..300)
                 .filter_map(|i| Some((i, rt.find_by_role("heading", &format!("절 {i}")).ok()?)))
@@ -2561,7 +2561,7 @@ pub mod tests {
             path
         };
         let (mut rt, _rx) = begin(&store, Vec::new());
-        // Dropped files, one of them twice, and a folder.
+        // Drop a folder and several files, including one file twice.
         let folder = dir.0.join("폴더 1");
         std::fs::create_dir(&folder).unwrap();
         let dropped = vec![
@@ -2624,7 +2624,7 @@ pub mod tests {
             rt.frame(0.1);
             assert_eq!(rt.state.settings.theme, theme);
         }
-        // A menu that is closed without a choice.
+        // Dismiss the menu without choosing an item.
         rt.click_by_role("button", language::view());
         rt.frame(0.1);
         rt.resolve_popup(None).unwrap();
@@ -2936,7 +2936,7 @@ pub mod tests {
         until(&mut rt, &rx, loaded);
         assert!(!rt.state.settings.word_wrap, "kept");
 
-        // A jump to a word of a file that is not open yet.
+        // Jump to a word in a file that is not open yet.
         let path = Location::Local(dir.0.join("b.txt"));
         std::fs::copy(dir.0.join("a.txt"), dir.0.join("b.txt")).unwrap();
         let text = long(400);
@@ -3154,7 +3154,7 @@ pub mod tests {
         let read = settings::Store::open(file.clone()).read().unwrap();
         assert_eq!(read.settings, Some(Settings::default()));
 
-        // A folder that is gone while the program starts.
+        // The folder disappears during startup.
         let wake = rt.state.wake.clone().unwrap();
         rt.state.opening = Some(editor::start(dir.0.join("none.json"), wake).unwrap());
         until(&mut rt, &rx, |s| s.notice.is_some());
@@ -3181,7 +3181,7 @@ pub mod tests {
         assert_eq!(rt.state.settings.code.now, 10.5);
     }
 
-    /// Sends a key as the window does.
+    /// Send a keystroke as the window does.
     pub(super) fn press(rt: &mut Runtime<App>, key: impl Into<KeyEvent>) {
         rt.hooks.on_key_capture = Some(on_key_capture);
         rt.on_key = Some(on_key);
@@ -3196,7 +3196,7 @@ pub mod tests {
         }
     }
 
-    /// What was copied last.
+    /// Most recent clipboard contents.
     pub(super) fn copied(rt: &mut Runtime<App>) -> Option<String> {
         rt.take_copy_request()
             .map(|c| c.content().text().to_owned())
@@ -3264,7 +3264,7 @@ pub mod tests {
             press(&mut rt, Key::Command('c'));
             assert_eq!(copied(&mut rt).as_deref(), expected);
         }
-        // All pages, one of which has not been on screen, so its text has not been read.
+        // One page was never visible, so its text is still unavailable.
         assert_eq!(read_pages(&rt.state), 2);
         press(&mut rt, Key::Command('a'));
         press(&mut rt, Key::Command('c'));
@@ -3486,8 +3486,8 @@ pub mod tests {
         let (mut rt, rx) = begin(&dir.0.join("session.json"), vec![pdf]);
         until(&mut rt, &rx, loaded);
         for (page, text, line) in [
-            // The heading of a column, tables that run down and up the page, and a page that is
-            // turned as a whole.
+            // Check a column heading, tables running down and up the page,
+            // and a page rotated as a whole.
             (1, "Grinding machine", 31),
             (2, "three legs and", 54),
             (3, "Frame 50 58", 79),
@@ -3764,7 +3764,7 @@ pub mod tests {
         rt.frame(1.0);
         rt.frame(1.0);
         let (x, y) = (650.0, 420.0);
-        // The page under the pointer, and which part of it.
+        // Page and position under the pointer.
         let under = |rt: &Runtime<App>| {
             (0..9).find_map(|i| {
                 let [left, top, width, height] = rt
@@ -3892,7 +3892,7 @@ pub mod tests {
             rt.wheel(400.0, 300.0, -300.0);
             rt.frame(0.1);
         }
-        // The first heading below the top, and how far down it is.
+        // First heading below the top of the viewport and its vertical offset.
         let heading = |rt: &Runtime<App>| {
             (0..300_usize)
                 .filter_map(|i| Some((i, rt.find_by_role("heading", &format!("절 {i}")).ok()?)))
@@ -4105,7 +4105,7 @@ pub mod tests {
         assert_eq!(back.1, before.1);
     }
 
-    /// Lets time pass until `done`, but not longer than `seconds`. Returns whether it was done.
+    /// Advance the clock for up to `seconds`. Return true if `done` succeeds.
     pub(super) fn wait_for(
         rt: &mut Runtime<App>,
         seconds: f32,
@@ -4185,7 +4185,7 @@ pub mod tests {
         rt.click_by_role("button", "다음 변경");
         rt.frame(0.1);
         rt.update(|s, _| step = s.changes_mut().unwrap().stepped().unwrap().0);
-        // It is a removed line, whose number does not change.
+        // The removed line keeps its original line number.
         assert_eq!(step, 526);
 
         // Git does not run for an ignored folder.
@@ -4260,7 +4260,7 @@ pub mod tests {
         let after = height(&mut rt, "b.txt", "줄 478");
         assert!((after - before).abs() < 1.0, "{before} {after}");
 
-        // The list of changed files stays on screen, so the diff is read behind the other tab.
+        // The list of changed files stays visible, so the diff updates in the background.
         rt.update(|s, tx| s.open(vec![Location::Local(dir.0.join("a.txt"))], tx));
         for i in 1..=2 {
             write(&format!("0{i}.txt"), "가\n".into());

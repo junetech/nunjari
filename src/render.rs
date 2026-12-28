@@ -21,8 +21,8 @@ use crate::words::Words;
 /// Time limit for each batch of text extraction so that rendering can resume between batches.
 const SHARE: Duration = Duration::from_millis(50);
 
-/// One page to render, `width` device pixels wide. `document` guards against a page number of a
-/// document that has been replaced.
+/// Render a page at `width` device pixels. The `document` ID prevents reuse of page numbers from a
+/// previous version.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Job {
     pub document: u64,
@@ -39,8 +39,8 @@ pub struct Page {
 }
 
 pub enum Event {
-    /// A document is ready; `sizes` holds the page sizes in PDF points, and `turns` leads from the
-    /// points of TeX to the pages as they are shown.
+    /// The document is ready. `sizes` gives page dimensions in PDF points. `turns` maps TeX
+    /// coordinates to the displayed pages.
     Loaded {
         document: u64,
         sizes: Vec<(f32, f32)>,
@@ -52,7 +52,7 @@ pub enum Event {
         document: u64,
         pages: Vec<(usize, Words)>,
     },
-    /// The file is the one loaded before.
+    /// The file is unchanged since the previous load.
     Same,
     /// The read failed. Keep the previous document available.
     Failed(String),
@@ -168,7 +168,7 @@ struct Worker {
     out: Output,
     loaded: Option<Stamp>,
     documents: u64,
-    /// When to try the file again, and how many attempts have failed.
+    /// Next retry time and number of failed attempts.
     retry: Option<(Instant, usize)>,
     /// Whether to wait [`SETTLE`] before loading; the first load starts at once.
     settle: bool,
@@ -349,7 +349,7 @@ fn read(
     Ok(Some((stamp, pdf)))
 }
 
-/// Whether `%%EOF` is near the end, where the PDF format puts it.
+/// Whether `%%EOF` appears near the end of the PDF.
 fn has_end_marker(data: &[u8]) -> bool {
     let tail = &data[data.len().saturating_sub(1024)..];
     tail.windows(5).any(|w| w == b"%%EOF")
@@ -494,7 +494,7 @@ pub mod tests {
         assert_eq!(page.rgba.len(), (page.width * page.height * 4) as usize);
         assert!(page.rgba.iter().all(|&b| b == 255));
 
-        // An incomplete file is not shown; the complete one that follows is.
+        // Display the completed file only after the partial write finishes.
         let new = pdf(3);
         std::fs::write(&path, &new[..new.len() - 30]).unwrap();
         r.reload();

@@ -11,15 +11,15 @@ use crate::source::Location;
 /// Maximum time to wait for file checks during startup.
 const LONGEST_CHECK: Duration = Duration::from_millis(300);
 
-/// The field for the windows after the first one.
+/// Session field for all but the most recently used window.
 const OTHERS: &str = "others";
 
-/// How a picture is shown.
+/// Saved image zoom and position.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct View {
-    /// 1.0 is 100%. `None` fits the picture into the window.
+    /// Zoom factor. 1.0 means 100%. `None` fits the image to the pane.
     pub zoom: Option<f32>,
-    /// The share of the picture that is left of the middle of the window, and the share above it.
+    /// Image coordinates at the viewport center, as fractions of image width and height.
     pub x: f32,
     pub y: f32,
 }
@@ -34,7 +34,7 @@ impl Default for View {
     }
 }
 
-/// Where the reader was in a document.
+/// Saved reading position.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub enum Place {
     #[default]
@@ -42,24 +42,24 @@ pub enum Place {
     Page {
         /// Counted from 0.
         page: usize,
-        /// How far down the page the top of the window is.
+        /// Vertical offset from the page top to the viewport top, in units of page height.
         fraction: f32,
         /// `None` fits the width.
         zoom: Option<f32>,
     },
-    /// The first line on screen, counted from 0. For Markdown this is a line of the source.
+    /// Zero-based index of the first visible line. For Markdown, use the source line.
     Line(usize),
-    /// How far a rendered Markdown document is scrolled.
+    /// Scroll position in rendered Markdown.
     Rendered {
         scroll: f32,
-        /// The first block on screen of a long document, and how far down it the window starts.
+        /// First visible block in a long document and the scroll offset within it.
         top: Option<(String, f64)>,
     },
     Picture(View),
-    /// An SVG file has a picture and a source, and one of them is on screen.
+    /// Save both SVG views and record which one is visible.
     Drawing {
         view: View,
-        /// The first line of the source on screen, counted from 0.
+        /// Zero-based index of the first visible source line.
         line: usize,
         source: bool,
     },
@@ -68,7 +68,7 @@ pub enum Place {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Saved {
     pub at: Location,
-    /// The changes of the work tree at `at`, rather than a file.
+    /// Whether this tab shows changes in the worktree at `at`.
     pub changes: bool,
     pub place: Place,
 }
@@ -80,7 +80,7 @@ pub struct Tabs {
     pub active: usize,
 }
 
-/// What one window shows.
+/// Session state for one window.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Session {
     pub folder: Option<Location>,
@@ -244,7 +244,7 @@ impl Session {
     }
 }
 
-/// Writes a new file and puts it in place of the old one, so that the file is never half written.
+/// Write a new file before replacing the old one so readers never see a partial write.
 pub fn replace(file: &Path, text: &str) -> std::io::Result<()> {
     if let Some(folder) = file.parent() {
         std::fs::create_dir_all(folder)?;
@@ -254,7 +254,7 @@ pub fn replace(file: &Path, text: &str) -> std::io::Result<()> {
     std::fs::rename(new, file)
 }
 
-/// Whether the drive is there and the file is not.
+/// Whether the drive is available but the file is missing.
 fn is_missing(path: &Path) -> bool {
     let gone =
         |p: &Path| std::fs::metadata(p).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);

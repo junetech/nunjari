@@ -15,7 +15,7 @@ struct Desk {
     windows: Windows,
 }
 
-/// Runs a window with everything that `main` gives it.
+/// Start a test window with the same inputs as `main`.
 fn show(app: App) -> Runtime<App> {
     let env = Env {
         system_dark: true,
@@ -27,7 +27,7 @@ fn show(app: App) -> Runtime<App> {
 }
 
 impl Desk {
-    /// Starts Nunjari. The windows are in the order in which they open.
+    /// Launch Nunjari and return the windows in opening order.
     fn start(dir: TempDir, start: &[&PathBuf]) -> (Self, Vec<Runtime<App>>) {
         let settings = settings::Store::open(dir.0.join("settings.json"));
         let start = start.iter().map(|p| Location::Local(p.to_path_buf()));
@@ -40,7 +40,7 @@ impl Desk {
         (desk, all)
     }
 
-    /// The windows that opened since the last call.
+    /// Windows opened since the previous call.
     fn opened(&self) -> Vec<Runtime<App>> {
         self.windows.take_shown().into_iter().map(show).collect()
     }
@@ -50,7 +50,7 @@ impl Desk {
         rt
     }
 
-    /// The tabs of each saved window.
+    /// Tabs saved for each window.
     fn saved(&self) -> Vec<Vec<String>> {
         let name = |t: &Saved| t.at.name();
         let tabs = |s: Session| s.halves.iter().flat_map(|h| &h.tabs).map(name).collect();
@@ -84,7 +84,7 @@ fn press(rt: &mut Runtime<App>, key: char, shift: bool) {
     rt.frame(0.1);
 }
 
-/// Gives the focus to one of the windows.
+/// Focus one window.
 fn come_to(all: &mut [Runtime<App>], index: usize) {
     for rt in all.iter_mut() {
         rt.window_focus(false);
@@ -122,7 +122,7 @@ fn quitting_brings_every_window_back_with_the_last_used_one_in_front() {
     assert_eq!(desk.saved(), [["b.txt"], ["c.txt"], ["a.txt"]]);
     drop(all);
 
-    // The window in front opens last, and shows the file of the command line.
+    // The frontmost window opens last and displays the file specified on the command line.
     let (desk, all) = Desk::start(desk.dir, &[&d]);
     let tabs: Vec<_> = all.iter().map(|rt| names(&rt.state)).collect();
     assert_eq!(tabs, [vec!["a.txt"], vec!["c.txt"], vec!["b.txt", "d.txt"]]);
@@ -170,7 +170,7 @@ fn a_tab_moves_to_a_new_window_with_its_place() {
         rt.frame(0.1);
         rt.resolve_popup(Some(chosen))
     };
-    // The only tab would leave an empty window behind.
+    // Moving the only tab would leave this window empty.
     let id = rt.state.here().shown().unwrap().id;
     assert!(!rt.state.can_leave(id));
     open(rt, &b);
@@ -224,7 +224,7 @@ fn settings_reach_every_window() {
     assert!(chosen.theme == light && chosen.language == Language::English);
     assert_eq!(first.state.settings, chosen);
 
-    // A preview reaches the other windows, and ends when the user goes to one of them.
+    // Font previews apply to all windows and end when another window gains focus.
     second.update(|s, tx| {
         s.change_look(TEXT_FONT, tx);
         let Some(Panel::Fonts(_)) = s.panel else {
@@ -252,7 +252,7 @@ fn another_start_opens_files_in_the_last_used_window() {
     let (desk, mut all) = Desk::start(dir, &[&a]);
     press(&mut all[0], 'n', true);
     all.push(desk.next());
-    // Rune always calls the hook of the window that has been open longest.
+    // Rune sends launch arguments to the oldest open window.
     let mut launch = |used: usize, name: &PathBuf| {
         come_to(&mut all, used);
         let args = vec![name.file_name().unwrap().to_owned()];
