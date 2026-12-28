@@ -166,7 +166,7 @@ To refresh remote diffs automatically, Nunjari needs Python 3 on the server.
 Press `Ctrl+Shift+N` to open a new window.
 To move a tab, right-click it and choose **Move to a new window**.
 
-Quit with `Ctrl+Q` to restore all windows the next time you open Nunjari.
+If you quit with `Ctrl+Q`, Nunjari reopens each window that had a tab or folder open.
 If you close them one at a time, only the last window reopens.
 
 ### Keyboard shortcuts
