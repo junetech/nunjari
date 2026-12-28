@@ -285,10 +285,17 @@ impl Pdf {
         self.shown = self.layout.visible(self.scroll, self.viewport.1);
     }
 
-    fn go(&mut self, x: f32, y: f32, tx: &mut Tx) {
+    /// The closest position to `(x, y)` that the pages can scroll to.
+    fn within(&self, x: f32, y: f32) -> (f32, f32) {
         let limit = |size: u32, viewport: f32| (size as f32 / self.scale - viewport).max(0.0);
-        self.across = x.clamp(0.0, limit(self.layout.width, self.viewport.0));
-        self.scroll = y.clamp(0.0, limit(self.layout.height, self.viewport.1));
+        (
+            x.clamp(0.0, limit(self.layout.width, self.viewport.0)),
+            y.clamp(0.0, limit(self.layout.height, self.viewport.1)),
+        )
+    }
+
+    fn go(&mut self, x: f32, y: f32, tx: &mut Tx) {
+        (self.across, self.scroll) = self.within(x, y);
         tx.scroll_to_instant(self.key.as_str(), self.across, self.scroll);
         self.moved();
     }
@@ -595,11 +602,9 @@ impl Pdf {
                 let (x, y) = (drag.x - self.across, drag.y - self.scroll);
                 let inside =
                     (0.0..=self.viewport.0).contains(&x) && (0.0..=self.viewport.1).contains(&y);
-                let pulled = self.pull.is_some();
+                let resting = self.pulled_to().is_none();
                 self.pull = (!inside).then_some((x, y));
-                if !inside && !pulled {
-                    tx.wake_after_key(PULL_KEY, PULL);
-                }
+                self.pull_again(resting, tx);
             }
             Phase::Up => {
                 self.selecting = false;
@@ -632,18 +637,38 @@ impl Pdf {
         });
     }
 
-    /// Scroll faster as the pointer moves farther beyond the viewport during a drag.
+    /// Where a drag past the edge of the window moves the pages next. `None` when they can go
+    /// no farther toward the pointer. The farther away the pointer is, the longer the step.
+    fn pulled_to(&self) -> Option<(f32, f32)> {
+        let (x, y) = self.pull?;
+        let by =
+            |at: f32, size: f32| (at.min(0.0) + (at - size).max(0.0)).clamp(-200.0, 200.0) / 4.0;
+        let (across, down) = (by(x, self.viewport.0), by(y, self.viewport.1));
+        let to = self.within(self.across + across, self.scroll + down);
+        (to != (self.across, self.scroll)).then_some(to)
+    }
+
+    /// Starts the timer of [`Self::pull`] if the pages were `resting` and can move now.
+    fn pull_again(&self, resting: bool, tx: &mut Tx) {
+        if resting && self.pulled_to().is_some() {
+            tx.wake_after_key(PULL_KEY, PULL);
+        }
+    }
+
+    /// Moves the pages and the end of the selection during a drag past the edge of the window.
+    /// Returns whether either changed. The timer runs only while the pages can move.
     fn pull(&mut self, tx: &mut Tx) -> bool {
         let Some((x, y)) = self.pull else {
             return false;
         };
-        let by =
-            |at: f32, size: f32| (at.min(0.0) + (at - size).max(0.0)).clamp(-200.0, 200.0) / 4.0;
-        let (across, down) = (by(x, self.viewport.0), by(y, self.viewport.1));
-        self.go(self.across + across, self.scroll + down, tx);
+        let to = self.pulled_to();
+        if let Some((across, down)) = to {
+            self.go(across, down, tx);
+        }
+        let before = self.selected_range();
         self.select(x + self.across, y + self.scroll, 1);
-        tx.wake_after_key(PULL_KEY, PULL);
-        true
+        self.pull_again(true, tx);
+        to.is_some() || self.selected_range() != before
     }
 
     fn select_all(&mut self) {
@@ -839,7 +864,9 @@ impl Pdf {
 
     fn scrolled(&mut self, at: ScrollPos, tx: &mut Tx) {
         let viewport = (at.viewport[0], at.viewport[1]);
+        let resting = self.pulled_to().is_none();
         [self.across, self.scroll] = at.offset;
+        self.pull_again(resting, tx);
         self.drawn = true;
         if let Some(anchor) = self.start.take() {
             // The first drawing: only now is the size of the window known.
@@ -871,7 +898,7 @@ impl Pdf {
     /// Handles what has happened to the file. Runs only while the viewer is on screen: what
     /// arrives earlier waits, and does not wake the program again.
     pub fn poll(&mut self, tx: &mut Tx) -> bool {
-        let mut changed = self.pull(tx);
+        let mut changed = false;
         if self.scale != tx.scale() {
             self.scale = tx.scale();
             self.relayout(tx);
@@ -946,6 +973,8 @@ impl Pdf {
                 }
             }
         }
+        // Pages that no longer move are selected as soon as their text arrives.
+        changed |= self.pull(tx);
         self.request();
         changed
     }
