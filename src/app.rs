@@ -1,6 +1,8 @@
 //! The main window contains a file list and one or two tabbed panes.
 
 #[cfg(test)]
+mod drag_tests;
+#[cfg(test)]
 mod filter_tests;
 mod forward;
 mod halves;
