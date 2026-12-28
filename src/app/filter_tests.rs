@@ -184,7 +184,7 @@ fn a_search_without_a_match_can_go_on_in_all_files() {
     assert!(!rt.state.folder().unwrap().shows_all());
     assert_eq!(names(&rt.state), ["debug.log"]);
     press_filter(&mut rt, 0);
-    rt.update(on_quit);
+    rt.update(windows::on_quit);
     let store = dir.0.join("session.json");
     let stored = std::fs::read_to_string(&store).unwrap();
     assert!(stored.contains("debug.log") && !stored.contains("all"));

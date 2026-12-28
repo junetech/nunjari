@@ -149,6 +149,7 @@ texts! {
     move_right() "오른쪽으로 옮기기", "Move to the right pane";
     copy_left() "왼쪽에도 열기", "Also open in the left pane";
     copy_right() "오른쪽에도 열기", "Also open in the right pane";
+    move_to_window() "새 창으로 옮기기", "Move to a new window";
     close() "닫기", "Close";
 
     // The view menu.
@@ -167,6 +168,9 @@ texts! {
     break_letters() "글자", "Letters";
     copy_visibility_prompt() "파일 표시 설정 프롬프트 복사", "Copy file visibility prompt";
     edit_settings() "설정 파일 열기", "Open settings file";
+    new_window() "새 창", "New window";
+    // Closes every window. The next start restores them.
+    quit() "모두 종료", "Exit";
 
     // Leave a blank line for the user to add their request after pasting.
     visibility_prompt()

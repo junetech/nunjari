@@ -154,11 +154,22 @@ nunj server:/home/user/project/paper.pdf
 Git diffs require Git on the machine where the repository is stored.
 Automatic refresh of remote Git diffs requires Python 3 on the server.
 
+### Work with several windows
+
+Press `Ctrl+Shift+N` to open a new window.
+To move a tab to its own window, right-click the tab and
+choose **Move to a new window**.
+
+If you exit with `Ctrl+Q`, the next start restores all windows.
+If you close the windows one by one, it restores only the last one.
+
 ### Keyboard shortcuts
 
 | Action | Shortcut |
 | --- | --- |
 | Open a file | `Ctrl+O` |
+| Open a new window | `Ctrl+Shift+N` |
+| Close all windows and exit | `Ctrl+Q` |
 | Find a file by name | `Ctrl+P` |
 | Find text | `Ctrl+F` |
 | Copy text | `Ctrl+C` |
@@ -207,7 +218,7 @@ After your agent updates the file, click **Refresh** or reopen `Ctrl+P`.
 
 Nunjari is available under the [MIT License](LICENSE).
 
-Nunjari's MIT license does not cover the three sentences in the [test data](src/app.rs#L3840-L3855) quoted verbatim from [정동경's 2025 article](https://doi.org/10.25024/ksq.48.3.202509.166).
+Nunjari's MIT license does not cover the three sentences in the [test data](src/app.rs#L3893-L3908) quoted verbatim from [정동경's 2025 article](https://doi.org/10.25024/ksq.48.3.202509.166).
 [CC BY-ND 4.0](https://creativecommons.org/licenses/by-nd/4.0/) allows you to share those sentences unchanged with attribution.
 
 See [third-party notices](THIRD-PARTY-NOTICES.txt) for dependency licenses and [sample font licenses](samples/README.md) for fonts embedded in the PDFs.

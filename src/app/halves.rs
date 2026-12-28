@@ -12,6 +12,7 @@ const NARROWEST: f32 = 200.0;
 
 const MOVE: &str = "move";
 const COPY: &str = "copy";
+const LEAVE: &str = "leave";
 const CLOSE: &str = "close";
 
 /// A pane contains its own tabs and can occupy the entire window.
@@ -102,6 +103,12 @@ impl App {
         })
     }
 
+    /// Add a second pane. Both start with the same width, whatever the width was before.
+    fn add_half(&mut self, at: usize) {
+        self.halves.insert(at, Half::default());
+        self.ratio = 0.5;
+    }
+
     /// Move a tab to pane `to`. Remove the source pane if it becomes empty.
     pub(super) fn move_tab(&mut self, id: u64, to: usize, tx: &mut Tx) {
         let found = self.find_tab(|t| t.id == id);
@@ -112,7 +119,7 @@ impl App {
         let tab = self.halves[from].take(index);
         let new = self.halves.len() == 1;
         if new {
-            self.halves.insert(to, Half::default());
+            self.add_half(to);
         } else {
             self.hide(to, tx);
         }
@@ -150,7 +157,7 @@ impl App {
         let (path, place) = (tab.path.clone(), tab.place());
         let new = self.halves.len() == 1;
         if new {
-            self.halves.push(Half::default());
+            self.add_half(1);
         }
         self.half = 1 - from;
         let there = self.here().find(&path);
@@ -237,6 +244,7 @@ impl App {
         let menu = PopupMenu::new()
             .item(PopupItem::new(MOVE, moving).enabled(self.can_move(id, to)))
             .item(PopupItem::new(COPY, copying).enabled(copy))
+            .item(PopupItem::new(LEAVE, language::move_to_window()).enabled(self.can_leave(id)))
             .separator()
             .item(PopupItem::new(CLOSE, language::close()));
         tx.popup_menu(
@@ -245,6 +253,7 @@ impl App {
             move |s: &mut App, chosen, tx| match chosen {
                 Some(MOVE) => s.move_tab(id, to, tx),
                 Some(COPY) => s.copy_tab(id, tx),
+                Some(LEAVE) => s.move_to_window(id, tx),
                 Some(CLOSE) => s.close_tab(id, tx),
                 _ => {}
             },
@@ -737,6 +746,44 @@ mod tests {
     }
 
     #[test]
+    fn a_new_pane_takes_half_of_the_width() {
+        let dir = TempDir::new("even halves");
+        let store = dir.0.join("session.json");
+        let paths = ["a.txt", "b.txt"].map(|n| dir.0.join(n));
+        for path in &paths {
+            std::fs::write(path, "글").unwrap();
+        }
+        let (mut rt, _rx) = begin(&store, paths.map(Location::Local).to_vec());
+        let ids: Vec<u64> = rt.state.tabs().map(|t| t.id).collect();
+        // Returns the widths before and after a change.
+        let mut change = |change: &dyn Fn(&mut App, &mut Tx)| {
+            rt.state.ratio = 0.25;
+            rt.update(|s, tx| change(s, tx));
+            rt.frame(0.1);
+            (rt.state.halves.len(), rt.state.ratio)
+        };
+        let join = |s: &mut App, tx: &mut Tx| s.split(tx);
+        assert_eq!(change(&|s, tx| s.split(tx)), (2, 0.5));
+        assert_eq!(change(&|s, _| s.go_to_half(0)), (2, 0.25));
+        assert_eq!(change(&join).0, 1);
+        // A tab that is dragged to either side.
+        for to in [1, 0] {
+            assert_eq!(change(&|s, tx| s.move_tab(ids[0], to, tx)), (2, 0.5));
+            assert_eq!(change(&join).0, 1);
+        }
+        assert_eq!(change(&|s, tx| s.copy_tab(ids[1], tx)), (2, 0.5));
+        assert_eq!(change(&join).0, 1);
+        assert_eq!(change(&|s, _| s.save()), (1, 0.25));
+        drop(rt);
+
+        // The width of an earlier split is still in the session file.
+        let (mut rt, _rx) = begin(&store, Vec::new());
+        assert_eq!((rt.state.halves.len(), rt.state.ratio), (1, 0.25));
+        rt.update(|s, tx| s.split(tx));
+        assert_eq!((rt.state.halves.len(), rt.state.ratio), (2, 0.5));
+    }
+
+    #[test]
     fn a_new_start_opens_both_halves() {
         let dir = TempDir::new("halves");
         let names = ["a.txt", "b.txt", "c.txt"];
@@ -752,7 +799,7 @@ mod tests {
         frames(&mut rt);
         rt.update(|s, tx| s.activate(0, 1, tx));
         until(&mut rt, &rx, loaded);
-        rt.update(super::super::on_quit);
+        rt.update(super::super::windows::on_quit);
         let was = tabs(&rt.state);
         assert_eq!(was, ["*a.txt [b.txt] c.txt", "[c.txt]"]);
         drop(rt);

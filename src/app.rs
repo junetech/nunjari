@@ -1,4 +1,4 @@
-//! The main window contains a file list and one or two tabbed panes.
+//! A window contains a file list and one or two tabbed panes.
 
 #[cfg(test)]
 mod drag_tests;
@@ -10,15 +10,18 @@ mod halves;
 mod reference_tests;
 #[cfg(test)]
 mod search_tests;
+#[cfg(test)]
+mod window_tests;
+mod windows;
 
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc::Receiver;
 
 use rune::{
-    Color, Cx, El, FileDialogOptions, GrowthSpec, Key, KeyEvent, LaunchArgs, PointerPress,
-    PopupItem, PopupMenu, ScrollSpec, SelectionMenuContext, TextEdit, TextSelection, Tx, Waker,
-    WheelEvent, col, el, row, text, text_input,
+    Color, Cx, El, FileDialogOptions, GrowthSpec, Key, KeyEvent, PointerPress, PopupItem,
+    PopupMenu, ScrollSpec, SelectionMenuContext, TextEdit, TextSelection, Tx, Waker, WheelEvent,
+    col, el, row, text, text_input,
 };
 use rune_kit::diff::DiffState;
 use rune_kit::{Kit, math};
@@ -43,8 +46,11 @@ use crate::synctex::{Around, Links};
 use crate::text::TextView;
 use crate::watch;
 use halves::{Dragged, Half, beside, takes_tabs};
+use windows::Windows;
 
 pub type Wake = Arc<dyn Fn() + Send + Sync>;
+
+const SIZE: (f32, f32) = (900.0, 1000.0);
 
 pub const BAR: f32 = 40.0;
 const SIDE: f32 = 260.0;
@@ -64,6 +70,8 @@ const WRAP: &str = "wrap";
 const COPY_VISIBILITY_PROMPT: &str = "copy file visibility prompt";
 const EDIT: &str = "edit settings";
 const ABOUT: &str = "about";
+const NEW_WINDOW: &str = "new window";
+const QUIT: &str = "quit";
 /// The menu item that saves the current font size as the default.
 const AS_DEFAULT: &str = "default";
 
@@ -115,6 +123,14 @@ impl Tab {
             None => self.place.clone(),
         }
     }
+
+    fn saved(&self) -> Saved {
+        Saved {
+            at: self.path.clone(),
+            changes: self.kind == Kind::Changes,
+            place: self.place(),
+        }
+    }
 }
 
 /// A pending SyncTeX jump between a PDF and its source.
@@ -146,13 +162,19 @@ enum Panel {
     About,
 }
 
+/// The state of one window.
 pub struct App {
+    /// The number of this window in `windows`.
+    window: u64,
+    windows: Windows,
+    /// Tells the file watcher whether this window is on screen.
+    screen: watch::Window,
+    /// What this window restores, until it exists.
+    first: Session,
     /// The paths from the command line, until the window exists.
     start: Vec<Location>,
-    /// Path to the session file. None disables session storage.
-    store: Option<PathBuf>,
-    /// The last session saved to disk.
-    stored: Session,
+    /// The other windows of the last session, until the event loop runs.
+    others: Vec<App>,
     settings: Settings,
     /// Settings store. `None` disables persistence.
     kept: Option<settings::Store>,
@@ -201,6 +223,8 @@ fn action(what: &str) -> &'static str {
 }
 
 impl App {
+    /// Restore the windows of the last session, and return the one that opens first. The window
+    /// that the user left last opens after the others, so that it is in front, and shows `start`.
     pub fn new(
         store: Option<PathBuf>,
         mut kept: Option<settings::Store>,
@@ -213,13 +237,38 @@ impl App {
         if let Some(kept) = &kept {
             kept.write_schema();
         }
+        let (windows, sessions) = Windows::read(store);
+        let window = |(id, session): (u64, Session)| {
+            let session = session.without_missing();
+            let place = (windows.clone(), id);
+            App::window(place, session, settings.clone(), kept.clone())
+        };
+        // There is always at least one window.
+        let mut all: Vec<App> = sessions.into_iter().map(window).collect();
+        all[0].start = start;
+        all[0].notice = problem.map(|p| p.text());
+        all.reverse();
+        let mut first = all.remove(0);
+        first.others = all;
+        first
+    }
+
+    fn window(
+        (windows, window): (Windows, u64),
+        first: Session,
+        settings: Settings,
+        kept: Option<settings::Store>,
+    ) -> Self {
         App {
-            start,
+            window,
+            windows,
+            screen: watch::Window::default(),
+            first,
+            start: Vec::new(),
+            others: Vec::new(),
             settings,
             kept,
             turned: 0.0,
-            store,
-            stored: Session::default(),
             wake: None,
             folder: None,
             scrolled: 0.0,
@@ -235,7 +284,7 @@ impl App {
             server: None,
             links: Links::default(),
             jump: None,
-            notice: problem.map(|p| p.text()),
+            notice: None,
             math: math::Client::default(),
             opening: None,
         }
@@ -266,9 +315,18 @@ impl App {
         self.notice = read.problem.map(|p| p.text());
     }
 
-    /// Apply the settings and preserve the reading position. Return `true` if any setting
-    /// changed.
+    /// Change the settings in every window. Return `true` if any setting changed.
     fn change(&mut self, change: impl FnOnce(&mut Settings), tx: &mut Tx) -> bool {
+        let changed = self.apply(change, tx);
+        if changed {
+            self.share_settings();
+        }
+        changed
+    }
+
+    /// Apply the settings to this window and preserve the reading position. Return `true` if any
+    /// setting changed.
+    fn apply(&mut self, change: impl FnOnce(&mut Settings), tx: &mut Tx) -> bool {
         let mut old = self.settings.clone();
         change(&mut self.settings);
         let mut new = self.settings.clone();
@@ -348,6 +406,9 @@ impl App {
             ))
             .item(edit.enabled(self.kept.is_some()))
             .item(PopupItem::new(ABOUT, language::about()))
+            .separator()
+            .item(PopupItem::new(NEW_WINDOW, language::new_window()).shortcut_hint("Ctrl+Shift+N"))
+            .item(PopupItem::new(QUIT, language::quit()).shortcut_hint("Ctrl+Q"))
     }
 
     fn change_look(&mut self, chosen: &str, tx: &mut Tx) {
@@ -370,6 +431,8 @@ impl App {
             }
             EDIT => self.edit_settings(),
             ABOUT => self.panel = Some(Panel::About),
+            NEW_WINDOW => self.open_empty_window(),
+            QUIT => tx.quit(),
             chosen => {
                 if let Some(id) = chosen.strip_prefix(LANGUAGE) {
                     if let Some(language) = Language::from_id(id) {
@@ -387,10 +450,9 @@ impl App {
     /// Show the licenses of Nunjari and of the works in it, in a tab.
     pub fn show_licenses(&mut self, tx: &mut Tx) {
         self.close_panel();
-        // Next to the session file, where Nunjari keeps its own data.
-        let folder = self.store.as_ref().and_then(|s| s.parent());
+        let folder = self.windows.data_folder();
         let folder = folder.ok_or_else(|| std::io::Error::other("LOCALAPPDATA"));
-        match folder.and_then(about::write_licenses) {
+        match folder.and_then(|f| about::write_licenses(&f)) {
             Ok(file) => self.open_file(Location::Local(file), tx),
             Err(e) => self.notice = Some(language::licenses_not_written(&e.to_string())),
         }
@@ -1295,11 +1357,7 @@ impl App {
                 if i <= half.active {
                     saved.active = saved.tabs.len();
                 }
-                saved.tabs.push(Saved {
-                    at: tab.path.clone(),
-                    changes: tab.kind == Kind::Changes,
-                    place: tab.place(),
-                });
+                saved.tabs.push(tab.saved());
             }
             if saved.tabs.is_empty() {
                 continue;
@@ -1314,18 +1372,11 @@ impl App {
 
     /// Save the session when it changes. Call this after tab, pane, or folder changes and on exit.
     /// There is no periodic save.
-    fn save(&mut self) {
-        let Some(file) = &self.store else { return };
-        let session = self.session();
-        // If saving fails, the next launch may restore an older session.
-        if session != self.stored && session.write(file).is_ok() {
-            self.stored = session;
-        }
+    fn save(&self) {
+        self.windows.save(self.window, self.session());
     }
 
     fn restore(&mut self, session: Session) {
-        self.stored = session.clone();
-        let session = session.without_missing();
         if let (Some(path), Some(wake)) = (session.folder, &self.wake) {
             self.folder = Some(Folder::open(path, wake.clone()));
         }
@@ -1352,17 +1403,16 @@ impl App {
 pub fn setup(s: &mut App, wake: Waker) {
     s.math.set_waker(wake.clone());
     s.begin(Arc::new(move || wake()));
+    s.show_others();
 }
 
 impl App {
-    /// Restore the previous session and open the paths from the command line. Load only the
+    /// Restore the tabs of the window and open the paths from the command line. Load only the
     /// visible documents.
     fn begin(&mut self, wake: Wake) {
         self.wake = Some(wake.clone());
-        if let Some(file) = &self.store {
-            let session = Session::read(file);
-            self.restore(session);
-        }
+        let session = std::mem::take(&mut self.first);
+        self.restore(session);
         for path in std::mem::take(&mut self.start) {
             if path.is_folder() {
                 if let Some((half, i)) = self.tab_of(Kind::Changes)
@@ -1388,20 +1438,9 @@ impl App {
     }
 }
 
-/// Handle paths from another instance of Nunjari.
-pub fn on_open_args(s: &mut App, launch: LaunchArgs, tx: &mut Tx) {
-    let folder = launch.cwd();
-    let paths = launch.args().iter().map(|a| Location::parse(a, folder));
-    s.open(paths.collect(), tx);
-}
-
-pub fn on_quit(s: &mut App, _: &mut Tx) {
-    s.save();
-}
-
 /// Defer updates while the window is hidden. Check for changes when it becomes visible again.
 pub fn poll(s: &mut App, _: f64, tx: &mut Tx) -> bool {
-    watch::set_visible(tx.window_visible());
+    s.screen.set_visible(tx.window_visible());
     if !tx.window_visible() {
         if let Some(c) = s.changes_mut() {
             c.follow(false, tx);
@@ -1462,6 +1501,17 @@ pub fn on_key_capture(s: &mut App, key: &KeyEvent, tx: &mut Tx) -> bool {
 }
 
 pub fn on_key(s: &mut App, key: &KeyEvent, tx: &mut Tx) -> bool {
+    match key.key {
+        Key::Command('n') if key.mods.shift => {
+            s.open_empty_window();
+            return true;
+        }
+        Key::Command('q') if !key.mods.shift => {
+            tx.quit();
+            return true;
+        }
+        _ => {}
+    }
     if s.panel.is_some() {
         // Ignore document shortcuts while a dialog is open.
         return false;
@@ -1638,6 +1688,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     }
     root.on_window_focus(|s: &mut App, focused, tx| {
         if focused {
+            s.come_back();
             s.read_settings(tx);
         }
         let shown = s.shows_changes();
@@ -2036,10 +2087,12 @@ pub mod tests {
     use std::sync::mpsc::channel;
     use std::time::Duration;
 
-    use rune::{Env, Runtime};
+    use rune::{Env, LaunchArgs, Runtime};
 
+    use super::windows::{on_open_args, on_quit};
     use super::*;
     use crate::render::tests::TempDir;
+    use crate::session;
     use crate::synctex::Origin;
 
     /// The tabs and the bar of the viewer are above the document.
@@ -2510,7 +2563,7 @@ pub mod tests {
         // The saved session excludes the server folder picker.
         rt.update(|s, tx| s.choose(SERVER, tx));
         assert_eq!(names(&rt.state)[5..], [action(SERVER)]);
-        let session = Session::read(&store);
+        let [session] = session::read(&store).try_into().expect("one window");
         assert_eq!(
             (session.halves[0].tabs.len(), session.halves[0].active),
             (5, 4)
@@ -3919,7 +3972,7 @@ pub mod tests {
 
         let (first, _rx) = open_changes(&repo);
         assert_eq!(first.state.changes().unwrap().requests(), 1);
-        first.state.session().write(&store).unwrap();
+        session::write(&store, &[first.state.session()]).unwrap();
         drop(first);
 
         let (mut rt, _rx) = begin(&store, Vec::new());

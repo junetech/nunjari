@@ -33,14 +33,7 @@ mod watch;
 mod words;
 mod worktree;
 
-use std::cell::OnceCell;
-use std::rc::Rc;
-
-use rune::AppSpec;
-
 use crate::source::Location;
-
-const SIZE: (f32, f32) = (900.0, 1000.0);
 
 fn command_error(message: &str, detail: &str) -> String {
     let detail = detail.trim();
@@ -77,33 +70,9 @@ fn main() -> std::io::Result<()> {
     }
     rune::set_app_icon_resource(icon_resource());
     let start = start.map(|a| Location::parse(&a, None)).collect();
-    let window = Rc::new(OnceCell::new());
-    let later = window.clone();
-    let session = session::file();
     let settings = settings::file().map(settings::Store::open);
-    let state = app::App::new(session, settings, start);
-    let scheme = state.settings().theme.scheme();
-    // Rune requires font family names that remain valid for the lifetime of the app.
-    let (text, code) = state.settings().families();
-    let app = AppSpec {
-        families: (text.leak(), code.leak()),
-        setup: Some(app::setup),
-        poll: Some(app::poll),
-        on_key: Some(app::on_key),
-        ..AppSpec::without_init("Nunjari", SIZE, app::view)
-    }
-    .with_state(state)
-    .on_key_capture(app::on_key_capture)
-    .color_scheme(scheme)
-    .font_smoothing(look::SMOOTHING)
-    .on_quit(app::on_quit)
-    .on_open_args(move |s, launch, tx| {
-        app::on_open_args(s, launch, tx);
-        if let Some(window) = later.get() {
-            rune::AppHandle::open(window);
-        }
-    });
-    let _ = window.set(app.handle());
-    app.run();
+    app::App::new(session::file(), settings, start)
+        .build()
+        .run();
     Ok(())
 }

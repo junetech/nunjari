@@ -94,8 +94,65 @@ const LONGEST_WAIT: Duration = Duration::from_secs(60);
 
 /// Each server uses one SSH connection to monitor all watched files.
 static SERVERS: Mutex<BTreeMap<String, Arc<Server>>> = Mutex::new(BTreeMap::new());
-/// Time when the window became hidden. Pause reconnection attempts while it remains hidden.
-static HIDDEN: Mutex<Option<Instant>> = Mutex::new(None);
+/// Pause reconnection attempts while no window is on screen.
+static SCREEN: Mutex<Screen> = Mutex::new(Screen {
+    windows: BTreeMap::new(),
+    next_id: 0,
+    hidden: None,
+});
+
+struct Screen {
+    /// Whether each open window is on screen.
+    windows: BTreeMap<u64, bool>,
+    next_id: u64,
+    /// Time when the last window left the screen.
+    hidden: Option<Instant>,
+}
+
+impl Screen {
+    /// Return how long all windows were hidden if one is on screen again.
+    fn update(&mut self) -> Option<Duration> {
+        let hidden = !self.windows.is_empty() && self.windows.values().all(|visible| !visible);
+        if !hidden {
+            return self.hidden.take().map(|h| h.elapsed());
+        }
+        self.hidden.get_or_insert_with(Instant::now);
+        None
+    }
+}
+
+/// A window that shows watched files. Dropping it means that the window is closed.
+pub struct Window(u64);
+
+impl Default for Window {
+    fn default() -> Self {
+        let mut screen = lock(&SCREEN);
+        screen.next_id += 1;
+        Window(screen.next_id)
+    }
+}
+
+impl Window {
+    /// Tells whether the window is on screen.
+    pub fn set_visible(&self, visible: bool) {
+        let mut screen = lock(&SCREEN);
+        if screen.windows.insert(self.0, visible) != Some(visible) {
+            let hidden = screen.update();
+            drop(screen);
+            seen_again(hidden);
+        }
+    }
+}
+
+impl Drop for Window {
+    fn drop(&mut self) {
+        let mut screen = lock(&SCREEN);
+        screen.windows.remove(&self.0);
+        let hidden = screen.update();
+        drop(screen);
+        seen_again(hidden);
+    }
+}
 
 #[derive(Default)]
 struct Server {
@@ -130,18 +187,10 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Tells whether the window is on screen.
-pub fn set_visible(visible: bool) {
-    let mut hidden = lock(&HIDDEN);
-    if hidden.is_none() == visible {
-        return;
-    }
-    if !visible {
-        *hidden = Some(Instant::now());
-        return;
-    }
-    let long = hidden.take().is_some_and(|h| h.elapsed() > LONGEST_WAIT);
-    drop(hidden);
+/// Continue watching after all windows were hidden for this long.
+fn seen_again(hidden: Option<Duration>) {
+    let Some(hidden) = hidden else { return };
+    let long = hidden > LONGEST_WAIT;
     for server in lock(&SERVERS).values() {
         let mut state = lock(&server.state);
         if long || !state.connected {
@@ -206,7 +255,7 @@ impl Server {
         let mut wait = Duration::from_secs(1);
         loop {
             let mut state = lock(&self.state);
-            while state.files.is_empty() || lock(&HIDDEN).is_some() {
+            while state.files.is_empty() || lock(&SCREEN).hidden.is_some() {
                 state = self.wait(state);
             }
             drop(state);
@@ -313,6 +362,31 @@ mod tests {
 
     use super::*;
     use crate::render::tests::TempDir;
+
+    #[test]
+    fn the_screen_is_empty_only_if_every_window_is_hidden() {
+        let mut screen = Screen {
+            windows: BTreeMap::new(),
+            next_id: 0,
+            hidden: None,
+        };
+        let mut set = |id, visible: Option<bool>| {
+            match visible {
+                Some(visible) => screen.windows.insert(id, visible),
+                None => screen.windows.remove(&id),
+            };
+            let back = screen.update().is_some();
+            (screen.hidden.is_some(), back)
+        };
+        assert_eq!(set(1, Some(true)), (false, false));
+        assert_eq!(set(2, Some(true)), (false, false));
+        assert_eq!(set(1, Some(false)), (false, false), "2 is on screen");
+        assert_eq!(set(2, Some(false)), (true, false));
+        assert_eq!(set(2, Some(false)), (true, false));
+        assert_eq!(set(1, Some(true)), (false, true));
+        assert_eq!(set(1, None), (true, false), "only 2 is left");
+        assert_eq!(set(2, None), (false, true));
+    }
 
     #[test]
     fn reports_writes_and_replacements_of_the_file_only() {

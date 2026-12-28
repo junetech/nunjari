@@ -242,6 +242,7 @@ fn read(bytes: &[u8]) -> Read {
 }
 
 /// The settings file on disk.
+#[derive(Clone)]
 pub struct Store {
     file: PathBuf,
     /// File contents from the most recent read or write.
