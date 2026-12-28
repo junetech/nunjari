@@ -1,9 +1,10 @@
 # Nunjari에서 쓰는 Rune 포크
 
-Nunjari는 [Rune 원본](https://github.com/anomalyco/rune)의 `dev`에 필요한 변경을
-추가한 [포크](https://github.com/junetech/rune)를 사용합니다. 빌드할 때는
+Nunjari는 [Rune 원본](https://github.com/anomalyco/rune)의 `dev`를 수정한
+[포크](https://github.com/junetech/rune)를 씁니다. 빌드할 때는
 [Cargo.toml](../Cargo.toml)의 `rev`에 지정한 커밋을 가져옵니다. 포크의
-`nunjari` 브랜치를 옮겨도 기존 빌드에 필요한 커밋은 보존 태그로 남겨 둡니다.
+`nunjari` 브랜치가 바뀌어도 이전 버전을 빌드할 수 있도록 해당 커밋에 보존 태그를
+붙입니다.
 
 ## 현재 기준
 
@@ -17,8 +18,8 @@ Nunjari는 [Rune 원본](https://github.com/anomalyco/rune)의 `dev`에 필요�
 
 ## 포크에 남겨 둔 변경
 
-아래 네 커밋을 위에서부터 차례로 적용했습니다. 앞의 세 커밋은 이전 포크의
-변경을 그대로 옮긴 것입니다.
+아래 네 커밋을 순서대로 적용했습니다. 앞의 세 커밋은 이전 포크에서 그대로
+옮겼습니다.
 
 | 커밋 | 변경한 이유 | 원본으로 대체하기 전에 확인할 사항 |
 | --- | --- | --- |
@@ -33,30 +34,30 @@ Nunjari는 [Rune 원본](https://github.com/anomalyco/rune)의 `dev`에 필요�
   [PR #12666](https://github.com/anomalyco/rune/pull/12666)의
   `WordBreak::KeepHangul`을 사용합니다. 한자와 인라인 코드 뒤의 조사는
   [PR #12735](https://github.com/anomalyco/rune/pull/12735)의 규칙을 따릅니다.
-- 줄 나눔 기준은 [PR #12747](https://github.com/anomalyco/rune/pull/12747)에서
-  추가된 `Markdown::word_break`, `CodeView::word_break`,
-  `DiffView::word_break`로 전달합니다. 이전 포크의 `206b7f8c2`는 이 기능으로
-  대체했습니다. 이전 포크에서는 Markdown 표의 열 너비를 글자 단위로 계산해,
-  어절 모드의 좁은 열에서 단어가 한 글자씩 나뉘었습니다. 원본은 열 너비를
-  계산할 때도 줄 나눔 기준을 적용합니다. 긴 Markdown 문서, 텍스트 파일,
-  diff에서 기준을 바꿨다가 되돌려 이미 보이는 줄과 스크롤해서 새로 표시한 줄에
-  모두 적용되는지 확인합니다.
-- 두 가상 목록의 순서가 바뀔 때 쓰는 그리기 캐시는
-  [PR #12350](https://github.com/anomalyco/rune/pull/12350)의 수정을 사용합니다.
-- 입력란에 글자를 끌어 놓을 때 커서 위치를 계산하는 코드는
-  [PR #12728](https://github.com/anomalyco/rune/pull/12728)의 수정을 사용합니다.
+- [PR #12747](https://github.com/anomalyco/rune/pull/12747)에서 추가한
+  `Markdown::word_break`, `CodeView::word_break`, `DiffView::word_break`로
+  줄 나눔 기준을 전달합니다. 이 기능이 이전 포크의 `206b7f8c2`를 대체합니다.
+  이전 포크는 Markdown 표의 열 너비를 글자 단위로 계산했습니다. 그래서 어절
+  단위로 줄을 바꿔도 좁은 열에서는 단어가 한 글자씩 나뉘었습니다. 원본은 열
+  너비를 계산할 때도 줄 나눔 기준을 적용합니다. 긴 Markdown 문서, 텍스트 파일,
+  diff에서 기준을 바꿨다가 되돌립니다. 화면에 보이던 줄과 스크롤해 새로 나타난
+  줄에 모두 적용되는지 확인합니다.
+- [PR #12350](https://github.com/anomalyco/rune/pull/12350)에서 두 가상 목록의
+  순서가 바뀔 때 쓰는 그리기 캐시를 수정했습니다.
+- [PR #12728](https://github.com/anomalyco/rune/pull/12728)에서 입력란에 글자를
+  끌어 놓을 때 커서 위치를 계산하는 코드를 수정했습니다.
 - BibTeX 구문 강조는 [PR #12028](https://github.com/anomalyco/rune/pull/12028)에
   포함됐습니다. 밝은 테마와 어두운 테마에서 `.bib`와 `.BIB`를 확인합니다.
 
 ## 렌더링 최적화의 Cargo feature
 
-[PR #12781](https://github.com/anomalyco/rune/pull/12781)부터 화면 밖 행의
-배치를 미루는 최적화와 바뀐 영역만 다시 만드는 최적화가 각각
-`eager-scroll-cull`과 `retained-region` feature로 나뉘었습니다. `full-runtime`은
-둘을 켜지 않습니다. Nunjari에서는 `native-file-dialog`에 포함된
-`desktop-shell`이 둘을 켭니다. 원본에서 이 관계가 바뀌어도 최적화가 유지되도록
-`Cargo.toml`에도 두 feature를 적었습니다. 실제 빌드에서 켜진 feature는 다음
-명령으로 확인합니다.
+[PR #12781](https://github.com/anomalyco/rune/pull/12781)부터 두 최적화를 따로
+켤 수 있습니다. `eager-scroll-cull`은 화면 밖 행의 배치를 미루고,
+`retained-region`은 바뀐 영역만 다시 만듭니다. `full-runtime`만으로는 둘 다
+켜지지 않습니다. Nunjari에서는 `native-file-dialog`에 포함된 `desktop-shell`이
+둘 다 켭니다. 원본의 의존 관계가 바뀌어도 두 최적화를 유지하려고
+`Cargo.toml`에도 명시했습니다. 실제 빌드에서 켜진 feature는 다음 명령으로
+확인합니다.
 
 ```powershell
 cargo tree --locked -e normal --target x86_64-pc-windows-msvc `
@@ -71,9 +72,9 @@ cargo tree --locked -e normal --target x86_64-pc-windows-msvc `
 원본에서 실패하고 포크에서 통과했습니다. 표의 열 너비 테스트 2개는 두 빌드에서
 모두 통과했습니다.
 
-아래 갱신 절차의 검사에서는 다음 네 테스트가 두 빌드에서 모두 실패했습니다.
-이전 기준인 `b6ce000ee`에서도 실패한 테스트입니다. 다음 갱신 때 같은 조건으로
-다시 확인합니다.
+아래 갱신 절차에 따라 검사한 결과, 두 빌드 모두 다음 네 테스트에서 실패했습니다.
+이전 기준 `b6ce000ee`에서도 같은 네 테스트가 실패했습니다. 다음 갱신 때 같은
+조건으로 다시 확인합니다.
 
 | 테스트 | 확인한 결과 |
 | --- | --- |
@@ -81,8 +82,8 @@ cargo tree --locked -e normal --target x86_64-pc-windows-msvc `
 | `wm_windowposchanged_and_create_guard_null_lparam` | 합성한 Win32 메시지를 보내는 테스트 도중 접근 위반으로 프로세스가 종료됐습니다. 이 테스트를 빼면 포크에서는 나머지 Win32 테스트 106개가 통과했습니다. |
 | `live_gpu_warm_prepare_latches_terminal_on_validation_without_marking_shared_gpu_lost`, `warm_prepare_validation_error_latches_without_panicking_and_does_not_park` | GPU 버퍼의 용도를 비워 두면 오류가 기록돼야 하는데, 첫 테스트에서는 오류를 확인하지 못했고 두 번째 테스트에서는 대기 시간을 초과했습니다. |
 
-검사 범위를 테스트 파일 전체로 넓히면 다음 실패도 두 빌드에서 똑같이
-나타났습니다. 위의 가상 목록 테스트는 `runtime_paint`의 수에 포함됩니다.
+테스트 파일 전체를 실행하자 두 빌드에서 같은 테스트가 실패했습니다.
+아래 표의 `runtime_paint`에는 앞서 언급한 가상 목록 테스트도 포함됩니다.
 
 | 범위 | 포크에서 통과 | 두 빌드에서 실패 |
 | --- | --- | --- |
@@ -92,9 +93,9 @@ cargo tree --locked -e normal --target x86_64-pc-windows-msvc `
 
 이 39개와 GPU 준비 단계의 테스트 2개 가운데 38개는 원본 저장소의
 [Windows CI](https://github.com/anomalyco/rune/actions/runs/52120573774)에서도
-실패했습니다. 이 CI는 새 기준보다 앞선 원본 커밋 `9041fe224`를 검사했습니다.
-나머지 3개는 `rune-kit-core`의 코드 편집기 캐시 테스트이고, 하나씩 실행하면
-통과했습니다. 각 실패의 원인은 조사하지 않았습니다.
+실패했습니다. CI에서 검사한 `9041fe224`는 새 기준보다 앞선 원본 커밋입니다.
+나머지 3개는 `rune-kit-core`의 코드 편집기 캐시 테스트로, 하나씩 실행하면
+통과했습니다. 실패 원인은 조사하지 않았습니다.
 
 ## 원본 갱신 절차
 
@@ -146,10 +147,10 @@ cargo tree --locked -e normal --target x86_64-pc-windows-msvc `
 
 ### Nunjari 저장소
 
-1. `Cargo.toml`에서 일반 의존성과 개발 의존성의 Rune `rev` 여섯 곳을 새 태그가
+1. `Cargo.toml`의 일반 의존성과 개발 의존성에서 모든 Rune `rev`를 새 태그가
    가리키는 커밋의 전체 해시로 바꿉니다. 로컬 경로로 검증했다면 Git URL도
-   복원합니다. `cargo tree`로 잠금 파일을 갱신하고 다른 의존성의 버전과
-   체크섬이 그대로인지 확인합니다.
+   복원합니다. `cargo tree`로 잠금 파일을 갱신하고 다른 의존성의 버전과 체크섬이
+   그대로인지 확인합니다.
 2. 고지문을 다시 만들고 테스트합니다.
 
    ```powershell
