@@ -918,6 +918,17 @@ impl App {
         }
     }
 
+    /// Reads the list on the left again: the files of the folder, or the changes.
+    fn refresh(&mut self) {
+        if self.list_changes {
+            if let Some(changes) = self.changes_mut() {
+                changes.refresh();
+            }
+        } else if let Some(folder) = &mut self.folder {
+            folder.refresh();
+        }
+    }
+
     /// Open the file picker with the paths available so far.
     fn find_file(&mut self) {
         if self.panel.is_some() {
@@ -1560,6 +1571,9 @@ pub fn on_key(s: &mut App, key: &KeyEvent, tx: &mut Tx) -> bool {
         Key::Command('+' | '=') => step(Step::Larger),
         Key::Command('-') => step(Step::Smaller),
         Key::Command('0') => step(Step::Reset),
+        // A key that is held down would read the list again and again.
+        Key::Function(5) if tx.key_repeat() => {}
+        Key::Function(5) => s.refresh(),
         Key::Command('p') => s.find_file(),
         Key::Command('w') => s.close(s.half, s.here().active, tx),
         Key::Command('o') => s.choose(FILES, tx),
@@ -1939,16 +1953,8 @@ fn notice(k: &Kit, message: &str) -> El {
 
 fn side(s: &App, folder: &Folder, k: &Kit, dark: bool) -> El {
     let changes = s.changes().filter(|_| s.list_changes);
-    let refresh =
-        button(k, language::refresh_list(), language::refresh()).on_press(|s: &mut App| {
-            if s.list_changes {
-                if let Some(c) = s.changes_mut() {
-                    c.refresh();
-                }
-            } else if let Some(folder) = &mut s.folder {
-                folder.refresh();
-            }
-        });
+    let refresh = button(k, language::refresh_list(), language::refresh())
+        .on_press(|s: &mut App| s.refresh());
     let find =
         button(k, language::find_file(), language::find()).on_press(|s: &mut App| s.find_file());
     let mut head = row().h(BAR).px(6.0).items_center();

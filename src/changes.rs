@@ -978,9 +978,6 @@ impl Changes {
         // These shortcuts also work when a Korean input method is active.
         match key.key {
             Key::Function(7) => self.step(!key.mods.shift, tx),
-            Key::Function(8) => {
-                self.state.next_file(!key.mods.shift, tx);
-            }
             _ => return self.state.key(key, tx),
         }
         true

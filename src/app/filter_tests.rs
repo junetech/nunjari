@@ -1,5 +1,6 @@
 //! File visibility in the tree, the finder and the View menu.
 
+use std::path::Path;
 use std::sync::mpsc::Receiver;
 
 use rune::{ElementInfo, Key, Runtime};
@@ -447,4 +448,29 @@ fn showing_all_files_reads_one_folder() {
     press(&mut rt, Key::Command('p'));
     until(&mut rt, &rx, all_searched);
     assert_eq!(rt.state.folder().unwrap().files().unwrap().len(), 1012);
+}
+
+#[test]
+fn f5_reads_the_list_on_the_left_again() {
+    let dir = TempDir::new("f5");
+    let (mut rt, rx) = open(&dir);
+    let root = rt.state.folder().unwrap().root().path();
+    std::fs::write(Path::new(&root).join("new.txt"), "").unwrap();
+    assert!(!has(&rt, "new.txt"));
+    press(&mut rt, Key::Function(5));
+    until(&mut rt, &rx, |s| !s.folder().unwrap().is_busy());
+    assert!(has(&rt, "new.txt"));
+
+    rt.click_by_role("button", language::changed_files());
+    until(&mut rt, &rx, |s| !s.changes().unwrap().waiting());
+    let requests = |rt: &Runtime<App>| rt.state.changes().unwrap().requests();
+    let before = requests(&rt);
+    press(&mut rt, Key::Function(5));
+    assert_eq!(requests(&rt), before + 1);
+    until(&mut rt, &rx, |s| !s.changes().unwrap().waiting());
+
+    // This key has no meaning.
+    let mut is_used = true;
+    rt.update(|s, tx| is_used = on_key(s, &Key::Function(8).into(), tx));
+    assert!(!is_used);
 }
