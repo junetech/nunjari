@@ -179,11 +179,11 @@ pub enum Loaded {
     Data(Stamp, Vec<u8>),
 }
 
-/// Why a file could not be read.
+/// The reason a file read failed.
 #[derive(Debug)]
 pub struct Failure {
     pub message: String,
-    /// The connection to the server failed. The file itself may be fine.
+    /// A connection error prevented the read. This tells us nothing about the file itself.
     pub is_connection: bool,
 }
 

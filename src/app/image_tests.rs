@@ -402,7 +402,7 @@ fn server_images_follow_their_changes() {
     wait(&mut rt, &rx, has((30.0, 50.0)));
 }
 
-/// Leave a Markdown tab and come back while the server is out of reach.
+/// Images reload after reconnection even if the user switches tabs while offline.
 #[test]
 #[ignore = "needs a server"]
 fn server_pictures_in_a_note_return_after_reconnecting() {
@@ -419,7 +419,7 @@ fn server_pictures_in_a_note_return_after_reconnecting() {
         let note = s.text_in(s.here().shown().unwrap().id).unwrap();
         note.rendered().map(|r| r.loaded()).unwrap_or_default()
     };
-    // There is nothing to interrupt before the server answers.
+    // Wait for the first file report and the image before cutting the connection.
     wait(&mut rt, &rx, |s| {
         let (connection, pictures) = note(s);
         connection > 0 && pictures == [Some(true)]
@@ -433,7 +433,7 @@ fn server_pictures_in_a_note_return_after_reconnecting() {
     ));
     for tab in [1, 0] {
         rt.update(|s, tx| s.activate(0, tab, tx));
-        // The first frames still hold the picture of the tab before.
+        // The first few frames can still show the previous tab.
         for _ in 0..4 {
             rt.frame(0.1);
         }

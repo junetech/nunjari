@@ -15,7 +15,7 @@ const DISCONNECTED: i32 = 255;
 #[cfg(test)]
 pub static STARTED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 
-/// Commands that contain one of these texts cannot reach the server.
+/// Simulate a connection failure for commands that contain any of these strings.
 #[cfg(test)]
 pub static CUT_OFF: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 

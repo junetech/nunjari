@@ -168,7 +168,7 @@ texts! {
     copy_visibility_prompt() "파일 표시 설정 프롬프트 복사", "Copy file visibility prompt";
     edit_settings() "설정 파일 열기", "Open settings file";
     new_window() "새 창", "New window";
-    // Restore all open windows on the next launch.
+    // Restore each window with an open tab or folder on the next launch.
     quit() "모두 종료", "Exit";
 
     // Leave a blank line for the user to add their request after pasting.

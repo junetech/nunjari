@@ -19,7 +19,7 @@ use crate::ssh;
 /// Watches one file until it is dropped.
 pub struct Watch {
     changed: Arc<AtomicBool>,
-    /// The latest connection on which the server reported this file. Zero for a local file.
+    /// Highest connection ID for which the server reported this file's state. Zero for local files.
     answered: Arc<AtomicU64>,
     _source: Source,
 }
@@ -30,8 +30,8 @@ enum Source {
 }
 
 impl Watch {
-    /// Call `wake` on the first possible change after each [`Self::take`] and when the server
-    /// answers on a new connection.
+    /// Call `wake` on the first possible change after each [`Self::take`]. Also wake when a new
+    /// connection reports the same file state.
     pub fn start(at: &Location, wake: impl Fn() + Send + 'static) -> rune_fs_watch::Result<Self> {
         let changed = Arc::new(AtomicBool::new(false));
         let flag = changed.clone();
@@ -70,8 +70,8 @@ impl Watch {
         self.changed.swap(false, Ordering::AcqRel)
     }
 
-    /// A number that grows each time the server answers on a new connection. Reads that failed
-    /// while it was lower can succeed now.
+    /// The connection ID increases when the server reports this file on a new connection.
+    /// Use it to retry reads that failed on an earlier connection.
     pub fn connection(&self) -> u64 {
         self.answered.load(Ordering::Acquire)
     }
@@ -193,7 +193,7 @@ struct File {
     /// The last state that the server reported.
     seen: Option<String>,
     answered: Arc<AtomicU64>,
-    /// Called with whether the file may have changed.
+    /// Pass `true` for a possible change or `false` for a new connection with no change.
     notify: Box<dyn Fn(bool) + Send>,
 }
 
@@ -360,7 +360,7 @@ impl Server {
     fn report(&self, connection: u64, path: &str, seen: &str) {
         let mut state = lock(&self.state);
         for file in state.files.values_mut().filter(|f| f.path == path) {
-            // The last lines of an older connection can arrive late.
+            // Late reports from an older connection must not lower the ID.
             let is_new = file.answered.fetch_max(connection, Ordering::AcqRel) < connection;
             // The first report counts too: the file may have changed since it was read.
             let is_changed = file.seen.as_deref() != Some(seen);

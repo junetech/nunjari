@@ -1,6 +1,6 @@
 //! Nunjari: a read-only document viewer.
-// Only launching the external editor, attaching to a console, and setting taskbar properties need
-// unsafe code.
+// We use unsafe code only to launch the external editor, attach to a console, and set
+// taskbar properties.
 #![deny(unsafe_code)]
 #![cfg_attr(not(test), windows_subsystem = "windows")]
 

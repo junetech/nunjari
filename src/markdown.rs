@@ -41,7 +41,7 @@ pub struct Rendered {
     images: Rc<ImageCache>,
     /// Keep references to the images so the cache retains them.
     held: Rc<RefCell<HashMap<ImageId, Held>>>,
-    /// The latest connection on which the server answered. See [`crate::watch::Watch::connection`].
+    /// Most recent ID from [`crate::watch::Watch::connection`] for this document.
     connection: u64,
     /// An image has finished loading.
     image_ready: Arc<AtomicBool>,
@@ -55,9 +55,9 @@ pub struct Rendered {
 
 struct Held {
     image: Image,
-    /// The image did not load because the connection to the server failed.
+    /// A connection error prevented the image from loading.
     is_cut_off: Arc<AtomicBool>,
-    /// The latest connection when loading started.
+    /// ID of the watch connection when the image request started.
     connection: u64,
 }
 
@@ -103,13 +103,14 @@ impl Rendered {
         self.preview = html::Preview::new(source);
     }
 
-    /// Whether an image has arrived since the last call or must load again.
+    /// Return `true` if an image finished loading since the last poll or needs a retry.
     pub fn poll(&mut self, connection: u64) -> bool {
         self.connection = connection;
         self.image_ready.swap(false, Ordering::AcqRel) | self.drop_cut_off()
     }
 
-    /// Drop the images that a newer connection may be able to load. The next frame requests them.
+    /// Evict only images that failed to load because of an earlier connection error.
+    /// The next frame requests them again.
     fn drop_cut_off(&self) -> bool {
         let mut held = self.held.borrow_mut();
         let before = held.len();
@@ -124,8 +125,7 @@ impl Rendered {
         held.len() < before
     }
 
-    /// The latest connection, and whether each requested image has loaded. `None` while it is
-    /// loading.
+    /// Return the watch connection ID and the result for each image. `None` means still loading.
     #[cfg(test)]
     pub fn loaded(&self) -> (u64, Vec<Option<bool>>) {
         let held = self.held.borrow();
@@ -601,7 +601,7 @@ mod tests {
     fn a_new_connection_loads_only_the_images_that_were_cut_off() {
         let at = Location::parse("server:/a.md".as_ref(), None);
         let mut note = Rendered::new(&at, 1, Arc::new(|| {}), &Place::Line(0));
-        // Images, as (cut off, connection when loading started).
+        // Each pair gives the error flag and the watch connection ID when the request began.
         for (i, (cut_off, connection)) in [(true, 1), (true, 2), (false, 1)].into_iter().enumerate()
         {
             let image = note.images.rgba(1, 1, vec![i as u8; 4]);
