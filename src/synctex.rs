@@ -834,10 +834,10 @@ fn read_for(pdf: &Location, source: Option<&Location>) -> Answer {
     let packed = match load(&pdf.parent().join(&name), None, Some(PACKED)) {
         Ok(Loaded::Data(_, packed)) => packed,
         Ok(_) => return Err(language::synctex_too_large(&name)),
-        Err(e) if e == language::no_file() => {
+        Err(e) if e.message == language::no_file() => {
             return Err(language::no_synctex(&name));
         }
-        Err(e) => return Err(format!("{name}: {e}")),
+        Err(e) => return Err(format!("{name}: {}", e.message)),
     };
     let mut text = Vec::new();
     let mut unpacked = GzDecoder::new(packed.as_slice()).take(UNPACKED);

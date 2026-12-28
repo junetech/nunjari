@@ -390,7 +390,7 @@ impl Worker {
             }
             Ok(Loaded::Large(stamp)) => Err(language::large_image_file(stamp.1 as f64 / 1e6)),
             Ok(Loaded::Data(stamp, data)) => self.open(data).map(|opened| (stamp, opened)),
-            Err(message) => Err(message),
+            Err(failure) => Err(failure.message),
         };
         match result {
             Ok((stamp, (info, image))) => {

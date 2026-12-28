@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader};
 use std::path::Path;
 use std::process::{ChildStdin, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -19,6 +19,8 @@ use crate::ssh;
 /// Watches one file until it is dropped.
 pub struct Watch {
     changed: Arc<AtomicBool>,
+    /// The latest connection on which the server reported this file. Zero for a local file.
+    answered: Arc<AtomicU64>,
     _source: Source,
 }
 
@@ -28,23 +30,32 @@ enum Source {
 }
 
 impl Watch {
-    /// Call `wake` on the first possible change after each [`Self::take`].
+    /// Call `wake` on the first possible change after each [`Self::take`] and when the server
+    /// answers on a new connection.
     pub fn start(at: &Location, wake: impl Fn() + Send + 'static) -> rune_fs_watch::Result<Self> {
         let changed = Arc::new(AtomicBool::new(false));
         let flag = changed.clone();
-        let changed_now = move || {
-            if !flag.swap(true, Ordering::AcqRel) {
+        let notify = move |is_changed: bool| {
+            if !is_changed || !flag.swap(true, Ordering::AcqRel) {
                 wake();
             }
         };
+        let answered = Arc::new(AtomicU64::new(0));
         let source = match at {
-            Location::Local(path) => Source::Local(local(path, changed_now)?),
-            Location::Remote { host, path } => {
-                Source::Remote(Registration::new(host, path, Box::new(changed_now)))
-            }
+            Location::Local(path) => Source::Local(local(path, move || notify(true))?),
+            Location::Remote { host, path } => Source::Remote(Registration::new(
+                host,
+                File {
+                    path: path.clone(),
+                    seen: None,
+                    answered: answered.clone(),
+                    notify: Box::new(notify),
+                },
+            )),
         };
         Ok(Self {
             changed,
+            answered,
             _source: source,
         })
     }
@@ -57,6 +68,12 @@ impl Watch {
     /// Whether the file may have changed since the last call.
     pub fn take(&self) -> bool {
         self.changed.swap(false, Ordering::AcqRel)
+    }
+
+    /// A number that grows each time the server answers on a new connection. Reads that failed
+    /// while it was lower can succeed now.
+    pub fn connection(&self) -> u64 {
+        self.answered.load(Ordering::Acquire)
     }
 }
 
@@ -175,7 +192,9 @@ struct File {
     path: String,
     /// The last state that the server reported.
     seen: Option<String>,
-    changed: Box<dyn Fn() + Send>,
+    answered: Arc<AtomicU64>,
+    /// Called with whether the file may have changed.
+    notify: Box<dyn Fn(bool) + Send>,
 }
 
 struct Registration {
@@ -203,7 +222,7 @@ fn seen_again(hidden: Option<Duration>) {
 }
 
 impl Registration {
-    fn new(host: &str, path: &str, changed: Box<dyn Fn() + Send>) -> Self {
+    fn new(host: &str, file: File) -> Self {
         let server = lock(&SERVERS)
             .entry(host.to_owned())
             .or_insert_with(|| {
@@ -221,11 +240,6 @@ impl Registration {
             state.next_id += 1;
             state.version += 1;
             let id = state.next_id;
-            let file = File {
-                path: path.to_owned(),
-                seen: None,
-                changed,
-            };
             state.files.insert(id, file);
             id
         };
@@ -326,7 +340,7 @@ impl Server {
             while output.read_until(b'\n', &mut line).is_ok_and(|n| n > 0) {
                 let text = String::from_utf8_lossy(&line);
                 if let Some((state, path)) = text.trim_end_matches('\n').split_once('\t') {
-                    server.report(path, state);
+                    server.report(connection, path, state);
                 }
                 line.clear();
             }
@@ -343,13 +357,18 @@ impl Server {
         input
     }
 
-    fn report(&self, path: &str, seen: &str) {
+    fn report(&self, connection: u64, path: &str, seen: &str) {
         let mut state = lock(&self.state);
         for file in state.files.values_mut().filter(|f| f.path == path) {
+            // The last lines of an older connection can arrive late.
+            let is_new = file.answered.fetch_max(connection, Ordering::AcqRel) < connection;
             // The first report counts too: the file may have changed since it was read.
-            if file.seen.as_deref() != Some(seen) {
+            let is_changed = file.seen.as_deref() != Some(seen);
+            if is_changed {
                 file.seen = Some(seen.to_owned());
-                (file.changed)();
+            }
+            if is_new || is_changed {
+                (file.notify)(is_changed);
             }
         }
     }
@@ -386,6 +405,30 @@ mod tests {
         assert_eq!(set(1, Some(true)), (false, true));
         assert_eq!(set(1, None), (true, false), "only 2 is left");
         assert_eq!(set(2, None), (false, true));
+    }
+
+    #[test]
+    fn a_new_connection_is_reported_even_without_a_change() {
+        let server = Server::default();
+        let (tx, rx) = channel();
+        let answered = Arc::new(AtomicU64::new(0));
+        let file = File {
+            path: "/a".to_owned(),
+            seen: None,
+            answered: answered.clone(),
+            notify: Box::new(move |is_changed| tx.send(is_changed).unwrap()),
+        };
+        lock(&server.state).files.insert(1, file);
+        let report = |connection, seen| {
+            server.report(connection, "/a", seen);
+            rx.try_iter().collect::<Vec<_>>()
+        };
+        assert_eq!(report(1, "x"), [true]);
+        assert_eq!(report(1, "x"), [false; 0]);
+        assert_eq!(report(3, "x"), [false]);
+        assert_eq!(report(1, "x"), [false; 0], "a late line");
+        assert_eq!(answered.load(Ordering::Acquire), 3);
+        assert_eq!(report(3, "y"), [true]);
     }
 
     #[test]

@@ -104,14 +104,16 @@ fn server_files_load_once() {
     let large = load(&file, None, Some(4));
     assert!(matches!(large, Ok(Loaded::Large(s)) if s == stamp));
     let missing = load(&server.at("없음"), None, None).err().unwrap();
-    assert!(missing.contains("찾을 수 없습니다"), "{missing}");
+    assert!(missing.message.contains("찾을 수 없습니다"), "{missing:?}");
+    assert!(!missing.is_connection);
     let folder = load(&server.at(""), None, None).err().unwrap();
-    assert!(folder.contains("폴더를 열려면"), "{folder}");
+    assert!(folder.message.contains("폴더를 열려면"), "{folder:?}");
     // The file name did not run as a command.
     assert_eq!(server.run("ls x 2>/dev/null; true"), "");
     let nowhere = Location::parse("nunjari-no-such-host.invalid:/a.b".as_ref(), None);
     let error = load(&nowhere, None, None).err().unwrap();
-    assert!(error.contains("연결할 수 없습니다"), "{error}");
+    assert!(error.message.contains("연결할 수 없습니다"), "{error:?}");
+    assert!(error.is_connection);
 }
 
 #[test]

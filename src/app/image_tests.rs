@@ -401,3 +401,45 @@ fn server_images_follow_their_changes() {
     server.write("a.png", &files::bmp(30, 50));
     wait(&mut rt, &rx, has((30.0, 50.0)));
 }
+
+/// Leave a Markdown tab and come back while the server is out of reach.
+#[test]
+#[ignore = "needs a server"]
+fn server_pictures_in_a_note_return_after_reconnecting() {
+    let server = crate::server_tests::Server::alone();
+    server.write("a.png", &files::png(40, 20));
+    server.write("note.md", b"# note\n\n![](a.png)\n");
+    let dir = TempDir::new("server note");
+    let local = dir.0.join("b.txt");
+    std::fs::write(&local, "b").unwrap();
+    let paths = vec![server.at("note.md"), Location::Local(local)];
+    let (mut rt, rx) = begin(&dir.0.join("session.json"), paths);
+    rt.update(|s, tx| s.activate(0, 0, tx));
+    let note = |s: &mut App| {
+        let note = s.text_in(s.here().shown().unwrap().id).unwrap();
+        note.rendered().map(|r| r.loaded()).unwrap_or_default()
+    };
+    // There is nothing to interrupt before the server answers.
+    wait(&mut rt, &rx, |s| {
+        let (connection, pictures) = note(s);
+        connection > 0 && pictures == [Some(true)]
+    });
+
+    let cut_off = ["a.png", "note.md"].map(|name| format!("{}/{name}", server.folder));
+    *crate::ssh::CUT_OFF.lock().unwrap() = cut_off.to_vec();
+    let find = format!("pgrep -f -- 'python3 -c .*{}'", server.folder);
+    server.run(&format!(
+        "for p in $({find}); do [ $p = $$ ] || kill $p; done"
+    ));
+    for tab in [1, 0] {
+        rt.update(|s, tx| s.activate(0, tab, tx));
+        // The first frames still hold the picture of the tab before.
+        for _ in 0..4 {
+            rt.frame(0.1);
+        }
+    }
+    wait(&mut rt, &rx, |s| note(s).1 == [Some(false)]);
+
+    crate::ssh::CUT_OFF.lock().unwrap().clear();
+    wait(&mut rt, &rx, |s| note(s).1 == [Some(true)]);
+}

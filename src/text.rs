@@ -205,8 +205,9 @@ impl TextView {
                 Event::Failed(message) => self.message = Some(message),
             }
         }
+        let connection = self.watch.as_ref().map_or(0, Watch::connection);
         if let Some(r) = self.rendered() {
-            changed |= r.poll();
+            changed |= r.poll(connection);
         }
         if let Some(picture) = self.picture() {
             changed |= picture.poll(tx);

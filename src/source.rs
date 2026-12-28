@@ -179,6 +179,29 @@ pub enum Loaded {
     Data(Stamp, Vec<u8>),
 }
 
+/// Why a file could not be read.
+#[derive(Debug)]
+pub struct Failure {
+    pub message: String,
+    /// The connection to the server failed. The file itself may be fine.
+    pub is_connection: bool,
+}
+
+impl From<String> for Failure {
+    fn from(message: String) -> Self {
+        Failure {
+            message,
+            is_connection: false,
+        }
+    }
+}
+
+impl From<Failure> for String {
+    fn from(failure: Failure) -> Self {
+        failure.message
+    }
+}
+
 fn message(e: std::io::Error) -> String {
     match e.kind() {
         std::io::ErrorKind::NotFound => language::no_file().to_owned(),
@@ -187,7 +210,7 @@ fn message(e: std::io::Error) -> String {
 }
 
 /// Skip the read if the file stamp matches `loaded` or the file exceeds `limit`.
-pub fn load(at: &Location, loaded: Option<Stamp>, limit: Option<u64>) -> Result<Loaded, String> {
+pub fn load(at: &Location, loaded: Option<Stamp>, limit: Option<u64>) -> Result<Loaded, Failure> {
     match at {
         Location::Local(path) => {
             // Read the stamp before the contents so a concurrent write can trigger another read.
@@ -225,15 +248,18 @@ fn load_remote(
     path: &str,
     loaded: Option<Stamp>,
     limit: Option<u64>,
-) -> Result<Loaded, String> {
+) -> Result<Loaded, Failure> {
     let old = loaded.map(write_stamp).unwrap_or_default();
     let most = limit.map(|l| l.to_string()).unwrap_or_default();
-    let mut done = ssh::run(host, READ, &[path, &old, &most])?;
+    let mut done = ssh::run(host, READ, &[path, &old, &most]).map_err(|message| Failure {
+        message,
+        is_connection: true,
+    })?;
     match done.code {
         0 => {}
-        44 => return Err(language::no_file().to_owned()),
-        45 => return Err(language::folder_needs_slash().to_owned()),
-        _ => return Err(crate::command_error(language::file_not_read(), &done.error)),
+        44 => return Err(language::no_file().to_owned().into()),
+        45 => return Err(language::folder_needs_slash().to_owned().into()),
+        _ => return Err(crate::command_error(language::file_not_read(), &done.error).into()),
     }
     let broken = || language::bad_answer().to_owned();
     let end = done.output.iter().position(|&b| b == b'\n');

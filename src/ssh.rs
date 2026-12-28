@@ -15,6 +15,10 @@ const DISCONNECTED: i32 = 255;
 #[cfg(test)]
 pub static STARTED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 
+/// Commands that contain one of these texts cannot reach the server.
+#[cfg(test)]
+pub static CUT_OFF: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
 /// The command that runs `script` with `sh` on `host`, whatever the login shell is. The script
 /// reads `args` as `$1`, `$2` and so on.
 pub fn command(host: &str, script: &str, args: &[&str]) -> Command {
@@ -26,7 +30,13 @@ pub fn command(host: &str, script: &str, args: &[&str]) -> Command {
         line.push_str(&quote(arg));
     }
     #[cfg(test)]
-    STARTED.lock().unwrap().push(line.clone());
+    {
+        STARTED.lock().unwrap().push(line.clone());
+        let cut_off = CUT_OFF.lock().unwrap();
+        if cut_off.iter().any(|text| line.contains(text.as_str())) {
+            command.args(["-o", "HostName=nunjari-no-such-host.invalid"]);
+        }
+    }
     command
         .args(["-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10"])
         .args(["-o", "ServerAliveInterval=30"])

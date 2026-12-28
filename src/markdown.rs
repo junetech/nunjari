@@ -40,7 +40,9 @@ pub struct Rendered {
     preview: html::Preview,
     images: Rc<ImageCache>,
     /// Keep references to the images so the cache retains them.
-    held: Rc<RefCell<HashMap<ImageId, Image>>>,
+    held: Rc<RefCell<HashMap<ImageId, Held>>>,
+    /// The latest connection on which the server answered. See [`crate::watch::Watch::connection`].
+    connection: u64,
     /// An image has finished loading.
     image_ready: Arc<AtomicBool>,
     scroll: f32,
@@ -49,6 +51,14 @@ pub struct Rendered {
     top: Option<ScrollAnchor>,
     /// Set until the blocks exist again and the view scrolls to `top`.
     returning: bool,
+}
+
+struct Held {
+    image: Image,
+    /// The image did not load because the connection to the server failed.
+    is_cut_off: Arc<AtomicBool>,
+    /// The latest connection when loading started.
+    connection: u64,
 }
 
 /// Destination of a Markdown link.
@@ -81,6 +91,7 @@ impl Rendered {
                 wake();
             }))),
             held: Rc::default(),
+            connection: 0,
             image_ready,
             scroll,
             top,
@@ -92,9 +103,37 @@ impl Rendered {
         self.preview = html::Preview::new(source);
     }
 
-    /// Whether an image has arrived since the last call.
-    pub fn poll(&self) -> bool {
-        self.image_ready.swap(false, Ordering::AcqRel)
+    /// Whether an image has arrived since the last call or must load again.
+    pub fn poll(&mut self, connection: u64) -> bool {
+        self.connection = connection;
+        self.image_ready.swap(false, Ordering::AcqRel) | self.drop_cut_off()
+    }
+
+    /// Drop the images that a newer connection may be able to load. The next frame requests them.
+    fn drop_cut_off(&self) -> bool {
+        let mut held = self.held.borrow_mut();
+        let before = held.len();
+        held.retain(|&id, image| {
+            let again =
+                image.connection < self.connection && image.is_cut_off.load(Ordering::Acquire);
+            if again {
+                self.images.evict(id);
+            }
+            !again
+        });
+        held.len() < before
+    }
+
+    /// The latest connection, and whether each requested image has loaded. `None` while it is
+    /// loading.
+    #[cfg(test)]
+    pub fn loaded(&self) -> (u64, Vec<Option<bool>>) {
+        let held = self.held.borrow();
+        let state = |h: &Held| match h.image.error() {
+            Some(_) => Some(false),
+            None => h.image.is_ready().then_some(true),
+        };
+        (self.connection, held.values().map(state).collect())
     }
 
     pub fn place(&self) -> Place {
@@ -208,6 +247,7 @@ impl Rendered {
     pub fn view(&self, text: &Text, k: &Kit, word_break: rune::WordBreak) -> El {
         let id = self.id;
         let (images, held) = (self.images.clone(), self.held.clone());
+        let connection = self.connection;
         let folder = self.folder.clone();
         let pictures = self.preview.images.clone();
         let dark = k.dark;
@@ -220,7 +260,7 @@ impl Rendered {
             .word_break(word_break)
             .images(move |source| {
                 match target(&folder, html::Picture::source(&pictures, source, dark)) {
-                    Target::File(at) => Some(load(&images, &mut held.borrow_mut(), at)),
+                    Target::File(at) => Some(load(&images, &mut held.borrow_mut(), at, connection)),
                     // Images from the web are not fetched.
                     _ => None,
                 }
@@ -447,7 +487,12 @@ fn add_leaves<'a>(blocks: &'a [Block], above: &str, leaves: &mut Vec<Leaf<'a>>) 
 
 /// Decode images on the cache worker thread. Local cache keys include the file stamp. Remote cache
 /// keys use the location alone.
-fn load(images: &ImageCache, held: &mut HashMap<ImageId, Image>, at: Location) -> Image {
+fn load(
+    images: &ImageCache,
+    held: &mut HashMap<ImageId, Held>,
+    at: Location,
+    connection: u64,
+) -> Image {
     let stamp = match &at {
         Location::Local(path) => source::stamp(path).ok(),
         Location::Remote { .. } => None,
@@ -458,16 +503,27 @@ fn load(images: &ImageCache, held: &mut HashMap<ImageId, Image>, at: Location) -
         (i, &at, stamp).hash(&mut hasher);
         *part = hasher.finish().to_le_bytes();
     }
-    let image = || {
-        images.fetch_keyed(key, move |most| {
-            match source::load(&at, None, Some(most as u64)).map_err(ImageError)? {
+    let held = held.entry(key).or_insert_with(|| {
+        let is_cut_off = Arc::new(AtomicBool::new(false));
+        let cut_off = is_cut_off.clone();
+        let image = images.fetch_keyed(key, move |most| {
+            let loaded = source::load(&at, None, Some(most as u64)).map_err(|failure| {
+                cut_off.store(failure.is_connection, Ordering::Release);
+                ImageError(failure.message)
+            })?;
+            match loaded {
                 Loaded::Data(_, data) => Ok(data.into()),
                 Loaded::Large(_) => Err(ImageError("Image exceeds the size limit.".to_owned())),
                 Loaded::Same => Err(ImageError("No new image data.".to_owned())),
             }
-        })
-    };
-    held.entry(key).or_insert_with(image).clone()
+        });
+        Held {
+            image,
+            is_cut_off,
+            connection,
+        }
+    });
+    held.image.clone()
 }
 
 fn target(folder: &Location, link: &str) -> Target {
@@ -539,6 +595,31 @@ mod tests {
         ] {
             assert_eq!(target(folder, link), Target::Refused, "{link}");
         }
+    }
+
+    #[test]
+    fn a_new_connection_loads_only_the_images_that_were_cut_off() {
+        let at = Location::parse("server:/a.md".as_ref(), None);
+        let mut note = Rendered::new(&at, 1, Arc::new(|| {}), &Place::Line(0));
+        // Images, as (cut off, connection when loading started).
+        for (i, (cut_off, connection)) in [(true, 1), (true, 2), (false, 1)].into_iter().enumerate()
+        {
+            let image = note.images.rgba(1, 1, vec![i as u8; 4]);
+            let held = Held {
+                image: image.clone(),
+                is_cut_off: Arc::new(AtomicBool::new(cut_off)),
+                connection,
+            };
+            note.held.borrow_mut().insert(image.id(), held);
+        }
+        let mut poll = |connection| {
+            note.image_ready.store(false, Ordering::Release);
+            (note.poll(connection), note.held.borrow().len())
+        };
+        assert_eq!(poll(1), (false, 3));
+        assert_eq!(poll(2), (true, 2));
+        assert_eq!(poll(2), (false, 2), "once for each connection");
+        assert_eq!(poll(5), (true, 1), "the image that loaded stays");
     }
 
     #[test]
