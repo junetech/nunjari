@@ -5,44 +5,44 @@
   "additionalProperties": false,
   "properties": {
     "$schema": {
-      "description": "The location of this schema file.",
+      "description": "Location of this schema file.",
       "type": "string"
     },
     "language": {
-      "description": "The language of the window. ko is Korean, and en is English. system shows Korean if Windows is displayed in Korean, and English otherwise.",
+      "description": "Use ko for Korean or en for English. With system, Nunjari uses Korean if the Windows display language is Korean and English otherwise.",
       "enum": ["system", "ko", "en"],
       "default": "system"
     },
     "theme": {
-      "description": "system follows the Windows theme. light and dark always use that theme.",
+      "description": "Use system to follow the Windows theme. Choose light or dark to keep that theme regardless of Windows settings.",
       "enum": ["system", "light", "dark"],
       "default": "system"
     },
     "textFont": {
-      "description": "The font for body text. Enter the English name of the font, such as Malgun Gothic. null uses the default font.",
+      "description": "Enter the English name of the body font, such as Malgun Gothic. Use null for the default font.",
       "$ref": "#/definitions/font"
     },
     "codeFont": {
-      "description": "The font for code: text files, changes, Markdown source, and code in Markdown documents. Enter the English name of the font, such as D2Coding. null uses the default font.",
+      "description": "Font for text files, Git diffs, Markdown source, and code in rendered Markdown. Enter its English name, such as D2Coding. Use null for the default font.",
       "$ref": "#/definitions/font"
     },
     "wordWrap": {
-      "description": "Word wrap in text files, Markdown source, and changes. true breaks long lines at the width of the window. false lets them scroll sideways. This does not apply to rendered Markdown.",
+      "description": "In text files, Markdown source, and Git diffs, true wraps long lines to fit the window. Use false for horizontal scrolling. This setting does not affect rendered Markdown.",
       "type": "boolean",
       "default": true
     },
     "koreanLineBreak": {
-      "description": "Where Korean text can break. letter allows breaks between syllables. word keeps words whole, but can break a word that is longer than a line, and breaks after / and -. This does not apply to Chinese and Japanese. If the window is in English, letter applies in any case.",
+      "description": "Use letter to allow breaks between Korean syllables. Use word to keep words together. Lines can still break after / or - and within words wider than a line. This setting does not affect Chinese or Japanese. The English interface always uses letter.",
       "enum": ["word", "letter"],
       "default": "letter"
     },
     "document": {
-      "description": "The font size of rendered Markdown documents.",
+      "description": "Font size for rendered Markdown.",
       "$ref": "#/definitions/size",
       "default": { "now": 10.5, "default": 10.5 }
     },
     "code": {
-      "description": "The font size of text files, Markdown source, and changes.",
+      "description": "Font size for text files, Markdown source, and Git diffs.",
       "$ref": "#/definitions/size",
       "default": { "now": 9, "default": 9 }
     }
@@ -58,11 +58,11 @@
       "additionalProperties": false,
       "properties": {
         "now": {
-          "description": "The current font size in points. If it is missing, default applies.",
+          "description": "Current font size in points. If omitted, Nunjari uses the default value.",
           "$ref": "#/definitions/points"
         },
         "default": {
-          "description": "Ctrl+0 returns to this font size. The unit is points.",
+          "description": "Font size in points to restore with Ctrl+0.",
           "$ref": "#/definitions/points"
         }
       }

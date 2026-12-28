@@ -1,14 +1,14 @@
-"""Write THIRD-PARTY-NOTICES.txt: the licenses of everything that nunj.exe contains.
+"""Write bundled license notices for nunj.exe to THIRD-PARTY-NOTICES.txt.
 
-Run this from anywhere after Cargo.lock changes:
+After Cargo.lock changes, run this command from the repository root:
 
     python tools/notices.py
 
 Use --check to compare the result with the checked-in file without writing it.
 
-The package list comes from `cargo tree`. Read the license texts from the source directories
-reported by `cargo metadata`, including local checkouts. If a package has no license text,
-the script stops. Add the text to tools/licenses/ and list it in WITHOUT_TEXT.
+The script lists packages with `cargo tree` and reads licenses from the source directories
+that `cargo metadata` reports, including local checkouts. If a license is missing, the script
+stops. Add the text to tools/licenses/ and list it in WITHOUT_TEXT.
 """
 
 import argparse
@@ -24,7 +24,7 @@ TEXTS = ROOT / "tools" / "licenses"
 OUT = ROOT / "THIRD-PARTY-NOTICES.txt"
 WINDOWS = "x86_64-pc-windows-msvc"
 
-# Packages without a license text of their own, and the texts from their repositories.
+# Upstream license texts for packages that omit them.
 WITHOUT_TEXT = {
     "alloc-stdlib": "alloc-no-stdlib",  # the same repository, whose text that package contains
     "ratex-font": "ratex.txt",
@@ -38,7 +38,7 @@ WITHOUT_TEXT = {
     "wasmi_ir": "wasmi.txt",
     "wasmparser": "wasm-tools.txt",
 }
-# Packages of the Rust standard library that only its test and macro libraries use.
+# Standard library dependencies used only by tests and macro libraries.
 NOT_LINKED = {"getopts", "rustc-literal-escaper"}
 IS_TEXT = re.compile(r"(licen[cs]e|copying|copyright|notice|unlicense|ofl)", re.I)
 NOT_TEXT = {".rs", ".py", ".toml", ".html", ".json", ".yml", ".sh"}
@@ -62,7 +62,7 @@ def run(*command):
 
 
 def packages(manifest, target):
-    """The packages that the program built from `manifest` contains, without build tools."""
+    """List packages in the executable built from `manifest`, excluding build tools."""
     where = ["--locked", "--manifest-path", str(manifest)]
     tree = run("cargo", "tree", *where, "--target", target, "--edges", "normal,no-proc-macro",
                "--prefix", "none", "--format", "{p}")
@@ -84,7 +84,7 @@ def read(path):
 
 
 def texts_in(folder):
-    """The license files in a package. The folders of tests and other packages do not count."""
+    """Find license files, skipping test directories and nested packages."""
     for path in sorted(folder.iterdir()):
         if path.is_dir():
             if path.name not in ("tests", "target", ".git") and not (path / "Cargo.toml").exists():
@@ -186,7 +186,7 @@ def library_packages(folder):
 
 
 def standard_library():
-    """The Rust standard library and its packages, from the notices that Rust comes with."""
+    """Read the standard library and dependency notices bundled with Rust."""
     root = Path(run("rustc", "--print", "sysroot").strip())
     docs = root / "share" / "doc" / "rust"
     version = run("rustc", "--version").split()[1]

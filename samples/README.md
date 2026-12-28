@@ -1,7 +1,7 @@
 # Fonts in the sample PDFs
 
-The sample PDFs embed subsets of the following fonts. The fonts retain their
-own licenses. Nunjari's MIT license does not grant rights to the font files.
+The sample PDFs embed subsets of the fonts below. Each font has its own license.
+Nunjari's MIT license grants no rights to the font files.
 
 | PDF | Embedded font families |
 | --- | --- |
@@ -12,10 +12,10 @@ own licenses. Nunjari's MIT license does not grant rights to the font files.
 ## UnBatang and the embedding exception
 
 We rely on the Un Fonts project's [font exception](UnFonts-COPYING.txt)
-for the UnBatang subsets in `korean.pdf`. The exception allows a document to
-embed the font or unaltered portions of it without that alone placing the
-document under the GNU GPL. The linked file contains the original exception
-followed by the full GNU GPL version 2.
+for the UnBatang subsets in `korean.pdf`. Under this exception, embedding the
+font or unaltered parts of it does not by itself place a document under the GNU
+GPL. The linked file includes the original exception and the full GNU GPL
+version 2.
 
 ### Why the notices differ
 
@@ -31,9 +31,9 @@ followed by the full GNU GPL version 2.
   and noncommercial use of embedded fonts in documents and images.
 
 We apply the later project-wide notice to these fonts because the project
-continued to offer this [core release][releases] and the wiki states no
-version restriction. We found no explicit statement naming the 2008 release
-in the exception. This is our interpretation of the project's records.
+continued to offer this [core release][releases] and the wiki lists no version
+restrictions. This is our interpretation of the records. We found no explicit
+mention of the 2008 release in the exception.
 
 ### Which fonts were checked
 
@@ -57,10 +57,10 @@ references in composite glyphs.
 | `ac0b022` | 790/790 | 103/103 |
 | `abad767` | 789/789 | 103/103 |
 
-Check the embedded fonts again after rebuilding. [korean.tex](korean.tex)
-loads `kotex` without specifying a font, so another TeX installation may
-choose different fonts. Run `pdffonts samples/korean.pdf` from the repository
-root to see the font names and embedding status.
+[korean.tex](korean.tex) loads `kotex` without naming a font. Different TeX
+installations can select different fonts. After rebuilding, run
+`pdffonts samples/korean.pdf` from the repository root to see which fonts the
+PDF embeds.
 
 ### How to verify the archived license
 

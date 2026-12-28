@@ -17,7 +17,7 @@ use crate::synctex::{Around, Links};
 use crate::watch::Watch;
 use crate::worktree::{self, Worktree};
 
-/// The files of one server share a connection, which starts again when any test opens or closes one.
+/// Tests share one watch connection per server. Opening or closing a file restarts it.
 static TURN: RwLock<()> = RwLock::new(());
 
 pub struct Server {
@@ -66,6 +66,12 @@ impl Server {
         assert!(command.stdin(file).status().unwrap().success());
     }
 
+    /// Writes a small file in the test directory.
+    pub fn write(&self, name: &str, data: &[u8]) {
+        let bytes: String = data.iter().map(|b| format!("\\0{b:03o}")).collect();
+        self.run(&format!("printf '%b' '{bytes}' > 'new' && mv new '{name}'"));
+    }
+
     pub fn at(&self, path: &str) -> Location {
         Location::parse(format!("{}:{}", self.host, self.folder).as_ref(), None).join(path)
     }
@@ -98,14 +104,16 @@ fn server_files_load_once() {
     let large = load(&file, None, Some(4));
     assert!(matches!(large, Ok(Loaded::Large(s)) if s == stamp));
     let missing = load(&server.at("없음"), None, None).err().unwrap();
-    assert!(missing.contains("찾을 수 없습니다"), "{missing}");
+    assert!(missing.message.contains("찾을 수 없습니다"), "{missing:?}");
+    assert!(!missing.is_connection);
     let folder = load(&server.at(""), None, None).err().unwrap();
-    assert!(folder.contains("폴더를 열려면"), "{folder}");
+    assert!(folder.message.contains("폴더를 열려면"), "{folder:?}");
     // The file name did not run as a command.
     assert_eq!(server.run("ls x 2>/dev/null; true"), "");
     let nowhere = Location::parse("nunjari-no-such-host.invalid:/a.b".as_ref(), None);
     let error = load(&nowhere, None, None).err().unwrap();
-    assert!(error.contains("연결할 수 없습니다"), "{error}");
+    assert!(error.message.contains("연결할 수 없습니다"), "{error:?}");
+    assert!(error.is_connection);
 }
 
 #[test]
@@ -325,7 +333,7 @@ ln -s / away; ln -s .. output/loop; mkfifo output/pipe"#,
         "main.tex",
     ];
     let mut rows = marked(&folder);
-    // A link to a folder has a row, but it does not open and lead elsewhere.
+    // List the folder link without following it.
     for link in ["away", "output/loop"] {
         let row = folder.rows().iter().find(|r| r.path == link);
         assert!(!row.expect(link).dir, "{link}");
@@ -381,7 +389,7 @@ ln -s / away; ln -s .. output/loop; mkfifo output/pipe"#,
     assert!(!files.iter().any(|f| away(f) || f.starts_with(".git/")));
     folder.stop_finding();
 
-    // A subfolder, an empty folder, and a folder that is gone.
+    // Test a subfolder, an empty folder, and a folder that disappeared.
     let (mut inner, rx) = open("output/run 01/");
     inner.show_all(true);
     settle(&mut inner, &rx);
@@ -438,12 +446,12 @@ fn server_requests_that_nobody_needs_end() {
         start.elapsed()
     );
     stopping.join().unwrap();
-    // One that has not started never starts.
+    // Cancel a pending command before it starts.
     let before = started(&server);
     assert!(ssh::run_until(&server.host, "true", &[&server.folder], &stop).is_err());
     assert!(started(&server) == before + 1 && start.elapsed() < Duration::from_secs(4));
 
-    // Leave the finder, and then the folder, in the middle of a search.
+    // Close the finder and then the folder during a search.
     server.run("git init -q; mkdir a; touch a/b; echo a > .gitignore");
     let (tx, rx) = channel();
     let wake = Arc::new(move || tx.send(()).unwrap_or_default());
@@ -543,7 +551,7 @@ fn server_reports_changes_of_a_worktree() {
     let git_dir = format!("{}/.git", server.folder);
     let top = Location::remote(&server.host, &server.folder).unwrap();
     let tree = Worktree::start(&top, &git_dir, HashSet::new(), wake);
-    // The server has already waited until the changes paused.
+    // The server already waited for changes to settle.
     let changed = |what: &str| {
         wait(&rx, what);
         assert_eq!(tree.due(), Some(Duration::ZERO), "{what}");

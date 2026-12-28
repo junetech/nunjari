@@ -8,9 +8,9 @@
 
 # Nunjari (눈자리)
 
-A **lightweight, read-only viewer** for Windows x64.
+A **lean, read-only viewer** for Windows x64.
 
-Read code, Markdown, PDFs, and Git diffs on your PC or a Linux server over SSH.
+View code, Markdown, PDFs, images, and Git diffs on your PC or a Linux server over SSH.
 Select a passage and press `Ctrl+Shift+C` to copy a reference you can paste into your AI agent's chat.
 
 > *Nunjari* (눈자리) suggests the spot your eyes settle on.
@@ -41,8 +41,8 @@ src/reference.rs:22-23 in worktree (uncommitted changes)
 Text: "const WHOLE: usize = 80; const PART: usize = 40;"
 ```
 
-Nunjari copies the file path, the location of the selection, and a short excerpt to the clipboard.
-In a diff, it also identifies which version of the file the lines came from.
+Nunjari copies the file path, the location of your selection, and a short excerpt to the clipboard.
+In a diff, the reference also tells you which version the lines came from.
 Use `Ctrl+C` to copy just the text.
 
 Nunjari creates the reference locally. It doesn't send it to an AI service.
@@ -78,7 +78,7 @@ Nunjari does almost nothing when idle.
 
 ![Copy reference for a paragraph in a PDF beside its TeX source](assets/screenshots/copy-reference-pdf.png)
 
-For PDFs, **Copy reference** includes the page number and the coordinates of the selected text.
+For PDFs, **Copy reference** includes the page number and coordinates of the selected text.
 
 ```text
 Can you make this paragraph more concise?
@@ -86,6 +86,13 @@ Can you make this paragraph more concise?
 samples/turned.pdf, page 1, upper, bbox=(0.1190,0.2877,0.8810,0.3497)
 Text: "A small workshop makes eight pieces of" … "It is wide, so it is printed sideways."
 ```
+
+### Images
+
+- Open PNG, APNG, JPEG, WebP, BMP, GIF, SVG, SVGZ, ICO, CUR, and PNG-based ICNS files.
+- For animated images, Nunjari shows only the first frame.
+- Switch between SVG source and preview, or view them side by side.
+- When you regenerate a figure, Nunjari reloads it at the same zoom level and position.
 
 ## Installation
 
@@ -97,11 +104,11 @@ and run it. No installer required. -->
 
 ### Build from source
 
-Before you build, install the following tools.
+Install these tools before you build.
 
-- [Git for Windows](https://git-scm.com/install/windows) to clone the repository. If you can already run `git` in PowerShell, skip this step.
+- [Git for Windows](https://git-scm.com/install/windows) to clone the repository. Skip this step if `git` already works in PowerShell.
 - [Visual Studio Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/) with the *Desktop development with C++* workload. Keep the MSVC compiler and Windows SDK selected.
-- [Rust via rustup](https://rustup.rs/). The required Rust version is specified in [rust-toolchain.toml](rust-toolchain.toml).
+- [Rust via rustup](https://rustup.rs/). [rust-toolchain.toml](rust-toolchain.toml) specifies the Rust version.
 
 Open a new PowerShell window and run these commands to build and install `nunj.exe`.
 
@@ -117,7 +124,7 @@ cargo install --path . --locked
 
 Double-click `nunj.exe` to open Nunjari. It restores your tabs from the previous session. Press `Ctrl+O` to open a file.
 
-In PowerShell, use `nunj` if the folder containing `nunj.exe` is on your `PATH`. Otherwise, run `.\nunj.exe` from that folder or use the full path to the executable.
+If the folder containing `nunj.exe` is on your `PATH`, run `nunj` in PowerShell. Otherwise, run `.\nunj.exe` from that folder or use the full path.
 
 From the Nunjari repository root, try opening a file, the current folder, or a TeX source and its PDF.
 
@@ -137,9 +144,9 @@ Run `nunj --version` to check the version without opening a window.
 4. Select a few lines and press `Ctrl+Shift+C`.
 5. Paste the reference into your AI agent's chat with your question.
 
-To read a document alongside the diff, open the document with `Ctrl+P`.
-With the document in view, click **Split** to show it in both panes.
-Click the **Changes** tab in the left pane to return to the diff.
+To read a document alongside the diff, press `Ctrl+P` and open the document.
+Click **Split** to show the document in both panes.
+In the left pane, click **Changes** to return to the diff.
 
 ### Open files over SSH
 
@@ -151,16 +158,27 @@ nunj server:/home/user/project/
 nunj server:/home/user/project/paper.pdf
 ```
 
-Git diffs require Git on the machine where the repository is stored.
-Automatic refresh of remote Git diffs requires Python 3 on the server.
+Git diffs require Git on the machine that hosts the repository.
+To refresh remote diffs automatically, Nunjari needs Python 3 on the server.
+
+### Work with multiple windows
+
+Press `Ctrl+Shift+N` to open a new window.
+To move a tab, right-click it and choose **Move to a new window**.
+
+If you quit with `Ctrl+Q`, Nunjari reopens each window that had a tab or folder open.
+If you close them one at a time, only the last window reopens.
 
 ### Keyboard shortcuts
 
 | Action | Shortcut |
 | --- | --- |
 | Open a file | `Ctrl+O` |
+| Open a new window | `Ctrl+Shift+N` |
+| Close all windows and exit | `Ctrl+Q` |
 | Find a file by name | `Ctrl+P` |
 | Find text | `Ctrl+F` |
+| Refresh the file list or Git changes | `F5` |
 | Copy text | `Ctrl+C` |
 | Copy a reference | `Ctrl+Shift+C` |
 | Split or join panes | `Ctrl+\` |
@@ -176,8 +194,8 @@ You can also edit `~/.config/nunjari/settings.json`. Nunjari provides a JSON sch
 
 ### Show files ignored by Git
 
-Use the filter button above the file tree or in `Ctrl+P` to show ignored files.
-Their names appear dimmer. Press the button again to hide them.
+Click the filter button above the file tree or in `Ctrl+P` to show ignored files.
+Files hidden by the filter appear dimmed. Click again to reapply the filter.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/file-visibility.png">
@@ -188,9 +206,9 @@ Their names appear dimmer. Press the button again to hide them.
 To keep specific files visible, add patterns to `.nunjari.json` at the
 repository root. See [File visibility](docs/file-visibility.md) for examples.
 
-Choose **View → Copy file visibility prompt** to copy instructions for
-configuring `.nunjari.json`. Paste them into your AI agent's chat and add
-your own request under **My request**, as shown in the blue box below.
+Choose **View → Copy file visibility prompt**. Paste the instructions for
+`.nunjari.json` into your AI agent's chat. Add your request under **My request**,
+as shown in the blue box below.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/file-visibility-prompt-dark.png">
@@ -207,7 +225,8 @@ After your agent updates the file, click **Refresh** or reopen `Ctrl+P`.
 
 Nunjari is available under the [MIT License](LICENSE).
 
-Nunjari's MIT license does not cover the three sentences in the [test data](src/app.rs#L3840-L3855) quoted verbatim from [정동경's 2025 article](https://doi.org/10.25024/ksq.48.3.202509.166).
+The [test data](src/app.rs#L3934-L3949) includes three sentences quoted verbatim from [정동경's 2025 article](https://doi.org/10.25024/ksq.48.3.202509.166).
+Nunjari's MIT license does not cover these sentences.
 [CC BY-ND 4.0](https://creativecommons.org/licenses/by-nd/4.0/) allows you to share those sentences unchanged with attribution.
 
 See [third-party notices](THIRD-PARTY-NOTICES.txt) for dependency licenses and [sample font licenses](samples/README.md) for fonts embedded in the PDFs.

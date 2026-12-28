@@ -1,4 +1,4 @@
-//! Choose among documents that actually map the clicked source line.
+//! Choose among PDFs that map the selected source line.
 
 use super::*;
 use crate::choice::{About, find};
@@ -353,7 +353,7 @@ mod tests {
 
     #[test]
     fn a_pdf_named_after_the_source_comes_before_all_others() {
-        // The others map the line too. 33 are more than can be checked.
+        // The other PDFs also map the line, but 33 exceeds the search limit.
         for others in [1, 33] {
             let dir = TempDir::new("forward-named");
             for ext in ["tex", "pdf", "synctex.gz"] {
@@ -393,7 +393,7 @@ mod tests {
     fn more_pdfs_than_can_be_checked_are_reported() {
         let dir = TempDir::new("forward-limit");
         let source = project(&dir);
-        // Data left from an earlier build does not lead to a PDF that is gone.
+        // Ignore stale SyncTeX data for a PDF that no longer exists.
         fs::copy(
             dir.0.join("main.synctex.gz"),
             dir.0.join("sections/abstract.synctex.gz"),

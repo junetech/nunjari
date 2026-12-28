@@ -26,13 +26,13 @@ use crate::reference;
 use crate::session::Place;
 use crate::source::{self, Loaded, Location};
 
-/// The name that Rune gives the list of blocks. A short document has none.
+/// Rune key for the block list. Short documents have no list.
 const BLOCKS: &str = "vblocks";
-/// How many places with the selected characters are compared in one text.
+/// Maximum number of candidate matches to compare per text element.
 const MOST_PLACES: usize = 100;
 
 pub struct Rendered {
-    /// The tab it is in.
+    /// ID of the tab showing this document.
     id: u64,
     /// The key of the scrolled element.
     key: String,
@@ -40,23 +40,33 @@ pub struct Rendered {
     preview: html::Preview,
     images: Rc<ImageCache>,
     /// Keep references to the images so the cache retains them.
-    held: Rc<RefCell<HashMap<ImageId, Image>>>,
+    held: Rc<RefCell<HashMap<ImageId, Held>>>,
+    /// Most recent ID from [`crate::watch::Watch::connection`] for this document.
+    connection: u64,
     /// An image has finished loading.
     image_ready: Arc<AtomicBool>,
     scroll: f32,
     /// Remember the top visible block. Use it to restore the scroll position before the heights of
     /// earlier blocks are known.
     top: Option<ScrollAnchor>,
-    /// Set until the blocks exist again and the document has been scrolled to `top`.
+    /// Set until the blocks exist again and the view scrolls to `top`.
     returning: bool,
 }
 
-/// What a link in a document leads to.
+struct Held {
+    image: Image,
+    /// A connection error prevented the image from loading.
+    is_cut_off: Arc<AtomicBool>,
+    /// ID of the watch connection when the image request started.
+    connection: u64,
+}
+
+/// Destination of a Markdown link.
 #[derive(Debug, PartialEq)]
 pub enum Target {
     Web,
     File(Location),
-    /// Anything else, which is not opened: it could start another program.
+    /// Ignore other targets because opening them could launch another program.
     Refused,
 }
 
@@ -81,6 +91,7 @@ impl Rendered {
                 wake();
             }))),
             held: Rc::default(),
+            connection: 0,
             image_ready,
             scroll,
             top,
@@ -92,9 +103,37 @@ impl Rendered {
         self.preview = html::Preview::new(source);
     }
 
-    /// Whether an image has arrived since the last call.
-    pub fn poll(&self) -> bool {
-        self.image_ready.swap(false, Ordering::AcqRel)
+    /// Return `true` if an image finished loading since the last poll or needs a retry.
+    pub fn poll(&mut self, connection: u64) -> bool {
+        self.connection = connection;
+        self.image_ready.swap(false, Ordering::AcqRel) | self.drop_cut_off()
+    }
+
+    /// Evict only images that failed to load because of an earlier connection error.
+    /// The next frame requests them again.
+    fn drop_cut_off(&self) -> bool {
+        let mut held = self.held.borrow_mut();
+        let before = held.len();
+        held.retain(|&id, image| {
+            let again =
+                image.connection < self.connection && image.is_cut_off.load(Ordering::Acquire);
+            if again {
+                self.images.evict(id);
+            }
+            !again
+        });
+        held.len() < before
+    }
+
+    /// Return the watch connection ID and the result for each image. `None` means still loading.
+    #[cfg(test)]
+    pub fn loaded(&self) -> (u64, Vec<Option<bool>>) {
+        let held = self.held.borrow();
+        let state = |h: &Held| match h.image.error() {
+            Some(_) => Some(false),
+            None => h.image.is_ready().then_some(true),
+        };
+        (self.connection, held.values().map(state).collect())
     }
 
     pub fn place(&self) -> Place {
@@ -127,7 +166,7 @@ impl Rendered {
         self.key = format!("{document}-rendered");
     }
 
-    /// Names the list of blocks. Another document beside this one has one too.
+    /// Identify the block list separately for each pane.
     fn blocks(&self) -> String {
         format!("{}/{BLOCKS}", self.key)
     }
@@ -143,8 +182,7 @@ impl Rendered {
         &self.key
     }
 
-    /// The lines of the file that show the selected text, as they follow its path. Empty if they
-    /// are not known.
+    /// Format the source line numbers that follow the path. Return an empty string if unknown.
     pub fn lines(&self, text: &Text, selected: &TextSelection) -> String {
         // As in `view`, so that Rune parses the document once.
         let dialect = Dialect::new().html_as_text(true);
@@ -209,6 +247,7 @@ impl Rendered {
     pub fn view(&self, text: &Text, k: &Kit, word_break: rune::WordBreak) -> El {
         let id = self.id;
         let (images, held) = (self.images.clone(), self.held.clone());
+        let connection = self.connection;
         let folder = self.folder.clone();
         let pictures = self.preview.images.clone();
         let dark = k.dark;
@@ -221,7 +260,7 @@ impl Rendered {
             .word_break(word_break)
             .images(move |source| {
                 match target(&folder, html::Picture::source(&pictures, source, dark)) {
-                    Target::File(at) => Some(load(&images, &mut held.borrow_mut(), at)),
+                    Target::File(at) => Some(load(&images, &mut held.borrow_mut(), at, connection)),
                     // Images from the web are not fetched.
                     _ => None,
                 }
@@ -246,10 +285,10 @@ impl Rendered {
     }
 }
 
-/// How the screen shows a text of the document.
+/// How the view renders a block of text.
 #[derive(Clone, Copy, PartialEq)]
 enum Shape {
-    /// One element has all of it.
+    /// One element contains all the text.
     Whole,
     /// Each line has its own element.
     Lines,
@@ -257,7 +296,7 @@ enum Shape {
     Image,
 }
 
-/// A text of the document: a paragraph, a heading, a code block or a cell of a table.
+/// Text from a paragraph, heading, code block, or table cell.
 struct Leaf<'a> {
     /// The keys that Rune gives to its block and to the blocks around it, such as `b2/i1/b0`.
     at: String,
@@ -265,12 +304,12 @@ struct Leaf<'a> {
     shape: Shape,
 }
 
-/// The first and the last line, counted from 0.
+/// Zero-based first and last line numbers.
 #[derive(Clone, Copy)]
 struct Lines {
     first: usize,
     last: usize,
-    /// Otherwise the lines are those of the whole text, because the place in it is not known.
+    /// If the exact position is unknown, use the lines for the entire text.
     is_exact: bool,
 }
 
@@ -288,7 +327,7 @@ struct Map<'a> {
     preview: &'a html::Preview,
     text: &'a Text,
     leaves: Vec<Leaf<'a>>,
-    /// The same texts in the same order, without those that are not drawn as text.
+    /// Text elements in document order, excluding content rendered as images.
     shown: Shown,
 }
 
@@ -301,8 +340,8 @@ impl Map<'_> {
             self.leaves.iter().position(|l| l.at == at)
         };
         let (from, to) = (leaf(first)?, leaf(last)?);
-        // The selection can start behind the last character of a text, or end before the first one
-        // of another. Rune does not always give the texts between them.
+        // A selection can start just after one text element and end just before another. Rune does
+        // not always report the intervening elements.
         let is_blank = |t: &SelectedText| from < to && t.text().trim().is_empty();
         let start = match is_blank(first) {
             true => (from + 1..=to).find_map(|i| self.whole(i)),
@@ -331,8 +370,7 @@ impl Map<'_> {
         let (part, range) = (selected.text(), selected.range());
         let around = self.lines_of(n, shown, 0..shown.len())?.around();
         let exact = |range| self.lines_of(n, shown, range).or(Some(around));
-        // Offsets on screen count characters that are not in the file, so only the two ends are
-        // the same.
+        // Only the endpoints reliably match because the rendered text includes extra characters.
         if self.leaves[leaf].shape == Shape::Whole {
             if range.start == 0 && shown.starts_with(part) {
                 return exact(0..part.len());
@@ -395,7 +433,7 @@ impl Map<'_> {
     }
 }
 
-/// The characters of a text without white space and without those that Rune puts around inline code.
+/// Strip whitespace and the characters Rune adds around inline code.
 fn visible(text: &str) -> impl Iterator<Item = char> {
     let added = |c: char| matches!(c, '\u{200b}' | '\u{2066}' | '\u{2069}');
     text.chars()
@@ -449,7 +487,12 @@ fn add_leaves<'a>(blocks: &'a [Block], above: &str, leaves: &mut Vec<Leaf<'a>>) 
 
 /// Decode images on the cache worker thread. Local cache keys include the file stamp. Remote cache
 /// keys use the location alone.
-fn load(images: &ImageCache, held: &mut HashMap<ImageId, Image>, at: Location) -> Image {
+fn load(
+    images: &ImageCache,
+    held: &mut HashMap<ImageId, Held>,
+    at: Location,
+    connection: u64,
+) -> Image {
     let stamp = match &at {
         Location::Local(path) => source::stamp(path).ok(),
         Location::Remote { .. } => None,
@@ -460,16 +503,27 @@ fn load(images: &ImageCache, held: &mut HashMap<ImageId, Image>, at: Location) -
         (i, &at, stamp).hash(&mut hasher);
         *part = hasher.finish().to_le_bytes();
     }
-    let image = || {
-        images.fetch_keyed(key, move |most| {
-            match source::load(&at, None, Some(most as u64)).map_err(ImageError)? {
+    let held = held.entry(key).or_insert_with(|| {
+        let is_cut_off = Arc::new(AtomicBool::new(false));
+        let cut_off = is_cut_off.clone();
+        let image = images.fetch_keyed(key, move |most| {
+            let loaded = source::load(&at, None, Some(most as u64)).map_err(|failure| {
+                cut_off.store(failure.is_connection, Ordering::Release);
+                ImageError(failure.message)
+            })?;
+            match loaded {
                 Loaded::Data(_, data) => Ok(data.into()),
                 Loaded::Large(_) => Err(ImageError("Image exceeds the size limit.".to_owned())),
                 Loaded::Same => Err(ImageError("No new image data.".to_owned())),
             }
-        })
-    };
-    held.entry(key).or_insert_with(image).clone()
+        });
+        Held {
+            image,
+            is_cut_off,
+            connection,
+        }
+    });
+    held.image.clone()
 }
 
 fn target(folder: &Location, link: &str) -> Target {
@@ -541,6 +595,31 @@ mod tests {
         ] {
             assert_eq!(target(folder, link), Target::Refused, "{link}");
         }
+    }
+
+    #[test]
+    fn a_new_connection_loads_only_the_images_that_were_cut_off() {
+        let at = Location::parse("server:/a.md".as_ref(), None);
+        let mut note = Rendered::new(&at, 1, Arc::new(|| {}), &Place::Line(0));
+        // Each pair gives the error flag and the watch connection ID when the request began.
+        for (i, (cut_off, connection)) in [(true, 1), (true, 2), (false, 1)].into_iter().enumerate()
+        {
+            let image = note.images.rgba(1, 1, vec![i as u8; 4]);
+            let held = Held {
+                image: image.clone(),
+                is_cut_off: Arc::new(AtomicBool::new(cut_off)),
+                connection,
+            };
+            note.held.borrow_mut().insert(image.id(), held);
+        }
+        let mut poll = |connection| {
+            note.image_ready.store(false, Ordering::Release);
+            (note.poll(connection), note.held.borrow().len())
+        };
+        assert_eq!(poll(1), (false, 3));
+        assert_eq!(poll(2), (true, 2));
+        assert_eq!(poll(2), (false, 2), "once for each connection");
+        assert_eq!(poll(5), (true, 1), "the image that loaded stays");
     }
 
     #[test]

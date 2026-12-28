@@ -5,8 +5,8 @@ use std::sync::mpsc::{Receiver, channel};
 
 use crate::app::Wake;
 
-/// Launch the editor on a worker thread to avoid blocking the window. The receiver reports launch
-/// errors.
+/// Start the editor on a worker thread to keep the window responsive. Report launch errors through
+/// the receiver.
 pub fn start(file: PathBuf, wake: Wake) -> std::io::Result<Receiver<String>> {
     let (tx, rx) = channel();
     std::thread::Builder::new()

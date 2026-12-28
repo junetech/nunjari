@@ -9,7 +9,7 @@ use crate::language::{self, Language};
 use crate::look::{Break, FONTS, SIZES, Size, Theme};
 use crate::session::replace;
 
-/// Editors use this schema to validate `settings.json`, and show its descriptions. Nunjari writes both
+/// Editors use this schema to validate `settings.json` and show descriptions. Nunjari writes both
 /// files to the same directory.
 const SCHEMA_IN_KOREAN: &str = include_str!("settings.schema.ko.json");
 const SCHEMA_IN_ENGLISH: &str = include_str!("settings.schema.en.json");
@@ -24,7 +24,8 @@ pub struct Settings {
     pub code_font: Option<String>,
     /// Wrap long lines in text files, Markdown source, and Git diffs.
     pub word_wrap: bool,
-    /// Line break option for Korean text. [`Settings::line_break`] tells which one applies.
+    /// Preferred line breaks for Korean text. [`Settings::line_break`] returns the effective
+    /// setting.
     pub korean_break: Break,
     /// Font size for rendered Markdown.
     pub document: Size,
@@ -63,7 +64,7 @@ impl Settings {
         }
     }
 
-    /// The menu has the line break option only in Korean. In other languages, the default applies.
+    /// Only the Korean interface offers a line break setting. Other languages use the default.
     pub fn line_break(&self) -> Break {
         match self.language.is_korean() {
             true => self.korean_break,
@@ -193,7 +194,7 @@ pub fn file() -> Option<PathBuf> {
     Some(folder.join("nunjari").join("settings.json"))
 }
 
-/// Parsed settings, and what is wrong with the file.
+/// Parsed settings and any problem with the file.
 pub struct Read {
     /// `None` if the file cannot be read or parsed.
     pub settings: Option<Settings>,
@@ -205,7 +206,7 @@ pub struct Read {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Problem {
     NotRead(String),
-    /// The file cannot be parsed. This is the line with the error.
+    /// Line number of the parse error.
     Broken(usize),
     /// The names of unknown items and of those with invalid values.
     Wrong(Vec<String>),
@@ -242,6 +243,7 @@ fn read(bytes: &[u8]) -> Read {
 }
 
 /// The settings file on disk.
+#[derive(Clone)]
 pub struct Store {
     file: PathBuf,
     /// File contents from the most recent read or write.
@@ -249,7 +251,7 @@ pub struct Store {
 }
 
 impl Store {
-    /// Create a settings file with the default values if the file does not exist.
+    /// If the settings file is missing, create it with the defaults.
     pub fn open(file: PathBuf) -> Self {
         let held = Vec::new();
         let mut store = Store { file, held };
@@ -309,7 +311,7 @@ impl Store {
         Ok(())
     }
 
-    /// Write the schema in the language of the window. Ignore errors because only editors use it.
+    /// Write the schema in the UI language. Ignore errors because only editors use the schema.
     pub fn write_schema(&self) {
         let schema = match language::is_korean() {
             true => SCHEMA_IN_KOREAN,
@@ -437,7 +439,7 @@ mod tests {
     #[test]
     fn the_schema_is_right() {
         let schema = rune_json::parse_owned(SCHEMA_IN_KOREAN).unwrap();
-        // Both schemas differ only in what people read.
+        // The schemas differ only in their user-facing text.
         let rules = |schema: &str| -> Vec<String> {
             let lines = schema.lines().map(str::trim);
             let for_people = ["\"title\"", "\"description\""];

@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader};
 use std::path::Path;
 use std::process::{ChildStdin, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -19,6 +19,8 @@ use crate::ssh;
 /// Watches one file until it is dropped.
 pub struct Watch {
     changed: Arc<AtomicBool>,
+    /// Highest connection ID for which the server reported this file's state. Zero for local files.
+    answered: Arc<AtomicU64>,
     _source: Source,
 }
 
@@ -28,28 +30,37 @@ enum Source {
 }
 
 impl Watch {
-    /// `wake` is called when the file may have changed, once until [`Self::take`].
+    /// Call `wake` on the first possible change after each [`Self::take`]. Also wake when a new
+    /// connection reports the same file state.
     pub fn start(at: &Location, wake: impl Fn() + Send + 'static) -> rune_fs_watch::Result<Self> {
         let changed = Arc::new(AtomicBool::new(false));
         let flag = changed.clone();
-        let changed_now = move || {
-            if !flag.swap(true, Ordering::AcqRel) {
+        let notify = move |is_changed: bool| {
+            if !is_changed || !flag.swap(true, Ordering::AcqRel) {
                 wake();
             }
         };
+        let answered = Arc::new(AtomicU64::new(0));
         let source = match at {
-            Location::Local(path) => Source::Local(local(path, changed_now)?),
-            Location::Remote { host, path } => {
-                Source::Remote(Registration::new(host, path, Box::new(changed_now)))
-            }
+            Location::Local(path) => Source::Local(local(path, move || notify(true))?),
+            Location::Remote { host, path } => Source::Remote(Registration::new(
+                host,
+                File {
+                    path: path.clone(),
+                    seen: None,
+                    answered: answered.clone(),
+                    notify: Box::new(notify),
+                },
+            )),
         };
         Ok(Self {
             changed,
+            answered,
             _source: source,
         })
     }
 
-    /// Whether [`Self::take`] will say that the file may have changed.
+    /// Whether [`Self::take`] would report a possible change.
     pub fn changed(&self) -> bool {
         self.changed.load(Ordering::Acquire)
     }
@@ -58,9 +69,15 @@ impl Watch {
     pub fn take(&self) -> bool {
         self.changed.swap(false, Ordering::AcqRel)
     }
+
+    /// The connection ID increases when the server reports this file on a new connection.
+    /// Use it to retry reads that failed on an earlier connection.
+    pub fn connection(&self) -> u64 {
+        self.answered.load(Ordering::Acquire)
+    }
 }
 
-/// Watches the folder of a file, so that an editor may replace the file with a new one.
+/// Watch the parent directory so the watcher also detects file replacements.
 fn local(path: &Path, changed: impl Fn() + Send + 'static) -> rune_fs_watch::Result<Watcher> {
     let name = path.file_name().map(|n| n.to_string_lossy().to_lowercase());
     let mut watcher = Watcher::new(move |event: rune_fs_watch::Result<WatchEvent>| {
@@ -94,8 +111,65 @@ const LONGEST_WAIT: Duration = Duration::from_secs(60);
 
 /// Each server uses one SSH connection to monitor all watched files.
 static SERVERS: Mutex<BTreeMap<String, Arc<Server>>> = Mutex::new(BTreeMap::new());
-/// Time when the window became hidden. Pause reconnection attempts while it remains hidden.
-static HIDDEN: Mutex<Option<Instant>> = Mutex::new(None);
+/// Pause reconnection attempts while no window is on screen.
+static SCREEN: Mutex<Screen> = Mutex::new(Screen {
+    windows: BTreeMap::new(),
+    next_id: 0,
+    hidden: None,
+});
+
+struct Screen {
+    /// Whether each open window is on screen.
+    windows: BTreeMap<u64, bool>,
+    next_id: u64,
+    /// Time when the last visible window became hidden.
+    hidden: Option<Instant>,
+}
+
+impl Screen {
+    /// When a window becomes visible again, return how long all windows were hidden.
+    fn update(&mut self) -> Option<Duration> {
+        let hidden = !self.windows.is_empty() && self.windows.values().all(|visible| !visible);
+        if !hidden {
+            return self.hidden.take().map(|h| h.elapsed());
+        }
+        self.hidden.get_or_insert_with(Instant::now);
+        None
+    }
+}
+
+/// Track visibility until the window closes and drops this handle.
+pub struct Window(u64);
+
+impl Default for Window {
+    fn default() -> Self {
+        let mut screen = lock(&SCREEN);
+        screen.next_id += 1;
+        Window(screen.next_id)
+    }
+}
+
+impl Window {
+    /// Report whether this window is visible.
+    pub fn set_visible(&self, visible: bool) {
+        let mut screen = lock(&SCREEN);
+        if screen.windows.insert(self.0, visible) != Some(visible) {
+            let hidden = screen.update();
+            drop(screen);
+            seen_again(hidden);
+        }
+    }
+}
+
+impl Drop for Window {
+    fn drop(&mut self) {
+        let mut screen = lock(&SCREEN);
+        screen.windows.remove(&self.0);
+        let hidden = screen.update();
+        drop(screen);
+        seen_again(hidden);
+    }
+}
 
 #[derive(Default)]
 struct Server {
@@ -107,7 +181,7 @@ struct Server {
 struct State {
     files: BTreeMap<u64, File>,
     next_id: u64,
-    /// Counts the changes of `files`, and the other reasons to connect again.
+    /// Count changes to `files` and other events that require a new connection.
     version: u64,
     /// ID of the current or most recent connection.
     connection: u64,
@@ -118,7 +192,9 @@ struct File {
     path: String,
     /// The last state that the server reported.
     seen: Option<String>,
-    changed: Box<dyn Fn() + Send>,
+    answered: Arc<AtomicU64>,
+    /// Pass `true` for a possible change or `false` for a new connection with no change.
+    notify: Box<dyn Fn(bool) + Send>,
 }
 
 struct Registration {
@@ -130,18 +206,10 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Tells whether the window is on screen.
-pub fn set_visible(visible: bool) {
-    let mut hidden = lock(&HIDDEN);
-    if hidden.is_none() == visible {
-        return;
-    }
-    if !visible {
-        *hidden = Some(Instant::now());
-        return;
-    }
-    let long = hidden.take().is_some_and(|h| h.elapsed() > LONGEST_WAIT);
-    drop(hidden);
+/// Resume watching after all windows were hidden for the given duration.
+fn seen_again(hidden: Option<Duration>) {
+    let Some(hidden) = hidden else { return };
+    let long = hidden > LONGEST_WAIT;
     for server in lock(&SERVERS).values() {
         let mut state = lock(&server.state);
         if long || !state.connected {
@@ -154,13 +222,13 @@ pub fn set_visible(visible: bool) {
 }
 
 impl Registration {
-    fn new(host: &str, path: &str, changed: Box<dyn Fn() + Send>) -> Self {
+    fn new(host: &str, file: File) -> Self {
         let server = lock(&SERVERS)
             .entry(host.to_owned())
             .or_insert_with(|| {
                 let server = Arc::new(Server::default());
                 let (thread, host) = (server.clone(), host.to_owned());
-                // Without the thread the file is still read once.
+                // If the thread fails to start, the initial read still works.
                 let _ = std::thread::Builder::new()
                     .name("watch".into())
                     .spawn(move || thread.run(&host));
@@ -172,11 +240,6 @@ impl Registration {
             state.next_id += 1;
             state.version += 1;
             let id = state.next_id;
-            let file = File {
-                path: path.to_owned(),
-                seen: None,
-                changed,
-            };
             state.files.insert(id, file);
             id
         };
@@ -201,12 +264,12 @@ impl Server {
         self.changed.wait(state).unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Keeps a connection while there are files to watch. Sleeps the rest of the time.
+    /// Keep the connection open while watching files. Sleep otherwise.
     fn run(self: Arc<Self>, host: &str) {
         let mut wait = Duration::from_secs(1);
         loop {
             let mut state = lock(&self.state);
-            while state.files.is_empty() || lock(&HIDDEN).is_some() {
+            while state.files.is_empty() || lock(&SCREEN).hidden.is_some() {
                 state = self.wait(state);
             }
             drop(state);
@@ -251,7 +314,7 @@ impl Server {
         }
     }
 
-    /// Starts `ssh` and a thread that reads what it reports.
+    /// Start `ssh` and a thread to read its output.
     fn connect(
         self: &Arc<Self>,
         host: &str,
@@ -277,7 +340,7 @@ impl Server {
             while output.read_until(b'\n', &mut line).is_ok_and(|n| n > 0) {
                 let text = String::from_utf8_lossy(&line);
                 if let Some((state, path)) = text.trim_end_matches('\n').split_once('\t') {
-                    server.report(path, state);
+                    server.report(connection, path, state);
                 }
                 line.clear();
             }
@@ -294,13 +357,18 @@ impl Server {
         input
     }
 
-    fn report(&self, path: &str, seen: &str) {
+    fn report(&self, connection: u64, path: &str, seen: &str) {
         let mut state = lock(&self.state);
         for file in state.files.values_mut().filter(|f| f.path == path) {
+            // Late reports from an older connection must not lower the ID.
+            let is_new = file.answered.fetch_max(connection, Ordering::AcqRel) < connection;
             // The first report counts too: the file may have changed since it was read.
-            if file.seen.as_deref() != Some(seen) {
+            let is_changed = file.seen.as_deref() != Some(seen);
+            if is_changed {
                 file.seen = Some(seen.to_owned());
-                (file.changed)();
+            }
+            if is_new || is_changed {
+                (file.notify)(is_changed);
             }
         }
     }
@@ -313,6 +381,55 @@ mod tests {
 
     use super::*;
     use crate::render::tests::TempDir;
+
+    #[test]
+    fn the_screen_is_empty_only_if_every_window_is_hidden() {
+        let mut screen = Screen {
+            windows: BTreeMap::new(),
+            next_id: 0,
+            hidden: None,
+        };
+        let mut set = |id, visible: Option<bool>| {
+            match visible {
+                Some(visible) => screen.windows.insert(id, visible),
+                None => screen.windows.remove(&id),
+            };
+            let back = screen.update().is_some();
+            (screen.hidden.is_some(), back)
+        };
+        assert_eq!(set(1, Some(true)), (false, false));
+        assert_eq!(set(2, Some(true)), (false, false));
+        assert_eq!(set(1, Some(false)), (false, false), "2 is on screen");
+        assert_eq!(set(2, Some(false)), (true, false));
+        assert_eq!(set(2, Some(false)), (true, false));
+        assert_eq!(set(1, Some(true)), (false, true));
+        assert_eq!(set(1, None), (true, false), "only 2 is left");
+        assert_eq!(set(2, None), (false, true));
+    }
+
+    #[test]
+    fn a_new_connection_is_reported_even_without_a_change() {
+        let server = Server::default();
+        let (tx, rx) = channel();
+        let answered = Arc::new(AtomicU64::new(0));
+        let file = File {
+            path: "/a".to_owned(),
+            seen: None,
+            answered: answered.clone(),
+            notify: Box::new(move |is_changed| tx.send(is_changed).unwrap()),
+        };
+        lock(&server.state).files.insert(1, file);
+        let report = |connection, seen| {
+            server.report(connection, "/a", seen);
+            rx.try_iter().collect::<Vec<_>>()
+        };
+        assert_eq!(report(1, "x"), [true]);
+        assert_eq!(report(1, "x"), [false; 0]);
+        assert_eq!(report(3, "x"), [false]);
+        assert_eq!(report(1, "x"), [false; 0], "a late line");
+        assert_eq!(answered.load(Ordering::Acquire), 3);
+        assert_eq!(report(3, "y"), [true]);
+    }
 
     #[test]
     fn reports_writes_and_replacements_of_the_file_only() {

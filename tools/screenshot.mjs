@@ -33,7 +33,7 @@ function decode(png) {
   return pixels;
 }
 
-// Sample the area inside a quarter circle at the centers of a 64 by 64 grid.
+// Sample a quarter circle at the centers of cells in a 64 by 64 grid.
 function coverage(dx, dy) {
   if (dx < 0 || dy < 0) return 0;
   if (dx >= radius || dy >= radius) return 255;

@@ -600,8 +600,8 @@ impl Page {
     ) -> Option<u32> {
         let last = marks.last()?;
         let [left, _, right, _] = self.lines[line].area;
-        // Spaces with the last line of the paragraph say nothing about the word before them: the one at
-        // the edge of the printed line, and those between Korean syllables.
+        // TeX can assign the last source line of a paragraph to spaces at line ends or between
+        // Korean syllables. Those marks do not identify the preceding word.
         let telling = marks.iter().rfind(|m| m.at != made);
         // After a mark of another file, words between here and the edge are from the last line itself.
         let telling = telling.filter(|t| {
@@ -639,8 +639,8 @@ impl Page {
             piece.right = right;
             self.pieces.push(piece);
         }
-        // So the line of the last word is between those of the words before and after it, unless a mark
-        // after it tells its line.
+        // Unless a later mark identifies the last word's source line, use the neighboring words to
+        // bound the range of possible lines.
         let most = if made.0 == file { made.1 } else { u32::MAX };
         let most = bound.unwrap_or(most).min(most);
         let said = marks.iter().filter(|m| m.at != made && m.at.0 == file);
@@ -665,11 +665,11 @@ impl Page {
         Some(from)
     }
 
-    /// Finds the header, the footer and the boxes around columns: TeX makes them after it has read
-    /// the line `made`, which the text in them has nothing to do with.
+    /// Identify headers, footers, and column boxes. TeX creates them after reading line `made`,
+    /// even when their contents come from unrelated lines.
     fn find_frame(&mut self, lines: &[Line], made: (u32, u32)) {
         let plain = |l: &Line| l.made == made && l.marks.iter().all(|m| m.at == made);
-        // The boxes that are in no other: the first and the last one can be the header and the footer.
+        // The first and last outermost boxes can be a header and footer.
         let mut outer = Vec::new();
         let mut n = 0;
         while n < lines.len() {
@@ -765,7 +765,7 @@ enum State {
     Read(Answer),
 }
 
-/// What has been read for each PDF. Nothing is read before the first jump.
+/// SyncTeX data for each PDF, loaded on the first jump.
 #[derive(Default)]
 pub struct Links(Vec<(Location, State)>);
 
@@ -796,7 +796,7 @@ impl Links {
         }
     }
 
-    /// Reads the file beside `pdf` again when it is needed next.
+    /// Reload the SyncTeX file next to `pdf` on the next request.
     pub fn forget(&mut self, pdf: &Location) {
         self.0.retain(|l| l.0 != *pdf);
     }
@@ -810,7 +810,7 @@ impl Links {
 /// Reads the file beside a PDF in a thread of its own.
 fn start(pdf: Location, wake: Wake) -> Receiver<Answer> {
     let (tx, rx) = channel();
-    // Without a thread the channel closes, which reads as a failure.
+    // If the thread fails to start, the closed channel signals failure.
     let _ = std::thread::Builder::new()
         .name("synctex".into())
         .spawn(move || {
@@ -834,10 +834,10 @@ fn read_for(pdf: &Location, source: Option<&Location>) -> Answer {
     let packed = match load(&pdf.parent().join(&name), None, Some(PACKED)) {
         Ok(Loaded::Data(_, packed)) => packed,
         Ok(_) => return Err(language::synctex_too_large(&name)),
-        Err(e) if e == language::no_file() => {
+        Err(e) if e.message == language::no_file() => {
             return Err(language::no_synctex(&name));
         }
-        Err(e) => return Err(format!("{name}: {e}")),
+        Err(e) => return Err(format!("{name}: {}", e.message)),
     };
     let mut text = Vec::new();
     let mut unpacked = GzDecoder::new(packed.as_slice()).take(UNPACKED);
@@ -907,7 +907,7 @@ pub mod tests {
         page: usize,
         /// The middle of the word, in points.
         at: (f32, f32),
-        /// The number of the file, and of the line counted from 0.
+        /// File number and zero-based line number.
         from: (usize, usize),
     }
 
@@ -963,7 +963,7 @@ pub mod tests {
         both.collect()
     }
 
-    /// The result of a lookup from the PDF to the source.
+    /// Result of a PDF-to-source lookup.
     #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
     enum Outcome {
         Right,
@@ -976,7 +976,7 @@ pub mod tests {
         WrongLine,
     }
 
-    /// Source files by location. A file that cannot be opened has no lines.
+    /// Source files by location. Treat unreadable files as empty.
     #[derive(Default)]
     struct Texts(HashMap<Location, Option<Vec<String>>>);
 
@@ -1190,7 +1190,7 @@ pub mod tests {
             "the third job ends.}",
             "",
         ];
-        // TeX has read the argument to its end, so SyncTeX gives line 4 for all of it.
+        // TeX reads the entire argument first, so SyncTeX assigns line 4 to all of it.
         let find = |page: &str, word: &str| {
             let origin = Origin {
                 file: Location::Local("a.tex".into()),
@@ -1247,7 +1247,7 @@ pub mod tests {
         let start = std::time::Instant::now();
         let sync = read(&Location::Local(pdf.clone())).unwrap();
         println!("read {} pages in {:?}", sync.pages.len(), start.elapsed());
-        // A word of a file that TeX has not read does not come from there.
+        // Exclude files that TeX never read, even if they contain the word.
         let folder = pdf.parent().unwrap();
         sources.retain(|s| {
             let below = s.strip_prefix(folder).unwrap().to_string_lossy();

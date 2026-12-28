@@ -1,4 +1,4 @@
-//! The text of a PDF page and where each character is, for selecting, copying and searching.
+//! PDF page text and character positions for selection, copying, and search.
 //!
 //! Infer word and line boundaries from glyph positions. Keep the glyphs in the order in which the
 //! PDF reader returns them.
@@ -40,7 +40,7 @@ const EM: f64 = 1000.0;
 /// from 0 to 1.
 pub type Area = [f32; 4];
 
-/// A position between two characters of the document: a page, and a byte of its text.
+/// Position between characters, given as a page and a byte offset in its text.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Position {
     pub page: usize,
@@ -65,7 +65,7 @@ struct Line {
     level: bool,
     /// Baseline position as a fraction of the page height.
     base: f32,
-    /// The size of its font, in parts of the width and of the height of the page.
+    /// Font size relative to page width and height.
     em: (f32, f32),
 }
 
@@ -77,7 +77,7 @@ pub struct Words {
 }
 
 impl Words {
-    /// `cache` keeps what pages of `pdf` share, such as fonts.
+    /// `cache` stores resources such as fonts shared by pages of `pdf`.
     pub fn of<'a>(pdf: &'a Pdf, page: usize, cache: &InterpreterCache<'a>) -> Option<Self> {
         let page = pdf.pages().get(page)?;
         let (width, height) = page.render_dimensions();
@@ -209,8 +209,8 @@ impl Words {
             .is_some_and(|step| beside.fold(f32::MAX, f32::min) * APART >= step)
     }
 
-    /// Whether line `next` starts a paragraph, after one from line `first` to the line before it.
-    /// `right` is the right edge of the column.
+    /// Whether line `next` starts a new paragraph after the one starting at `first`. `right` marks
+    /// the right edge of the column.
     fn starts(&self, first: usize, next: usize, right: f32) -> bool {
         let (last, line) = (&self.lines[next - 1], &self.lines[next]);
         let em = line.em.0;
@@ -241,7 +241,7 @@ impl Words {
         let first = self.lines.partition_point(|l| l.text.end <= range.start);
         let covered = |l: &Line| {
             let letters = &self.letters[l.letters.clone()];
-            // A letter counts when the range covers any of it: one glyph can be several characters.
+            // Count a partial overlap because one glyph can represent several characters.
             let from = letters.partition_point(|l| (l.start as usize) <= range.start);
             let to = letters.partition_point(|l| (l.start as usize) < range.end);
             let letters = letters.get(from.saturating_sub(1)..to)?;
@@ -259,7 +259,7 @@ impl Words {
             .collect()
     }
 
-    /// The areas of `range` of the text: one, or two if it goes on in the next column.
+    /// Bounding areas for `range`, split by column when the selection spans two columns.
     pub fn regions(&self, range: Range<usize>) -> Vec<Area> {
         regions(&self.areas(range))
     }
@@ -291,13 +291,13 @@ impl Words {
         found
     }
 
-    /// The text of a line that ends with a hyphen, without it.
+    /// Text of a hyphenated line without its trailing hyphen.
     fn divided(&self, line: &Line) -> Option<&str> {
         self.text[line.text.clone()].strip_suffix(['-', '\u{2010}', '\u{ad}'])
     }
 
-    /// Whether line `i` may end inside a word that has no hyphen: it ends with a letter of a script
-    /// that is broken at any syllable, and the next line starts with one.
+    /// Can line `i` break a word without a hyphen? Check that both characters across the break
+    /// belong to scripts that allow breaks between syllables.
     fn runs_on(&self, i: usize) -> bool {
         let text = |i: usize| self.lines.get(i).map(|l| &self.text[l.text.clone()]);
         let last = text(i).and_then(|t| t.chars().next_back());
@@ -307,8 +307,8 @@ impl Words {
         last.is_some_and(breaks) && next.is_some_and(breaks)
     }
 
-    /// The text with its lines joined, and its pieces: where each starts there, and in the text of
-    /// the page. `join` joins the words that are divided between lines.
+    /// Join lines and map each segment to its start in both the joined text and the original page.
+    /// With `join`, also reassemble words split across lines.
     fn flowing(&self, join: bool) -> (String, Vec<(usize, usize)>) {
         let mut text = String::with_capacity(self.text.len());
         let mut map = vec![(0, 0)];
@@ -335,8 +335,8 @@ impl Words {
 }
 
 impl Line {
-    /// Whether `self` is the upper or lower part of what `next` starts with, as in a fraction: it is
-    /// smaller, and closer than lines of text are.
+    /// Check for stacked text such as a fraction. The smaller line overlaps the start of `next` and
+    /// sits closer than normal line spacing allows.
     fn stacks_with(&self, next: &Line) -> bool {
         let em = next.em.1;
         let starts = self.area[0] - next.em.0 < next.area[0] && next.area[0] < self.area[2];
@@ -373,7 +373,7 @@ struct Open {
     /// The index of its first letter.
     first: usize,
     start: usize,
-    /// Where the last letter ended, on the baseline.
+    /// End of the previous character along the baseline.
     end: Point,
     /// The direction of the line, of length 1.
     along: Vec2,
@@ -589,9 +589,8 @@ fn union(a: Area, b: Area) -> Area {
     ]
 }
 
-/// Joins the areas of lines. A line that is wholly above the line before it, and beside the lines
-/// so far, starts another region. More than two regions can be a table or a figure instead of
-/// columns, so they become one.
+/// Merge line areas. Start a new region if a line is entirely above its predecessor and beside the
+/// preceding lines. More than two regions can indicate a table or figure, so merge them into one.
 fn regions(lines: &[Area]) -> Vec<Area> {
     let mut regions: Vec<Area> = Vec::new();
     let mut before: Option<Area> = None;

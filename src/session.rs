@@ -11,7 +11,30 @@ use crate::source::Location;
 /// Maximum time to wait for file checks during startup.
 const LONGEST_CHECK: Duration = Duration::from_millis(300);
 
-/// Where the reader was in a document.
+/// Session field for all but the most recently used window.
+const OTHERS: &str = "others";
+
+/// Saved image zoom and position.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct View {
+    /// Zoom factor. 1.0 means 100%. `None` fits the image to the pane.
+    pub zoom: Option<f32>,
+    /// Image coordinates at the viewport center, as fractions of image width and height.
+    pub x: f32,
+    pub y: f32,
+}
+
+impl Default for View {
+    fn default() -> Self {
+        View {
+            zoom: None,
+            x: 0.5,
+            y: 0.5,
+        }
+    }
+}
+
+/// Saved reading position.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub enum Place {
     #[default]
@@ -19,25 +42,33 @@ pub enum Place {
     Page {
         /// Counted from 0.
         page: usize,
-        /// How far down the page the top of the window is.
+        /// Vertical offset from the page top to the viewport top, in units of page height.
         fraction: f32,
         /// `None` fits the width.
         zoom: Option<f32>,
     },
-    /// The first line on screen, counted from 0. For Markdown this is a line of the source.
+    /// Zero-based index of the first visible line. For Markdown, use the source line.
     Line(usize),
-    /// How far a rendered Markdown document is scrolled.
+    /// Scroll position in rendered Markdown.
     Rendered {
         scroll: f32,
-        /// The first block on screen of a long document, and how far down it the window starts.
+        /// First visible block in a long document and the scroll offset within it.
         top: Option<(String, f64)>,
+    },
+    Picture(View),
+    /// Save both SVG views and record which one is visible.
+    Drawing {
+        view: View,
+        /// Zero-based index of the first visible source line.
+        line: usize,
+        source: bool,
     },
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Saved {
     pub at: Location,
-    /// The changes of the work tree at `at`, rather than a file.
+    /// Whether this tab shows changes in the worktree at `at`.
     pub changes: bool,
     pub place: Place,
 }
@@ -49,6 +80,7 @@ pub struct Tabs {
     pub active: usize,
 }
 
+/// Session state for one window.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Session {
     pub folder: Option<Location>,
@@ -77,19 +109,38 @@ pub fn file() -> Option<PathBuf> {
     Some(Path::new(&folder).join("Nunjari").join("session.json"))
 }
 
+/// Load the sessions of all windows from `file`, starting with the most recently used one. If the
+/// file is missing, unreadable, or invalid, return one empty session.
+pub fn read(file: &Path) -> Vec<Session> {
+    let text = std::fs::read_to_string(file).unwrap_or_default();
+    let value = rune_json::parse_owned(&text).unwrap_or(Value::Null);
+    let others = value.get(OTHERS).and_then(Value::as_array);
+    let mut all: Vec<Session> = std::iter::once(&value)
+        .chain(others.into_iter().flatten())
+        .filter_map(Session::parse)
+        .filter(|s| s.folder.is_some() || !s.halves.is_empty())
+        .collect();
+    if all.is_empty() {
+        all.push(Session::default());
+    }
+    all
+}
+
+/// Save the sessions of all windows, starting with the most recently used one.
+pub fn write(file: &Path, all: &[Session]) -> std::io::Result<()> {
+    let Some((first, others)) = all.split_first() else {
+        return Ok(());
+    };
+    let mut value = first.value();
+    if let Some(fields) = value.as_object_mut().filter(|_| !others.is_empty()) {
+        let others = others.iter().map(Session::value).collect();
+        fields.push((OTHERS.to_owned(), Value::Array(others)));
+    }
+    replace(file, &value.to_string())
+}
+
 impl Session {
-    /// Load the session from `file`. If the file is missing, unreadable, or invalid, return an
-    /// empty session.
-    pub fn read(file: &Path) -> Self {
-        let text = std::fs::read_to_string(file).unwrap_or_default();
-        Self::parse(&text).unwrap_or_default()
-    }
-
-    pub fn write(&self, file: &Path) -> std::io::Result<()> {
-        replace(file, &self.text())
-    }
-
-    fn text(&self) -> String {
+    fn value(&self) -> Value {
         let tabs = |half: usize| {
             let tabs = self.halves.get(half).into_iter().flat_map(|h| &h.tabs);
             tabs.filter_map(write_tab).collect::<Vec<Value>>()
@@ -98,17 +149,16 @@ impl Session {
         json!({
             "folder": self.folder.as_ref().and_then(write_location),
             // Keep active and tabs at the top level for compatibility with older session files.
+            // Older versions of Nunjari restore only the window at the top level.
             "active": active(0),
             "tabs": tabs(0),
             "right": { "active": active(1), "tabs": tabs(1) },
             "half": self.half as u64,
             "ratio": self.ratio,
         })
-        .to_string()
     }
 
-    fn parse(text: &str) -> Option<Self> {
-        let value = rune_json::parse_owned(text).ok()?;
+    fn parse(value: &Value) -> Option<Self> {
         let half = |value: &Value| {
             let tabs = value.get("tabs")?.as_array()?;
             Some(Tabs {
@@ -116,14 +166,14 @@ impl Session {
                 active: number(value, "active").unwrap_or_default(),
             })
         };
-        let ratio = real(&value, "ratio").map(|r| r as f32);
+        let ratio = real(value, "ratio").map(|r| r as f32);
         let session = Session {
             folder: value.get("folder").and_then(read_location),
-            halves: [Some(half(&value)?), value.get("right").and_then(half)]
+            halves: [Some(half(value)?), value.get("right").and_then(half)]
                 .into_iter()
                 .flatten()
                 .collect(),
-            half: number(&value, "half").unwrap_or_default(),
+            half: number(value, "half").unwrap_or_default(),
             ratio: ratio.filter(|r| (0.0..=1.0).contains(r)).unwrap_or(0.5),
         };
         Some(session.without_empty())
@@ -194,7 +244,7 @@ impl Session {
     }
 }
 
-/// Writes a new file and puts it in place of the old one, so that the file is never half written.
+/// Write a new file before replacing the old one so readers never see a partial write.
 pub fn replace(file: &Path, text: &str) -> std::io::Result<()> {
     if let Some(folder) = file.parent() {
         std::fs::create_dir_all(folder)?;
@@ -204,7 +254,7 @@ pub fn replace(file: &Path, text: &str) -> std::io::Result<()> {
     std::fs::rename(new, file)
 }
 
-/// Whether the drive is there and the file is not.
+/// Whether the drive is available but the file is missing.
 fn is_missing(path: &Path) -> bool {
     let gone =
         |p: &Path| std::fs::metadata(p).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
@@ -256,6 +306,14 @@ fn write_tab(tab: &Saved) -> Option<Value> {
             let (block, offset) = top.clone().unzip();
             json!({ "scroll": *scroll, "block": block, "offset": offset })
         }
+        Place::Picture(View { zoom, x, y }) => json!({ "zoom": *zoom, "x": *x, "y": *y }),
+        Place::Drawing { view, line, source } => json!({
+            "zoom": view.zoom,
+            "x": view.x,
+            "y": view.y,
+            "line": *line as u64,
+            "source": *source,
+        }),
     };
     Some(json!({ "at": write_location(&tab.at)?, "changes": tab.changes, "place": place }))
 }
@@ -269,7 +327,23 @@ fn read_tab(value: &Value) -> Option<Saved> {
                 zoom: real(p, "zoom").map(|z| z as f32),
             });
         }
-        if let Some(line) = number(p, "line") {
+        let line = number(p, "line");
+        if let (Some(x), Some(y)) = (real(p, "x"), real(p, "y")) {
+            let view = View {
+                zoom: real(p, "zoom").map(|z| z as f32),
+                x: x.clamp(0.0, 1.0) as f32,
+                y: y.clamp(0.0, 1.0) as f32,
+            };
+            return Some(match (line, p.get("source")) {
+                (Some(line), Some(Value::Bool(source))) => Place::Drawing {
+                    view,
+                    line,
+                    source: *source,
+                },
+                _ => Place::Picture(view),
+            });
+        }
+        if let Some(line) = line {
             return Some(Place::Line(line));
         }
         let block = p.get("block").and_then(Value::as_str);
@@ -322,6 +396,16 @@ mod tests {
             scroll: 10.5,
             top: None,
         };
+        let view = View {
+            zoom: Some(2.0),
+            x: 0.25,
+            y: 0.75,
+        };
+        let graph = Place::Drawing {
+            view: View::default(),
+            line: 7,
+            source: true,
+        };
         let mut changes = saved(Location::Local(r"C:\논문".into()), Place::Start);
         changes.changes = true;
         let session = Session {
@@ -333,6 +417,8 @@ mod tests {
                         saved(local, fitted),
                         saved(remote.clone(), long),
                         saved(remote.clone(), short),
+                        saved(remote.clone(), Place::Picture(view)),
+                        saved(remote.clone(), graph),
                     ],
                     active: 2,
                 },
@@ -344,10 +430,11 @@ mod tests {
             half: 1,
             ratio: 0.25,
         };
+        let all = [session];
         // Twice: the second time there is a file to replace.
         for _ in 0..2 {
-            session.write(&file).unwrap();
-            assert_eq!(Session::read(&file), session);
+            write(&file, &all).unwrap();
+            assert_eq!(read(&file), all);
         }
         let names = std::fs::read_dir(file.parent().unwrap()).unwrap();
         assert_eq!(names.count(), 1);
@@ -357,10 +444,10 @@ mod tests {
     fn a_broken_file_gives_an_empty_session() {
         let dir = TempDir::new("broken");
         let file = dir.0.join("session.json");
-        assert_eq!(Session::read(&file), Session::default());
+        assert_eq!(read(&file), [Session::default()]);
         for text in ["", "{", "[]", "{\"tabs\":3}"] {
             std::fs::write(&file, text).unwrap();
-            assert_eq!(Session::read(&file), Session::default(), "{text}");
+            assert_eq!(read(&file), [Session::default()], "{text}");
         }
         // Skip invalid tabs and restore the rest. The second host name starts with a dash, so SSH
         // would treat it as an option.
@@ -368,7 +455,7 @@ mod tests {
             {"at":{"path":"C:\\a.txt"},"place":{"line":-1}}],"active":9}"#;
         std::fs::write(&file, text).unwrap();
         let only = || {
-            let session = Session::read(&file);
+            let [session] = read(&file).try_into().expect("one window");
             assert_eq!((session.half, session.ratio), (0, 0.5));
             let [half] = session.halves.try_into().expect("one half");
             assert_eq!(half.active, 0);
@@ -385,6 +472,50 @@ mod tests {
         ] {
             std::fs::write(&file, text).unwrap();
             only();
+        }
+    }
+
+    #[test]
+    fn every_window_comes_back_in_order() {
+        let dir = TempDir::new("windows");
+        let file = dir.0.join("session.json");
+        let window = |name: &str, ratio: f32| Session {
+            halves: vec![Tabs {
+                tabs: vec![saved(
+                    Location::Local(format!(r"C:\{name}").into()),
+                    Place::Line(3),
+                )],
+                active: 0,
+            }],
+            ratio,
+            ..Session::default()
+        };
+        let folder = Session {
+            folder: Location::remote("server", "/논문"),
+            ..Session::default()
+        };
+        let all = [window("a", 0.25), folder.clone(), window("b", 0.5)];
+        write(&file, &all).unwrap();
+        assert_eq!(read(&file), all);
+        // An older version of Nunjari reads only the top level.
+        let text = std::fs::read_to_string(&file).unwrap();
+        let mut value = rune_json::parse_owned(&text).unwrap();
+        value.remove(OTHERS).unwrap();
+        assert_eq!(Session::parse(&value).as_ref(), Some(&all[0]));
+
+        // An empty window comes back only if it is the only one.
+        write(&file, &[Session::default(), folder.clone()]).unwrap();
+        assert_eq!(read(&file), [folder]);
+        write(&file, &[Session::default(), Session::default()]).unwrap();
+        assert_eq!(read(&file), [Session::default()]);
+
+        // A broken entry does not affect the other windows.
+        let tab = r#"{"at":{"path":"C:\\a.txt"}}"#;
+        for others in ["3", "[3,null,{}]", r#"[{"tabs":7}]"#] {
+            let text = format!(r#"{{"tabs":[{tab}],"others":{others}}}"#);
+            std::fs::write(&file, text).unwrap();
+            let [only] = read(&file).try_into().expect("one window");
+            assert_eq!(only.halves[0].tabs.len(), 1, "{others}");
         }
     }
 

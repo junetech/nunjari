@@ -1,4 +1,4 @@
-//! Page placement in device pixels, so that rendered pages map 1:1 to the screen.
+//! Lay out pages in device pixels for a 1:1 mapping to the screen.
 
 /// Space around and between pages, in points.
 const MARGIN: f32 = 12.0;
@@ -113,7 +113,7 @@ impl Layout {
         wanted
     }
 
-    /// The page at the middle of the viewport.
+    /// Page at the center of the viewport.
     pub fn current(&self, top: f32, height: f32) -> usize {
         let middle = (top + height / 2.0) * self.scale;
         self.pages
@@ -146,7 +146,7 @@ impl Layout {
         })
     }
 
-    /// How far `x` (points) is to the right of the middle of the pages, at a zoom of 100%.
+    /// Horizontal distance in points from the page center to `x` at 100% zoom.
     pub fn across(&self, x: f32) -> f32 {
         (x - self.width as f32 / self.scale / 2.0) / self.factor
     }

@@ -306,7 +306,7 @@ fn each_pane_has_its_own_bar() {
     assert_eq!(query(&mut rt), "");
     press(&mut rt, Key::Escape);
     assert_eq!(bars(&rt.state), [true, false]);
-    // Only the pane with the selection can use it as a query.
+    // Only the pane containing the selection can use it as a search query.
     let [x, y, _, h] = line_at(&rt, "line 5").unwrap();
     assert!(x < 450.0, "in the left pane");
     for (pane, expected) in [('2', ""), ('1', "line")] {

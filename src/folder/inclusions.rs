@@ -1,4 +1,4 @@
-//! Git pathspecs for ignored files that the project wants to see in Nunjari.
+//! Git pathspecs for ignored files that the project explicitly includes.
 use std::io::Read;
 use std::path::Path;
 

@@ -13,7 +13,7 @@ use crate::language;
 const DEFAULT: &str = "";
 /// Rune uses the first installed font in this list for code.
 const CODE: [&str; 3] = ["Cascadia Mono", "Consolas", "Courier New"];
-/// The Korean names of the fonts that come with Windows. Rune knows only the English ones.
+/// Korean names of Windows fonts. Rune recognizes only their English names.
 const KOREAN: [(&str, &str); 9] = [
     ("Malgun Gothic", "맑은 고딕"),
     ("Batang", "바탕"),
@@ -65,7 +65,7 @@ fn beside(font: &str, own: &str) -> String {
     }
 }
 
-/// The name of the font that is set, for the menu.
+/// Font name to display in the menu.
 pub fn shown(font: Option<&str>) -> Cow<'_, str> {
     name(font.unwrap_or(DEFAULT))
 }

@@ -9,11 +9,15 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use win32job::{ExtendedLimitInfo, Job};
 
 pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-/// What `ssh` returns when the connection fails.
+/// Exit code for an SSH connection failure.
 const DISCONNECTED: i32 = 255;
 /// Every command so far, for tests that count them.
 #[cfg(test)]
 pub static STARTED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// Simulate a connection failure for commands that contain any of these strings.
+#[cfg(test)]
+pub static CUT_OFF: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 
 /// The command that runs `script` with `sh` on `host`, whatever the login shell is. The script
 /// reads `args` as `$1`, `$2` and so on.
@@ -26,7 +30,13 @@ pub fn command(host: &str, script: &str, args: &[&str]) -> Command {
         line.push_str(&quote(arg));
     }
     #[cfg(test)]
-    STARTED.lock().unwrap().push(line.clone());
+    {
+        STARTED.lock().unwrap().push(line.clone());
+        let cut_off = CUT_OFF.lock().unwrap();
+        if cut_off.iter().any(|text| line.contains(text.as_str())) {
+            command.args(["-o", "HostName=nunjari-no-such-host.invalid"]);
+        }
+    }
     command
         .args(["-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10"])
         .args(["-o", "ServerAliveInterval=30"])
@@ -46,7 +56,7 @@ pub fn run(host: &str, script: &str, args: &[&str]) -> Result<Finished, String> 
     run_until(host, script, args, &Stop::default())
 }
 
-/// Like [`run`], unless another thread stops it first. The result then means nothing.
+/// Like [`run`]. If another thread cancels the request, the caller must ignore the result.
 pub fn run_until(host: &str, script: &str, args: &[&str], stop: &Stop) -> Result<Finished, String> {
     let mut cmd = command(host, script, args);
     cmd.stdin(Stdio::null());
@@ -90,8 +100,8 @@ pub fn run_with_reply(
     }))
 }
 
-/// Ends work on another thread. A command that runs is closed with its connection, and one that has
-/// not started never starts.
+/// Cancel work on another thread. Close the connection and any running command. Prevent pending
+/// commands from starting.
 #[derive(Clone, Default)]
 pub struct Stop(Arc<Mutex<Stopping>>);
 
@@ -173,7 +183,7 @@ pub struct Finished {
     pub error: String,
 }
 
-/// Makes Windows end `child` when Nunjari ends, even if Nunjari is stopped by force.
+/// Ensure Windows terminates `child` when Nunjari exits, even after forced termination.
 pub fn end_with_nunjari(child: &Child) {
     static JOB: OnceLock<Option<Job>> = OnceLock::new();
     if let Some(job) = JOB.get_or_init(job) {

@@ -27,18 +27,18 @@ use crate::worktree::Worktree;
 
 /// Use a single column when the diff view is narrower than this width.
 const SPLIT_WIDTH: f32 = 700.0;
-/// The size that `DiffView` gives to code, in points of the screen.
+/// Font size in points for code in `DiffView`.
 pub const FONT: f32 = 13.0;
-/// Unchanged lines around a change, as Git shows.
+/// Number of context lines Git shows around each change.
 const CONTEXT: u32 = 3;
 /// Offset below the top of the view for the first line after a collapsed section. Keep the expand
 /// control visible above that line.
 const GAP: f32 = 24.0;
 /// Vertical offset for the target line. Leave room for the file header.
 const LANDING: f32 = 64.0;
-/// The key of this view.
+/// View key.
 const KEY: &str = "changes";
-/// The list of rows in `DiffView`, and the most rows to look at in it.
+/// Row list in `DiffView` and maximum number of rows to inspect.
 const ROWS: &str = "diff/scroll-scroll-area/scroll/rows";
 const MOST_ROWS: usize = 200;
 
@@ -52,7 +52,7 @@ enum Scope {
 const SCOPES: [Scope; 3] = [Scope::All, Scope::Staged, Scope::Unstaged];
 
 impl Scope {
-    /// Where the lines on a side come from, and what the diff shows, as a reference says it.
+    /// Source of each side of the diff and its description in a reference.
     fn in_reference(self, side: Side) -> (&'static str, &'static str) {
         match (self, side) {
             (Scope::All, Side::Old) => ("HEAD", "uncommitted changes"),
@@ -69,29 +69,29 @@ impl Scope {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Other {
     Untracked,
-    /// Git writes a conflict in another form, or not at all.
+    /// Git reports conflicts in a different format or omits them.
     Conflict,
 }
 
 #[derive(Debug)]
 struct Report {
-    /// Root of the Git worktree. File paths are relative to this directory.
     scope: Scope,
+    /// Worktree root. File paths in this report are relative to this directory.
     top: Location,
     /// The Git directory of the worktree, on the same computer.
     git_dir: String,
     files: Vec<FileDiff>,
     others: Vec<(Other, String)>,
-    /// What Git ignores in a local worktree. On a server, the script asks Git.
+    /// Ignored paths in a local worktree. On a server, the script queries Git.
     ignored: HashSet<PathBuf>,
-    /// File indexes and contents of the files that showed unchanged lines between two changes.
+    /// File indices and contents for files with expanded context between changes.
     texts: Vec<(usize, String)>,
 }
 
 enum Message {
     /// Request ID and the result of the Git query.
     Report(u64, Result<Report, String>),
-    /// The file index, and optional contents of the file after the change.
+    /// File index and optional contents after the change.
     Text(usize, Option<String>),
 }
 
@@ -101,8 +101,7 @@ pub enum Item<'a> {
     Other(Other, &'a str),
 }
 
-/// A row of the diff, to find it again in the next diff. The text of a removed line and that of the
-/// line beside it are different.
+/// Identify a row across diff updates. A deleted line and the line beside it have different text.
 struct Line {
     path: String,
     sides: Vec<(LineRef, String)>,
@@ -115,18 +114,18 @@ impl Line {
     }
 }
 
-/// What is at the top of the window.
+/// Content at the top of the viewport.
 #[derive(Clone)]
 struct Place {
     path: String,
-    /// A line, and how far below the top it is.
+    /// Line and its distance from the top of the viewport.
     line: Option<(LineRef, f32)>,
 }
 
 pub struct Changes {
     root: Location,
     scope: Scope,
-    /// The scope of the diff on screen. A new one shows only after Git has answered.
+    /// Visible diff scope. Keep it until Git returns the new diff.
     compared: Scope,
     /// Whether the user selected a side-by-side diff.
     split: bool,
@@ -141,16 +140,16 @@ pub struct Changes {
     off: bool,
     state: DiffState,
     others: Vec<(Other, String)>,
-    /// Why there is nothing to show, or why it may be out of date.
+    /// Why the diff is empty or possibly out of date.
     message: Option<String>,
     loaded: bool,
-    /// The change that the user went to last.
+    /// Last change the user navigated to.
     stepped: Option<DiffLine>,
     /// ID of the most recent request.
     request: u64,
     /// ID of the most recent response.
     answered: u64,
-    /// The next diff, until the positions of the rows on screen are known.
+    /// Pending diff, held until the visible row positions are known.
     arrived: Option<Report>,
     /// How many files are being read to show their unchanged lines.
     fetching: usize,
@@ -158,7 +157,7 @@ pub struct Changes {
     again: bool,
     /// The place in the current diff if it has not been on screen yet.
     unseen: Option<Place>,
-    /// Counts the changes of the file list.
+    /// File list revision counter.
     revision: u64,
     /// The rows on screen, to which the selection belongs.
     drawn: Cell<(u64, usize)>,
@@ -228,7 +227,7 @@ impl Changes {
         self.top.join(path)
     }
 
-    /// The root of the worktree, once Git has told it.
+    /// Worktree root once Git reports it.
     pub fn top(&self) -> Option<&Location> {
         self.loaded.then_some(&self.top)
     }
@@ -243,8 +242,7 @@ impl Changes {
         (self.revision, self.state.row_count())
     }
 
-    /// The places of the selected text, with a line for each file, and an excerpt. `path` gives the
-    /// path of a file in the reference.
+    /// Format the selected line ranges by file and add an excerpt. `path` formats each file path.
     pub fn reference(
         &self,
         selected: &TextSelection,
@@ -308,8 +306,8 @@ impl Changes {
         self.state.row_of_line(file, at.side, at.line)
     }
 
-    /// The file and the number of each selected line on `side`, without blank lines at both ends.
-    /// `None` if the selected text is not the text of these lines.
+    /// File and selected line numbers on `side`, excluding leading and trailing blank lines.
+    /// Return `None` if the text on these lines differs from the selection.
     fn selected_lines(
         &self,
         rows: Range<usize>,
@@ -366,7 +364,7 @@ impl Changes {
         &mut self.state
     }
 
-    /// Runs `job` on its own thread and sends what it returns. Returns whether it has started.
+    /// Run `job` on a new thread and send its result. Return true if the thread started.
     fn spawn(&mut self, job: impl FnOnce() -> Message + Send + 'static) -> bool {
         let (tx, wake) = (self.tx.clone(), self.wake.clone());
         let spawned = std::thread::Builder::new()
@@ -397,7 +395,7 @@ impl Changes {
         }
     }
 
-    /// Refresh the diff when it comes back on screen.
+    /// Refresh the diff when it becomes visible again.
     pub fn look_again(&mut self) {
         if self.loaded && self.tree.is_none() {
             self.watch();
@@ -430,7 +428,7 @@ impl Changes {
         let was_off = std::mem::replace(&mut self.off, tree.is_off());
         match tree.due() {
             Some(rest) if !rest.is_zero() => tx.wake_after(rest),
-            // Git runs once at a time.
+            // Run only one Git query at a time.
             Some(_) if !self.waiting() => self.refresh(),
             _ => {}
         }
@@ -527,7 +525,7 @@ impl Changes {
         true
     }
 
-    /// Show the diff that has arrived, and keep what the user sees in place.
+    /// Display the new diff without losing the current reading position.
     fn replace(&mut self, anchors: &[ScrollAnchor], texts: &[SelectedText], tx: &mut Tx) {
         let Some(report) = self.arrived.take() else {
             return;
@@ -817,7 +815,7 @@ impl Changes {
         Some((line.at.line, key?))
     }
 
-    /// How many times Git was asked for the changes.
+    /// Number of requests to Git for changes.
     #[cfg(test)]
     pub fn requests(&self) -> u64 {
         self.request
@@ -838,7 +836,7 @@ impl Changes {
         self.shown_lines(file)
     }
 
-    /// The key of the row on screen that shows this line of a file.
+    /// Key of the visible row for this line.
     #[cfg(test)]
     pub fn key_of(&mut self, path: &str, text: &str) -> Option<String> {
         let file = self.state.file_index(path)?;
@@ -852,7 +850,7 @@ impl Changes {
         self.key(DiffLine { file, at })
     }
 
-    /// Git has not answered the last request yet.
+    /// Git has not yet answered the latest request.
     pub fn waiting(&self) -> bool {
         self.answered != self.request
     }
@@ -978,9 +976,6 @@ impl Changes {
         // These shortcuts also work when a Korean input method is active.
         match key.key {
             Key::Function(7) => self.step(!key.mods.shift, tx),
-            Key::Function(8) => {
-                self.state.next_file(!key.mods.shift, tx);
-            }
             _ => return self.state.key(key, tx),
         }
         true
@@ -1118,7 +1113,7 @@ fn row_of(text: &SelectedText) -> Option<(&str, &str)> {
     Some((parts.next()?, parts.next()?))
 }
 
-/// The position in the list of the file with the selected text.
+/// Index of the file containing the selection.
 fn file_of(text: &SelectedText) -> Option<usize> {
     Some(line_of(text)?.0)
 }
@@ -1495,7 +1490,7 @@ pub mod tests {
         let shown: String = all.files.iter().map(FileDiff::patch).collect();
         let written = diff(&at(&dir.0), Scope::All, &[]).unwrap();
         let written = written.lines().filter(|l| !l.starts_with("index "));
-        // Git ends a path that has a space with a tab.
+        // Git appends a tab to paths that contain spaces.
         let written = written.map(|l| l.trim_end_matches('\t'));
         assert!(shown.lines().eq(written), "{shown}");
 
@@ -1591,7 +1586,7 @@ pub mod tests {
         run(&dir.0, &["add", "가.txt"]);
         let report = read(&at(&dir.0), Scope::All, &[]).unwrap();
         assert_eq!(files(&report), [("가.txt", FileStatus::Added, 1, 0)]);
-        // A `.git` that names no repository keeps Git from looking in the folders above.
+        // An invalid `.git` entry stops Git from searching parent directories.
         std::fs::create_dir(dir.0.join("밖")).unwrap();
         std::fs::write(dir.0.join("밖/.git"), "gitdir: 없음").unwrap();
         let error = read(&at(&dir.0.join("밖")), Scope::All, &[]).unwrap_err();

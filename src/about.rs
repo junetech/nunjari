@@ -1,4 +1,4 @@
-//! What this program is: its version, and the licenses of everything that it contains.
+//! Nunjari version, license, and third-party notices.
 
 use std::path::Path;
 
@@ -18,7 +18,7 @@ const CHANGED: &str = env!("NUNJARI_CHANGED");
 const LICENSE: &str = include_str!("../LICENSE");
 /// `tools/notices.py` writes this file.
 const NOTICES: &str = include_str!("../THIRD-PARTY-NOTICES.txt");
-/// The file with both texts.
+/// Combined license file.
 const LICENSES_FILE: &str = "licenses.txt";
 
 fn version_line(commit: &str, changed: bool) -> String {
@@ -60,7 +60,7 @@ fn build() -> Option<String> {
     })
 }
 
-/// Write the license of Nunjari and those of the works in it to a file in `folder`, for a tab.
+/// Write both license texts to `folder` so Nunjari can open them in a tab.
 pub fn write_licenses(folder: &Path) -> std::io::Result<std::path::PathBuf> {
     let file = folder.join(LICENSES_FILE);
     let all = format!("Nunjari\n\n{LICENSE}\n{NOTICES}");
@@ -179,7 +179,7 @@ mod tests {
         assert!(used.len() > 100, "{} packages", used.len());
         let differ: Vec<_> = used.symmetric_difference(&listed).collect();
         assert!(differ.is_empty(), "run tools/notices.py: {differ:?}");
-        // Each package also has a text.
+        // Each package also needs a license text.
         let texts = NOTICES.split_once("\nOther parts\n").unwrap().1;
         for name in &listed {
             assert!(texts.contains(&format!("\n- {name}\n")), "{name}");

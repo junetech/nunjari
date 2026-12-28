@@ -1,4 +1,4 @@
-//! The file list of a folder. Git and folder reads run on short-lived threads.
+//! File lists for the open folder. Short-lived threads run Git and read directories.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::os::windows::process::CommandExt;
@@ -47,7 +47,7 @@ impl Row {
 
 type Children = HashMap<String, Vec<Entry>>;
 
-/// The files below a folder, those closest to it first.
+/// Files below a folder, nearest first.
 #[derive(Debug, Default, PartialEq)]
 struct Below {
     files: Vec<String>,
@@ -55,7 +55,7 @@ struct Below {
     cut: bool,
 }
 
-/// One way to show the folder, as far as it has been read.
+/// Partial or complete file list for one view of the folder.
 #[derive(Default)]
 struct View {
     children: Children,
@@ -67,12 +67,12 @@ struct View {
     message: Option<String>,
 }
 
-/// What to read next. One request reads all of it, over one connection to a server.
+/// Pending reads, grouped into one request over a single connection for remote folders.
 #[derive(Default)]
 struct Want {
     /// The list of Git, or the top folder without Git.
     list: bool,
-    /// Single folders, as they are on the disk.
+    /// Individual directory listings as they appear on disk.
     folders: BTreeSet<String>,
     /// Every file below the folder. This is the only recursive search.
     below: bool,
@@ -81,7 +81,7 @@ struct Want {
 /// A request that runs. Only one does at a time, so replies cannot overtake each other.
 struct Request {
     number: u64,
-    /// What has not arrived yet.
+    /// Outstanding requests.
     rest: Want,
     stop: Stop,
 }
@@ -104,7 +104,7 @@ enum Part {
     /// The top folder if Git does not list it, or why nothing could be read.
     Top(Result<Vec<Entry>, String>),
     Folder(String, Result<Vec<Entry>, String>),
-    /// Why the server sent none of the folders.
+    /// Why the server returned no directory listings.
     Unread(String),
     Below(Result<Below, String>),
 }
@@ -113,21 +113,21 @@ pub struct Folder {
     root: Location,
     /// The folder is in a Git work tree.
     git: bool,
-    /// The root of the Git work tree, which can be above the folder.
+    /// Git worktree root, possibly an ancestor of the open folder.
     top: Option<Location>,
-    /// What Git and the project file let through, or everything if there is no Git.
+    /// Files visible under Git and project rules, or all files outside Git.
     listed: View,
-    /// All files of a Git work tree. The tree reads a folder when it is opened.
+    /// All files in a Git worktree. The tree loads each folder as it opens.
     every: View,
-    /// Show `every`. Only a Git work tree has this choice, and no file keeps it.
+    /// Show `every`. This choice applies only to Git worktrees and is never saved to disk.
     all: bool,
     open: HashSet<String>,
     rows: Vec<Row>,
-    /// The user looks for a file, which needs every file below the folder.
+    /// The finder needs a recursive listing of the open folder.
     finding: bool,
-    /// All files have been searched since the user started to look for one.
+    /// Whether the current search has covered all files.
     searched: bool,
-    /// Counts the changes of `rows`.
+    /// Revision counter for `rows`.
     revision: u64,
     want: Want,
     request: Option<Request>,
@@ -206,8 +206,8 @@ impl Folder {
         self.all
     }
 
-    /// Show all files of a Git work tree, or only those that the rules let through. Everything read
-    /// so far stays, so going back needs no request.
+    /// Toggle between all files and the filtered list in a Git worktree. Reuse cached lists when
+    /// switching back.
     pub fn show_all(&mut self, all: bool) {
         if !self.git || self.all == all {
             return;
@@ -267,7 +267,7 @@ impl Folder {
         self.view().files.as_ref().is_some_and(|below| below.cut)
     }
 
-    /// Whether [`Self::files`] has files of the view that is shown, even if they are old.
+    /// Whether [`Self::files`] has a list for the current view, even if it is stale.
     pub fn has_files(&self) -> bool {
         self.view().files.is_some()
     }
@@ -291,7 +291,7 @@ impl Folder {
         what(&self.want) || self.request.as_ref().is_some_and(|r| what(&r.rest))
     }
 
-    /// Whether only the view of all files has this file of [`Self::files`].
+    /// Whether this entry in [`Self::files`] appears only when the filter is off.
     pub fn is_extra(&self, file: &str) -> bool {
         let Some(listed) = self.listed.files.as_ref().filter(|_| self.all) else {
             return false;
@@ -307,8 +307,8 @@ impl Folder {
         self.searched = self.all;
         let known = self.git || self.listed.children.contains_key("");
         self.want.below |= self.all || (known && !self.git);
-        // Ask Git for files under the open folder, even if it is not yet known whether there is Git.
-        // A list that is already on its way is new enough.
+        // Ask Git for files under the open folder before we know whether it is a worktree. Reuse
+        // any request already in progress.
         self.want.list |= (self.git || !known) && !self.waits(|want| want.list);
         self.ask();
     }
@@ -350,7 +350,7 @@ impl Folder {
         self.want.folders.extend(missing);
     }
 
-    /// End the request that runs. What has not arrived is wanted again.
+    /// Cancel the current request and queue any outstanding reads again.
     fn stop(&mut self) {
         if let Some(mut request) = self.request.take() {
             let mut rest = std::mem::take(&mut request.rest);
@@ -360,7 +360,7 @@ impl Folder {
         }
     }
 
-    /// Read everything that is wanted, unless a request already runs. [`Self::poll`] then asks again.
+    /// Start pending reads unless a request is in progress. [`Self::poll`] retries in that case.
     fn ask(&mut self) {
         if self.request.is_some() {
             return;
@@ -430,7 +430,7 @@ impl Folder {
     pub fn poll(&mut self) -> bool {
         let mut changed = false;
         while let Ok(reply) = self.rx.try_recv() {
-            // A request that was stopped may have sent its reply just before.
+            // A canceled request can still have a reply in the queue.
             let Some(request) = &mut self.request else {
                 continue;
             };
@@ -460,7 +460,7 @@ impl Folder {
         changed
     }
 
-    /// The view that shows folders as they are on the disk.
+    /// The unfiltered view of the folders on disk.
     fn on_disk(&mut self) -> &mut View {
         if self.git {
             &mut self.every
@@ -548,7 +548,7 @@ impl Folder {
 
     fn add_rows(&self, folder: &str, depth: usize, rows: &mut Vec<Row>) {
         let listed = self.listed.children.get(folder);
-        // Until a folder has been read, the view of all files shows what is already known.
+        // Show known entries until the full directory listing arrives.
         let read = self.every.children.get(folder).filter(|_| self.all);
         let known: Option<HashSet<&str>> = read.map(|_| {
             let listed = listed.into_iter().flatten();
@@ -1054,7 +1054,7 @@ pub mod tests {
             std::fs::write(dir.0.join(file), "").unwrap();
         }
         let (mut folder, rx) = open(&dir.0);
-        // Before it is known whether there is Git.
+        // Before we know whether this is a Git worktree.
         folder.find_files();
         while folder.files().is_none() {
             wait(&mut folder, &rx);
@@ -1202,7 +1202,7 @@ pub mod tests {
         }
     }
 
-    /// The rows, with a `*` before those that only the view of all files has.
+    /// Rows with a `*` next to files visible only in the unfiltered view.
     fn marked(folder: &Folder) -> Vec<String> {
         let mark = |r: &Row| if r.extra { "*" } else { "" };
         let rows = names(folder).into_iter().zip(folder.rows());
@@ -1268,7 +1268,7 @@ pub mod tests {
             "main.tex",
         ];
         assert_eq!(marked(&folder), every);
-        // It has read the folders that are open, and nothing below the others.
+        // Only open folders have been read.
         let mut read: Vec<&str> = folder.every.children.keys().map(String::as_str).collect();
         read.sort_unstable();
         let open = ["", "build", "output", "output/run 01", "output/run02"];
@@ -1353,7 +1353,7 @@ pub mod tests {
         folder.show_all(false);
         assert_eq!(folder.files().unwrap().len(), 6);
         assert!(!folder.is_extra("main.pdf"));
-        // The next time the finder opens, the search is new, and so is the list of Git.
+        // Reopening the finder starts a new search and refreshes the Git list.
         folder.stop_finding();
         folder.show_all(true);
         std::fs::write(dir.0.join("new.md"), "").unwrap();
@@ -1376,7 +1376,7 @@ pub mod tests {
         for all in [true, false, true, false, true, false] {
             folder.show_all(all);
         }
-        // The list of Git, and then everything else at once.
+        // Get the Git list first, then all remaining files in one request.
         assert_eq!(folder.requests, 2);
         settle(&mut folder, &rx);
         assert_eq!(folder.requests, 3);
@@ -1387,7 +1387,7 @@ pub mod tests {
         assert_eq!(folder.requests, 3);
         assert_eq!(folder.files().unwrap().len(), 12);
 
-        // Closing the finder ends the search, and its late reply is not used.
+        // Closing the finder cancels the search and discards late replies.
         folder.find_files();
         let stop = folder.request.as_ref().unwrap().stop.clone();
         folder.stop_finding();
@@ -1428,7 +1428,7 @@ pub mod tests {
         folder.stop_finding();
         settle(&mut folder, &rx);
         assert!(folder.every.children.contains_key("") && !folder.waits(|w| w.below));
-        // Another folder ends whatever the last one was reading.
+        // Opening a different folder cancels pending reads for the previous folder.
         folder.find_files();
         let stop = folder.request.as_ref().unwrap().stop.clone();
         drop(folder);
@@ -1540,7 +1540,7 @@ pub mod tests {
         assert_eq!(every, ["main.pdf", "main.tex"]);
     }
 
-    /// The limits of the search must not hide what the rules show.
+    /// Search limits must not hide files that match the rules.
     #[test]
     fn a_search_that_is_cut_short_keeps_the_files_of_the_rules() {
         let dir = TempDir::new("cut");
@@ -1558,7 +1558,7 @@ pub mod tests {
         assert!(!files.contains(&"output/run 01/debug.log".to_owned()));
         let unique: HashSet<&String> = files.iter().collect();
         assert_eq!(unique.len(), files.len());
-        // Time is a limit too, and a search that nobody waits for ends at once.
+        // Enforce the time limit and stop canceled searches immediately.
         let late = below(&dir.0, true, MOST, Duration::ZERO, &Stop::default()).unwrap();
         assert!(late.cut);
         let stop = Stop::default();

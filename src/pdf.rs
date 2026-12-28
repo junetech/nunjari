@@ -1,4 +1,4 @@
-//! The PDF viewer: state, input and drawing.
+//! PDF viewer state, input handling, and rendering.
 
 use std::collections::HashMap;
 use std::ops::Range;
@@ -27,7 +27,7 @@ use crate::words::{Area, Position, Words};
 /// Memory budget for cached page images. Visible pages can exceed this budget.
 const CACHE_BYTES: u64 = 64 << 20;
 
-/// How often the pages move while a selection is dragged past the edge of the window.
+/// Scroll interval while dragging a selection beyond the window.
 const PULL: Duration = Duration::from_millis(16);
 const PULL_KEY: WakeKey = WakeKey::new(1);
 
@@ -37,10 +37,9 @@ struct Image {
     bytes: u64,
 }
 
-/// What a drag has selected.
+/// Selection created by dragging.
 struct Selection {
-    /// Where it started: a position, a word or a paragraph, for one, two or more
-    /// clicks.
+    /// A single click anchors a position, a double-click a word, and further clicks a paragraph.
     from: (Position, Position),
     clicks: u32,
     /// Full range of the current selection.
@@ -57,10 +56,10 @@ impl Selection {
     }
 }
 
-/// What to copy once the selected text has been read.
+/// Pending copy request while the selected text loads.
 enum Wanted {
     Text,
-    /// A reference to it, with this path of the file.
+    /// Copy a reference using this file path.
     Reference(String),
 }
 
@@ -76,7 +75,7 @@ pub struct Part {
 type Match = (usize, usize);
 
 pub struct Pdf {
-    /// The tab it is in.
+    /// ID of the tab showing this PDF.
     id: u64,
     /// The key of the scrolled element.
     key: String,
@@ -85,11 +84,11 @@ pub struct Pdf {
     message: Option<String>,
     /// The file is being read, for the first time or because it may have changed.
     reading: bool,
-    /// Another version of the file has been read.
+    /// A newer version of the file is available.
     replaced: bool,
     document: u64,
     sizes: Vec<(f32, f32)>,
-    /// Lead from the points of TeX to the pages as they are shown.
+    /// Map TeX coordinates to the displayed pages.
     turns: Vec<Affine>,
     zoom: Zoom,
     layout: Layout,
@@ -127,11 +126,11 @@ pub struct Pdf {
     current: Option<Match>,
     /// PDF pages and regions that correspond to the selected source line.
     marked: Vec<(usize, Area)>,
-    /// Go to the first of them once the size of the window is known.
+    /// Jump to the first target once the viewport size is known.
     aiming: bool,
-    /// The pages have been drawn, so the size of the window is known.
+    /// The first draw established the viewport size.
     drawn: bool,
-    /// Where to start, until then.
+    /// Initial position to use after the first draw.
     start: Option<Anchor>,
 }
 
@@ -195,7 +194,7 @@ impl Pdf {
         }
     }
 
-    /// Counts the versions of the file.
+    /// File revision counter.
     #[cfg(test)]
     pub fn version(&self) -> u64 {
         self.document
@@ -258,12 +257,12 @@ impl Pdf {
         }
     }
 
-    /// Places the pages again and keeps the part of the document at the top of the window.
+    /// Recalculate the layout while keeping the same content at the top of the viewport.
     fn relayout(&mut self, tx: &mut Tx) {
         self.relayout_around((self.viewport.0 / 2.0, 0.0), tx);
     }
 
-    /// Places the pages again and keeps the part of the document at `at` in the window.
+    /// Recalculate the layout while keeping the content at `at` fixed in the viewport.
     fn relayout_around(&mut self, at: (f32, f32), tx: &mut Tx) {
         let new = Layout::new(&self.sizes, self.zoom, self.viewport.0, self.scale);
         if new == self.layout {
@@ -279,7 +278,7 @@ impl Pdf {
         self.moved();
     }
 
-    /// Notes which pages are on screen.
+    /// Update the set of visible pages.
     fn moved(&mut self) {
         self.page = self.layout.current(self.scroll, self.viewport.1);
         self.shown = self.layout.visible(self.scroll, self.viewport.1);
@@ -383,7 +382,7 @@ impl Pdf {
         }
     }
 
-    /// Searches the text read so far. Pages read later are searched as they arrive.
+    /// Search the available text now and each remaining page as its text arrives.
     fn search(&mut self) {
         if self.searched != self.search_bar.query() {
             self.searched = self.search_bar.query().to_owned();
@@ -436,7 +435,7 @@ impl Pdf {
         }
     }
 
-    /// Where a match starts, in points of the content.
+    /// Start of a match in content coordinates, in points.
     fn area(&self, (page, n): Match) -> Option<[f32; 4]> {
         let words = self.words.get(page)?.as_ref()?;
         let area = *words.areas(self.found[page].get(n)?.clone()).first()?;
@@ -494,7 +493,7 @@ impl Pdf {
         self.watch.as_ref().is_some_and(Watch::changed)
     }
 
-    /// Whether another version of the file has been read since the last call.
+    /// Whether a new version of the file loaded since the last call.
     pub fn take_replaced(&mut self) -> bool {
         std::mem::take(&mut self.replaced)
     }
@@ -513,7 +512,7 @@ impl Pdf {
         Some((page, (at.x as f32, at.y as f32), words.unwrap_or_default()))
     }
 
-    /// Marks places, given in points of their pages, and goes to the first.
+    /// Mark locations in page coordinates (points) and jump to the first.
     pub fn mark(&mut self, areas: Vec<(usize, synctex::Area)>, tx: &mut Tx) {
         // SyncTeX can have coordinates outside the page.
         let part = |(page, a): (usize, synctex::Area)| {
@@ -563,7 +562,7 @@ impl Pdf {
         }
     }
 
-    /// The position closest to a point of the content, and whether text is there.
+    /// Nearest text position to a point in the document and whether the point hits text.
     fn position(&self, x: f32, y: f32) -> Option<(Position, bool)> {
         let (page, x, y) = self.layout.at(x, y)?;
         let (at, on_text) = self.words.get(page)?.as_ref()?.position(x, y)?;
@@ -614,7 +613,7 @@ impl Pdf {
         self.request_words();
     }
 
-    /// Selects from where the drag started to a point of the content.
+    /// Extend the selection from the drag anchor to a point in the document.
     fn select(&mut self, x: f32, y: f32, clicks: u32) {
         let Some((at, _)) = self.position(x, y) else {
             return;
@@ -637,8 +636,8 @@ impl Pdf {
         });
     }
 
-    /// Where a drag past the edge of the window moves the pages next. `None` when they can go
-    /// no farther toward the pointer. The farther away the pointer is, the longer the step.
+    /// Next scroll position while dragging outside the viewport. Scroll faster as the pointer moves
+    /// farther out. Return `None` at the scroll limit in that direction.
     fn pulled_to(&self) -> Option<(f32, f32)> {
         let (x, y) = self.pull?;
         let by =
@@ -694,7 +693,7 @@ impl Pdf {
         self.selected_range().is_some()
     }
 
-    /// The selected text. `None` while a page of it has not been read.
+    /// Selected text, or `None` while any selected page still lacks text.
     fn selected(&self) -> Option<String> {
         let selection = self.selection.as_ref()?;
         let mut text = String::new();
@@ -732,8 +731,7 @@ impl Pdf {
         self.copy(Wanted::Text, tx);
     }
 
-    /// Where the selected text starts and ends. The second place is left out if one area has all of
-    /// the text.
+    /// Start and end of the selected text. Omit the end if one area covers the whole selection.
     fn places(&self) -> Vec<(usize, Option<Area>)> {
         let Some(selection) = &self.selection else {
             return Vec::new();
@@ -763,7 +761,7 @@ impl Pdf {
         places
     }
 
-    /// What a menu at a point of the content is about: the selection, or else the page.
+    /// Target of the context menu at this point, either the selection or the page.
     pub fn part(&self, x: f32, y: f32) -> Option<Part> {
         Some(Part {
             document: self.document,
@@ -869,7 +867,7 @@ impl Pdf {
         self.pull_again(resting, tx);
         self.drawn = true;
         if let Some(anchor) = self.start.take() {
-            // The first drawing: only now is the size of the window known.
+            // The first draw establishes the viewport size.
             self.viewport = viewport;
             self.relayout(tx);
             let middle = self.layout.right_of_middle(0.0) - self.viewport.0 / 2.0;
@@ -895,8 +893,8 @@ impl Pdf {
         }
     }
 
-    /// Handles what has happened to the file. Runs only while the viewer is on screen: what
-    /// arrives earlier waits, and does not wake the program again.
+    /// Process pending file events only while the viewer is visible. Events that arrive while
+    /// hidden wait for the next poll without waking the app again.
     pub fn poll(&mut self, tx: &mut Tx) -> bool {
         let mut changed = false;
         if self.scale != tx.scale() {
@@ -997,7 +995,7 @@ impl Pdf {
         self.key = key;
     }
 
-    /// Goes back to the position from before [`Self::hide`].
+    /// Restore the position saved before [`Self::hide`].
     pub fn show(&mut self, tx: &mut Tx) {
         tx.scroll_to_instant(self.key.as_str(), self.across, self.scroll);
     }
@@ -1141,7 +1139,7 @@ impl Pdf {
         let status = |t: String| text(t).nowrap().color(k.c.text_muted);
         let pages = self.layout.pages.len();
         let page = status(format!("{} / {pages}", self.page + 1));
-        // As wide as the largest number: what follows stays in place.
+        // Reserve space for the widest number so adjacent controls stay put.
         let page = col()
             .min_w(24.0 + 16.0 * pages.to_string().len() as f32)
             .child(page);

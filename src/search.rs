@@ -1,4 +1,4 @@
-//! The PDF and text viewers reserve space below the toolbar only when the search bar is open.
+//! Reserve space under the PDF and text toolbars only while the search bar is open.
 
 use rune::{El, Icon, Key, KeyEvent, TextEdit, Tx, row, text};
 use rune_kit::{ControlSize, IconButton, IconButtonVariant, Kit};

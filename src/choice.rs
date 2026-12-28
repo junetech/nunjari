@@ -15,25 +15,25 @@ const LIST: &str = "choices";
 /// Title, search field label, visible row count, and item labels for a picker.
 pub struct About {
     pub title: fn() -> &'static str,
-    /// What the field asks for.
+    /// Search field prompt.
     pub asks: fn() -> &'static str,
-    /// The number of rows that fit on the list.
+    /// Number of visible rows.
     pub rows: usize,
     /// Return the primary and secondary labels for an item.
     pub label: fn(&str) -> (String, String),
-    /// Whether to draw an item less brightly than the others.
+    /// Whether to dim the item.
     pub faded: fn(&App, &str) -> bool,
 }
 
 pub struct Choice {
     about: &'static About,
     pub query: TextEdit,
-    /// The items that match, the best first.
+    /// Matches ranked from best to worst.
     found: Vec<String>,
     chosen: usize,
-    /// How far the list is scrolled down.
+    /// Vertical scroll offset.
     scroll: f32,
-    /// Counts the changes of `found`.
+    /// Revision counter for `found`.
     revision: u64,
 }
 
@@ -57,7 +57,7 @@ impl Choice {
         self.revision += 1;
     }
 
-    /// The selected item and its distance from the top of the list, if it is on screen.
+    /// Selected item and offset from the top of the list, if visible.
     pub fn place(&self) -> Option<(String, f32)> {
         let at = self.chosen as f32 * ROW - self.scroll;
         let height = self.about.rows as f32 * ROW;
@@ -65,7 +65,7 @@ impl Choice {
         Some((self.chosen().filter(|_| seen)?.to_owned(), at))
     }
 
-    /// Scroll so that an item is where it was before the list changed. See [`Self::place`].
+    /// Restore the item's position after the list changes. See [`Self::place`].
     pub fn go_back_to(&self, (item, at): (String, f32), tx: &mut Tx) {
         tx.scroll_key_to(row_key(&item), at);
     }
@@ -84,8 +84,7 @@ impl Choice {
         }
     }
 
-    /// Use the up and down arrow keys to move the selection. Let the search field handle other
-    /// keys.
+    /// Handle the up and down arrows. Leave other keys to the search field.
     pub fn on_key(&mut self, key: &KeyEvent, tx: &mut Tx) -> bool {
         let count = self.found.len();
         let next = match key.key {
@@ -223,7 +222,7 @@ fn row_key(item: &str) -> String {
     format!("found:{item}")
 }
 
-/// A part of the query. All of them must match.
+/// One query term. All terms must match.
 struct Part {
     whole: FoldSearcher,
     letters: Vec<char>,
@@ -275,7 +274,7 @@ pub fn find(items: &[String], query: &str, name: fn(&str) -> Cow<'_, str>) -> Ve
         }
     }
     if !parts.is_empty() {
-        // Stable: items that are alike keep the order of the list.
+        // Stable sort preserves the original order of equal items.
         found.sort_by_key(|&(rank, len, _)| (rank, len));
     }
     found.into_iter().map(|(.., item)| item.clone()).collect()

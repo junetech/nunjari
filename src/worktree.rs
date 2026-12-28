@@ -1,6 +1,5 @@
-//! Watch a Git worktree while its uncommitted changes are on screen. Windows notifies about local
-//! folders. On a server, a script receives the notifications and sends a line when it is time to
-//! read the changes again.
+//! Watch a Git worktree while its diff is visible. Windows reports local changes. On a server, a
+//! script collects notifications and sends a line when the diff needs a refresh.
 //!
 //! Nothing runs while nothing changes.
 
@@ -17,7 +16,7 @@ use crate::app::Wake;
 use crate::source::Location;
 use crate::ssh;
 
-/// Read the changes when nothing has changed for this time.
+/// Wait this long after the last change before reading the diff.
 pub const QUIET: Duration = Duration::from_secs(1);
 /// While changes keep coming, read them at this interval.
 pub const LONGEST: Duration = Duration::from_secs(5);
@@ -46,9 +45,9 @@ struct Seen {
 
 #[derive(Default)]
 struct State {
-    /// When the first and the last change since [`Worktree::take`] were noticed.
+    /// Times of the first and last changes since [`Worktree::take`].
     changes: Option<(Instant, Instant)>,
-    /// The changes have already waited on the server.
+    /// The server already waited for changes to settle.
     waited: bool,
     /// Files and folders that Git ignores, relative to the root of the worktree. An ignored folder
     /// stands for everything below it.
@@ -192,7 +191,7 @@ fn matters(path: &Path, top: &Path, git_dir: &Path, ignored: &HashSet<PathBuf>) 
     !below.ancestors().any(|p| ignored.contains(p))
 }
 
-/// An SSH connection that is made again when it is lost.
+/// Automatically reconnect to the server if the SSH connection drops.
 struct Connection {
     link: Arc<(Mutex<Link>, Condvar)>,
 }
@@ -279,7 +278,7 @@ fn keep_connected(host: &str, args: &[String], link: &(Mutex<Link>, Condvar), se
     }
 }
 
-/// Reads until the connection ends. Returns whether the server cannot notify about changes.
+/// Read until the connection closes. Return true if the server cannot send change notifications.
 fn listen(output: ChildStdout, seen: &Seen) -> bool {
     for line in BufReader::new(output).lines().map_while(Result::ok) {
         match line.as_str() {

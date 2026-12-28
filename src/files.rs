@@ -8,7 +8,7 @@ use crate::choice::{About, Choice, find};
 use crate::folder::Folder;
 use crate::language;
 
-/// Rune has no icon for a filter. These follow the shape and the line width of its own icons.
+/// Match the shape and stroke width of Rune icons. Rune has no filter icon.
 static FILTER: Icon = Icon {
     name: "filter",
     view: 16.0,
@@ -31,11 +31,10 @@ static ABOUT: About = About {
     faded: |s, path| s.folder().is_some_and(|f| f.is_extra(path)),
 };
 
-/// The button that shows all files of a Git work tree in the tree and the finder, or applies the
-/// rules again. Other folders have no such rules.
+/// Toggle file filtering in both the tree and the finder. Only Git worktrees support filters.
 pub fn filter_button(folder: Option<&Folder>, k: &Kit) -> Option<El> {
     let all = folder.filter(|f| f.is_git())?.shows_all();
-    // The name stays the same because the state of the button is announced with it.
+    // Keep the label fixed because screen readers also announce the button state.
     let (icon, help) = if all {
         (&FILTER_OFF, language::apply_filters())
     } else {
@@ -92,7 +91,7 @@ impl Files {
         if let Some(error) = folder.files_error() {
             return Some(error.to_owned());
         }
-        // No match means little while a newer list is on its way.
+        // Wait for the updated list before reporting no matches.
         if !folder.has_files() || (self.list.is_empty() && folder.is_reading_files()) {
             return Some(language::reading_files().to_owned());
         }
@@ -109,7 +108,7 @@ impl Files {
         })
     }
 
-    /// Whether the rules may be the reason why nothing matches.
+    /// Whether the filter could explain the lack of matches.
     fn could_be_hidden(&self, folder: &Folder) -> bool {
         folder.is_git()
             && !folder.shows_all()

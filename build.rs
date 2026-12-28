@@ -19,7 +19,7 @@ fn main() -> std::io::Result<()> {
     resources.compile()
 }
 
-/// What the executable is built from. A change in one of them makes the build differ from its commit.
+/// Track build inputs so the version string reflects uncommitted changes.
 const SOURCES: [&str; 9] = [
     ".cargo",
     "Cargo.lock",
@@ -32,7 +32,7 @@ const SOURCES: [&str; 9] = [
     "src",
 ];
 
-/// Pass the commit to `src/about.rs`. Without Git or a repository, it is empty.
+/// Pass the commit to `src/about.rs`. Leave it empty outside a repository or without Git.
 fn tell_the_commit() {
     let git = |arguments: &[&str]| {
         let done = Command::new("git").args(arguments).output().ok()?;
