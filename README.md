@@ -176,10 +176,32 @@ You can also edit `~/.config/nunjari/settings.json`. Nunjari provides a JSON sch
 
 ### Show files ignored by Git
 
-Use the filter button above the file tree or in `Ctrl+P` to show ignored files such as build output and logs. Press it again to hide them.
+Use the filter button above the file tree or in `Ctrl+P` to show ignored files.
+Their names appear dimmer. Press the button again to hide them.
 
-To keep specific files visible, add patterns to `.nunjari.json` at the repository root.
-See [File visibility](docs/file-visibility.md) for examples.
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/file-visibility.png">
+  <source media="(prefers-color-scheme: light)" srcset="assets/screenshots/file-visibility-light.png">
+  <img alt="The build folder is hidden by default. Turning off the filter shows paper.aux, paper.log, and paper.pdf. With a .nunjari.json rule, only paper.pdf appears in build." src="assets/screenshots/file-visibility-light.png">
+</picture>
+
+To keep specific files visible, add patterns to `.nunjari.json` at the
+repository root. See [File visibility](docs/file-visibility.md) for examples.
+
+Choose **View → Copy file visibility prompt** to copy instructions for
+configuring `.nunjari.json`. Paste them into your AI agent's chat and add
+your own request under **My request**, as shown in the blue box below.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/file-visibility-prompt-dark.png">
+  <source media="(prefers-color-scheme: light)" srcset="assets/screenshots/file-visibility-prompt-light.png">
+  <img alt="Copy file visibility prompt in the View menu and the copied instructions with a request to show only build/paper.pdf from the build folder." src="assets/screenshots/file-visibility-prompt-light.png">
+</picture>
+
+> Show `build/paper.pdf` in the default file list. Keep the other files in
+> `build` hidden.
+
+After your agent updates the file, click **Refresh** or reopen `Ctrl+P`.
 
 ## License
 
