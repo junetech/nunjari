@@ -58,6 +58,9 @@ rune-fs-watch = { git = "https://github.com/junetech/rune", rev = "314f9991fd1df
 rune-json = { git = "https://github.com/junetech/rune", rev = "314f9991fd1dfb5cb5f97343d990bfb1ab3cab70" }
 rune-kit = { git = "https://github.com/junetech/rune", rev = "314f9991fd1dfb5cb5f97343d990bfb1ab3cab70", default-features = false, features = ["code-editor", "markdown", "math", "shell-layout", "syntax"] }
 rune-markdown = { git = "https://github.com/junetech/rune", rev = "314f9991fd1dfb5cb5f97343d990bfb1ab3cab70" }
+# Rune draws SVG files with this crate. Nunjari uses it directly to draw only the visible part of a
+# picture, and to add the installed fonts that the text of the picture needs.
+rune-svg = { git = "https://github.com/junetech/rune", rev = "314f9991fd1dfb5cb5f97343d990bfb1ab3cab70", default-features = false, features = ["text"] }
 win32job = "2.1.0"
 windows = { version = "0.62", features = ["Win32_System_Com", "Win32_System_Console", "Win32_System_Registry", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 windows-registry = "0.6"

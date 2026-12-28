@@ -10,7 +10,7 @@
 
 A **lightweight, read-only viewer** for Windows x64.
 
-Read code, Markdown, PDFs, and Git diffs on your PC or a Linux server over SSH.
+Read code, Markdown, PDFs, images, and Git diffs on your PC or a Linux server over SSH.
 Select a passage and press `Ctrl+Shift+C` to copy a reference you can paste into your AI agent's chat.
 
 > *Nunjari* (눈자리) suggests the spot your eyes settle on.
@@ -86,6 +86,12 @@ Can you make this paragraph more concise?
 samples/turned.pdf, page 1, upper, bbox=(0.1190,0.2877,0.8810,0.3497)
 Text: "A small workshop makes eight pieces of" … "It is wide, so it is printed sideways."
 ```
+
+### Images
+
+- Open PNG, JPEG, WebP, BMP, GIF, SVG, ICO, CUR, and ICNS files. Animated images show their first frame.
+- Switch between SVG source and a preview, or put them side by side.
+- When a program regenerates a figure, Nunjari reloads it and keeps your zoom and position.
 
 ## Installation
 
@@ -218,7 +224,7 @@ After your agent updates the file, click **Refresh** or reopen `Ctrl+P`.
 
 Nunjari is available under the [MIT License](LICENSE).
 
-Nunjari's MIT license does not cover the three sentences in the [test data](src/app.rs#L3893-L3908) quoted verbatim from [정동경's 2025 article](https://doi.org/10.25024/ksq.48.3.202509.166).
+Nunjari's MIT license does not cover the three sentences in the [test data](src/app.rs#L3928-L3943) quoted verbatim from [정동경's 2025 article](https://doi.org/10.25024/ksq.48.3.202509.166).
 [CC BY-ND 4.0](https://creativecommons.org/licenses/by-nd/4.0/) allows you to share those sentences unchanged with attribution.
 
 See [third-party notices](THIRD-PARTY-NOTICES.txt) for dependency licenses and [sample font licenses](samples/README.md) for fonts embedded in the PDFs.

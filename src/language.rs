@@ -217,8 +217,29 @@ texts! {
     smaller() "축소", "Smaller";
     larger() "확대", "Larger";
     fit_width() "너비 맞춤", "Fit width";
+    fit_picture() "창에 맞춤", "Fit";
+    own_size() "원본 크기", "Actual size";
     default_size() " (기본)", " (default)";
     keep_size() "현재 크기를 기본값으로 설정", "Use this size as the default";
+
+    // Images.
+    large_image_file(megabytes: f64) "이미지 파일이 너무 커서({megabytes:.0} MB) 열지 않았습니다.", "The image file is too large to open ({megabytes:.0} MB).";
+    large_image(width: u32, height: u32) "이미지가 너무 커서({width} × {height}) 표시할 수 없습니다.", "The image is too large to show ({width} × {height}).";
+    image_not_shown(problem: &str) "이미지를 표시하지 못했습니다. {problem}", "Could not show the image. {problem}";
+    damaged() "파일이 손상되었을 수 있습니다.", "The file may be damaged.";
+    reduced() "메모리를 아끼려고 원본보다 낮은 해상도로 표시합니다.", "Shown below its own resolution to save memory.";
+    // What an SVG preview lacks. The items follow the first text.
+    not_exact(items: &str) "원본과 다를 수 있습니다: {items}", "May differ from the original: {items}";
+    outside_files(count: usize) "외부 파일 {count}개를 불러오지 않음", "{count} external files not loaded";
+    broken_images(count: usize) "내장 이미지 {count}개를 표시하지 못함", "{count} embedded images not shown";
+    missing_text() "일부 텍스트를 표시하지 못함", "some text not shown";
+    letters_without_font(letters: &str) "글꼴에 없는 글자({letters})", "characters without a font ({letters})";
+    html_as_text() "HTML을 일반 텍스트로 표시", "HTML shown as plain text";
+    straight_text() "곡선을 따라가는 글자를 직선으로 표시", "text on a curve shown straight";
+    not_animated() "애니메이션을 재생하지 않음", "animations not played";
+    no_scripts() "스크립트를 실행하지 않음", "scripts not run";
+    other_fonts() "파일에 들어 있는 글꼴을 사용하지 않음", "embedded fonts not used";
+    unknown_names(names: &str) "지원하지 않는 속성({names})", "unsupported properties ({names})";
 
     // The settings file.
     settings_not_opened(problem: &str) "설정 파일을 열지 못했습니다. {problem}", "Could not open the settings file. {problem}";
@@ -300,6 +321,8 @@ texts! {
     show_document() "렌더링한 문서 보기", "Show the rendered document";
     source() "원문", "Source";
     show_source() "원문 보기", "Show the source";
+    preview() "미리보기", "Preview";
+    show_preview() "그림으로 보기", "Show the picture";
     line_number() "줄 번호", "Go to line";
     lines(count: usize) "{count}줄", "Lines: {count}";
 

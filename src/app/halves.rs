@@ -223,6 +223,7 @@ impl App {
         match shown.and_then(|t| t.viewer.as_mut()) {
             Some(Viewer::Pdf(p)) => p.rename(key),
             Some(Viewer::Text(t)) => t.rename(key),
+            Some(Viewer::Image(i)) => i.rename(&key),
             Some(Viewer::Changes(_) | Viewer::Servers(_)) | None => {}
         }
         self.show(half, tx);

@@ -14,6 +14,26 @@ const LONGEST_CHECK: Duration = Duration::from_millis(300);
 /// The field for the windows after the first one.
 const OTHERS: &str = "others";
 
+/// How a picture is shown.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct View {
+    /// 1.0 is 100%. `None` fits the picture into the window.
+    pub zoom: Option<f32>,
+    /// The share of the picture that is left of the middle of the window, and the share above it.
+    pub x: f32,
+    pub y: f32,
+}
+
+impl Default for View {
+    fn default() -> Self {
+        View {
+            zoom: None,
+            x: 0.5,
+            y: 0.5,
+        }
+    }
+}
+
 /// Where the reader was in a document.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub enum Place {
@@ -34,6 +54,14 @@ pub enum Place {
         scroll: f32,
         /// The first block on screen of a long document, and how far down it the window starts.
         top: Option<(String, f64)>,
+    },
+    Picture(View),
+    /// An SVG file has a picture and a source, and one of them is on screen.
+    Drawing {
+        view: View,
+        /// The first line of the source on screen, counted from 0.
+        line: usize,
+        source: bool,
     },
 }
 
@@ -278,6 +306,14 @@ fn write_tab(tab: &Saved) -> Option<Value> {
             let (block, offset) = top.clone().unzip();
             json!({ "scroll": *scroll, "block": block, "offset": offset })
         }
+        Place::Picture(View { zoom, x, y }) => json!({ "zoom": *zoom, "x": *x, "y": *y }),
+        Place::Drawing { view, line, source } => json!({
+            "zoom": view.zoom,
+            "x": view.x,
+            "y": view.y,
+            "line": *line as u64,
+            "source": *source,
+        }),
     };
     Some(json!({ "at": write_location(&tab.at)?, "changes": tab.changes, "place": place }))
 }
@@ -291,7 +327,23 @@ fn read_tab(value: &Value) -> Option<Saved> {
                 zoom: real(p, "zoom").map(|z| z as f32),
             });
         }
-        if let Some(line) = number(p, "line") {
+        let line = number(p, "line");
+        if let (Some(x), Some(y)) = (real(p, "x"), real(p, "y")) {
+            let view = View {
+                zoom: real(p, "zoom").map(|z| z as f32),
+                x: x.clamp(0.0, 1.0) as f32,
+                y: y.clamp(0.0, 1.0) as f32,
+            };
+            return Some(match (line, p.get("source")) {
+                (Some(line), Some(Value::Bool(source))) => Place::Drawing {
+                    view,
+                    line,
+                    source: *source,
+                },
+                _ => Place::Picture(view),
+            });
+        }
+        if let Some(line) = line {
             return Some(Place::Line(line));
         }
         let block = p.get("block").and_then(Value::as_str);
@@ -344,6 +396,16 @@ mod tests {
             scroll: 10.5,
             top: None,
         };
+        let view = View {
+            zoom: Some(2.0),
+            x: 0.25,
+            y: 0.75,
+        };
+        let graph = Place::Drawing {
+            view: View::default(),
+            line: 7,
+            source: true,
+        };
         let mut changes = saved(Location::Local(r"C:\논문".into()), Place::Start);
         changes.changes = true;
         let session = Session {
@@ -355,6 +417,8 @@ mod tests {
                         saved(local, fitted),
                         saved(remote.clone(), long),
                         saved(remote.clone(), short),
+                        saved(remote.clone(), Place::Picture(view)),
+                        saved(remote.clone(), graph),
                     ],
                     active: 2,
                 },

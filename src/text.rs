@@ -17,12 +17,13 @@ use rune_kit::{CodeView, Kit};
 
 use crate::app::{App, BAR, Wake, bar, button, document_key, field, note, sizes};
 use crate::document::{Event, Loader, Text, without_tabs};
+use crate::image::ImageView;
 use crate::language;
 use crate::look::{scroll_bar, scroll_bars, sized};
 use crate::markdown::Rendered;
 use crate::reference;
 use crate::search::{SearchBar, search_button};
-use crate::session::Place;
+use crate::session::{Place, View};
 use crate::settings::Settings;
 use crate::source::Location;
 use crate::synctex::{Origin, find_word};
@@ -103,7 +104,9 @@ pub struct TextView {
     marked: Option<(u32, Option<Range<usize>>)>,
     /// Exists for a Markdown file.
     markdown: Option<Rendered>,
-    /// Shows the source of a Markdown file.
+    /// Exists for an SVG file.
+    picture: Option<Box<ImageView>>,
+    /// Shows the source of a Markdown or SVG file.
     source: bool,
 }
 
@@ -126,11 +129,22 @@ impl TextView {
         let markdown = at
             .has_extension(&["md", "markdown"])
             .then(|| Rendered::new(&at, id, wake.clone(), place));
-        let line = match *place {
-            Place::Line(line) => Some(line),
-            _ => None,
+        let (line, view, source) = match *place {
+            // A line belongs to the source.
+            Place::Line(line) => (line, View::default(), true),
+            Place::Drawing { view, line, source } => (line, view, source),
+            Place::Picture(view) => (0, view, false),
+            _ => (0, View::default(), false),
         };
-        let (loader, message) = match Loader::start(at, move || wake()) {
+        let mut picture = at
+            .has_extension(&["svg"])
+            .then(|| Box::new(ImageView::preview(&at, id, wake.clone(), view)));
+        let source = source && (markdown.is_some() || picture.is_some());
+        if let Some(picture) = picture.as_mut().filter(|_| source) {
+            picture.hide();
+        }
+        let colours = picture.is_none() || source;
+        let (loader, message) = match Loader::start(at, colours, move || wake()) {
             Ok(l) => (Some(l), language::opening().to_owned()),
             Err(e) => (None, language::text_not_loaded(&e.to_string())),
         };
@@ -147,7 +161,7 @@ impl TextView {
             drawn: Cell::new(0),
             message: Some(message),
             large: None,
-            top: line.unwrap_or_default(),
+            top: line,
             scroll: 0.0,
             room: 0.0,
             aside: None,
@@ -157,9 +171,9 @@ impl TextView {
             line: TextEdit::default(),
             origin: None,
             marked: None,
-            // A line belongs to the source.
-            source: markdown.is_some() && line.is_some(),
+            source,
             markdown,
+            picture,
         }
     }
 
@@ -194,6 +208,9 @@ impl TextView {
         }
         if let Some(r) = self.rendered() {
             changed |= r.poll();
+        }
+        if let Some(picture) = self.picture() {
+            changed |= picture.poll(tx);
         }
         changed
     }
@@ -230,6 +247,9 @@ impl TextView {
         if let Some(r) = &mut self.markdown {
             r.set_source(&new.body);
         }
+        if let Some(picture) = &mut self.picture {
+            picture.set_text(new.clone());
+        }
         self.text = Some(new);
         self.message = None;
         self.large = None;
@@ -241,11 +261,17 @@ impl TextView {
         if let Some(r) = &mut self.markdown {
             r.rename(&key);
         }
+        if let Some(picture) = &mut self.picture {
+            picture.rename(&key);
+        }
         self.key = key;
     }
 
     /// Goes back to the first line that was on screen.
     pub fn show(&mut self, tx: &mut Tx) {
+        if let Some(picture) = self.picture() {
+            return picture.show(tx);
+        }
         match self.rendered() {
             Some(r) => r.show(tx),
             None => self.scroll_to(self.top, tx),
@@ -258,9 +284,19 @@ impl TextView {
         {
             r.hide(tx);
         }
+        if let Some(picture) = self.picture() {
+            picture.hide();
+        }
     }
 
     pub fn place(&self) -> Place {
+        if let Some(picture) = &self.picture {
+            return Place::Drawing {
+                view: picture.view_place(),
+                line: self.top,
+                source: self.source,
+            };
+        }
         match self.markdown.as_ref().filter(|_| !self.source) {
             Some(r) => r.place(),
             None => Place::Line(self.top),
@@ -281,6 +317,20 @@ impl TextView {
         self.markdown.is_some() && !self.source
     }
 
+    /// The preview of an SVG file, unless its source is on screen.
+    pub fn picture(&mut self) -> Option<&mut ImageView> {
+        self.picture.as_deref_mut().filter(|_| !self.source)
+    }
+
+    pub fn is_picture(&self) -> bool {
+        self.picture.is_some() && !self.source
+    }
+
+    /// Something else than the source is on screen.
+    fn is_preview(&self) -> bool {
+        self.is_rendered() || self.is_picture()
+    }
+
     /// Keep the first visible line in place when scaling the font size by `ratio`.
     pub fn resized(&mut self, ratio: f32, tx: &mut Tx) {
         match self.rendered() {
@@ -292,6 +342,9 @@ impl TextView {
     fn show_source(&mut self, source: bool, tx: &mut Tx) {
         self.hide(tx);
         self.source = source;
+        if let Some(loader) = self.loader.as_ref().filter(|_| source) {
+            loader.colour();
+        }
         self.show(tx);
     }
 
@@ -302,7 +355,7 @@ impl TextView {
     pub fn open_search(&mut self, tx: &mut Tx) {
         // Ignore text selected in the other pane.
         let selected = tx.text_selection();
-        let selected = selected.filter(|s| !self.is_rendered() && self.has(s));
+        let selected = selected.filter(|s| !self.is_preview() && self.has(s));
         let selected = selected.map(|s| s.text().to_owned());
         self.search_bar.focus(self.id, selected.as_deref(), tx);
         self.show_search(tx);
@@ -348,11 +401,11 @@ impl TextView {
         ))
     }
 
-    /// Open the search bar and keep the text in place. For rendered Markdown, switch to
-    /// the source view before searching.
+    /// Open the search bar and keep the text in place. For rendered Markdown and SVG previews,
+    /// switch to the source view before searching.
     fn show_search(&mut self, tx: &mut Tx) {
         let down = self.search_bar.open();
-        if self.rendered().is_some() {
+        if self.is_preview() {
             self.show_source(true, tx);
         } else {
             self.make_room(down, tx);
@@ -476,7 +529,7 @@ impl TextView {
         let Some(origin) = self.origin.take() else {
             return;
         };
-        if self.rendered().is_some() {
+        if self.is_preview() {
             self.show_source(true, tx);
         }
         let (line, word) = find_word(&origin, text.count(), |l| text.line(l));
@@ -549,8 +602,8 @@ impl TextView {
     }
 
     pub fn on_key(&mut self, key: &KeyEvent, tx: &mut Tx) -> bool {
-        // These keys switch from a rendered Markdown document to its source.
-        let rendered = self.rendered().is_some();
+        // These keys switch from a rendered Markdown document or a picture to its source.
+        let rendered = self.is_preview();
         match key.key {
             Key::Command('f') => self.open_search(tx),
             Key::Function(3) => self.search_on(!key.mods.shift, tx),
@@ -586,6 +639,9 @@ impl TextView {
             return center;
         };
         self.drawn.set(self.revision);
+        if let Some(picture) = self.picture.as_ref().filter(|_| !self.source) {
+            return picture.view(k, Some(self.source_button(k)));
+        }
         if let Some(r) = self.markdown.as_ref().filter(|_| !self.source) {
             let size = settings.document.now;
             let print = sized(k, k.ty.body.size, size);
@@ -768,10 +824,10 @@ impl TextView {
     }
 
     fn source_button(&self, k: &Kit) -> El {
-        let (label, help) = if self.source {
-            (language::document(), language::show_document())
-        } else {
-            (language::source(), language::show_source())
+        let (label, help) = match self.source {
+            true if self.picture.is_some() => (language::preview(), language::show_preview()),
+            true => (language::document(), language::show_document()),
+            false => (language::source(), language::show_source()),
         };
         let (id, source) = (self.id, !self.source);
         button(k, help, label).on_press(move |s: &mut App, tx: &mut Tx| {
@@ -832,7 +888,8 @@ impl TextView {
                 }
             },
         );
-        let source = self.markdown.as_ref().map(|_| self.source_button(k));
+        let has_two = self.markdown.is_some() || self.picture.is_some();
+        let source = has_two.then(|| self.source_button(k));
         let first = source.into_iter().chain([search_button(k, id)]);
         let mut items = row()
             .child(line.w(90.0))

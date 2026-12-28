@@ -7,6 +7,8 @@ mod filter_tests;
 mod forward;
 mod halves;
 #[cfg(test)]
+mod image_tests;
+#[cfg(test)]
 mod reference_tests;
 #[cfg(test)]
 mod search_tests;
@@ -33,6 +35,7 @@ use crate::editor;
 use crate::files::{Files, filter_button};
 use crate::folder::Folder;
 use crate::fonts::{self, Fonts};
+use crate::image::{self, ImageView};
 use crate::language::{self, Language};
 use crate::look::{Break, SIZES, Size, Step, Theme, faded, scroll_bar};
 use crate::markdown::Target;
@@ -79,17 +82,19 @@ enum Viewer {
     Pdf(Box<Pdf>),
     Text(Box<TextView>),
     Changes(Box<Changes>),
+    Image(Box<ImageView>),
     Servers(Box<Servers>),
 }
 
 impl Viewer {
-    /// Returns Some(true) for rendered Markdown and Some(false) for source text and diffs. PDF and
-    /// server views return None.
+    /// Returns Some(true) for rendered Markdown and Some(false) for source text and diffs. The
+    /// others have no font size and return None.
     fn is_document(&self) -> Option<bool> {
         match self {
+            Viewer::Text(t) if t.is_picture() => None,
             Viewer::Text(t) => Some(t.is_rendered()),
             Viewer::Changes(_) => Some(false),
-            Viewer::Pdf(_) | Viewer::Servers(_) => None,
+            Viewer::Pdf(_) | Viewer::Image(_) | Viewer::Servers(_) => None,
         }
     }
 }
@@ -119,6 +124,7 @@ impl Tab {
         match &self.viewer {
             Some(Viewer::Pdf(p)) => p.place(),
             Some(Viewer::Text(t)) => t.place(),
+            Some(Viewer::Image(i)) => i.place(),
             Some(Viewer::Changes(_) | Viewer::Servers(_)) => Place::Start,
             None => self.place.clone(),
         }
@@ -362,7 +368,7 @@ impl App {
                 _ if ratio == 1.0 && !other => {}
                 Viewer::Text(t) => t.resized(ratio, tx),
                 Viewer::Changes(c) => c.resized(tx),
-                Viewer::Pdf(_) | Viewer::Servers(_) => {}
+                Viewer::Pdf(_) | Viewer::Image(_) | Viewer::Servers(_) => {}
             }
         }
         new != old
@@ -481,8 +487,12 @@ impl App {
         true
     }
 
-    /// Change the font size or PDF zoom. For PDFs, keep the point at the specified position fixed.
+    /// Change the font size, or the zoom of a PDF or a picture. With a zoom, keep the point at the
+    /// specified position fixed.
     pub fn step(&mut self, id: u64, by: Step, at: Option<(f32, f32)>, tx: &mut Tx) {
+        if let Some(image) = self.image_in(id) {
+            return image.step(by, at, tx);
+        }
         match self.pdf_in(id) {
             Some(pdf) => pdf.step(by, at, tx),
             None => self.resize(id, |size| size.step(by), tx),
@@ -502,6 +512,9 @@ impl App {
         if let Some(pdf) = self.pdf_in(id) {
             return Some(pdf.menu());
         }
+        if let Some(image) = self.image_in(id) {
+            return Some(image.menu());
+        }
         let document = self.tab(id)?.viewer.as_ref()?.is_document()?;
         let Size { now, default } = *self.settings.size(document);
         let sizes = SIZES.map(|s| {
@@ -520,6 +533,8 @@ impl App {
     fn choose_size(&mut self, id: u64, chosen: &str, tx: &mut Tx) {
         if let Some(pdf) = self.pdf_in(id) {
             pdf.choose(chosen, tx);
+        } else if let Some(image) = self.image_in(id) {
+            image.choose(chosen, tx);
         } else if chosen == AS_DEFAULT {
             self.resize(id, |size| size.default = size.now, tx);
         } else if let Ok(points) = chosen.parse() {
@@ -570,7 +585,7 @@ impl App {
         self.tabs().find(|t| match &t.viewer {
             Some(Viewer::Text(t)) => t.has(selected),
             Some(Viewer::Changes(_)) => Changes::has(selected),
-            Some(Viewer::Pdf(_) | Viewer::Servers(_)) | None => false,
+            Some(Viewer::Pdf(_) | Viewer::Image(_) | Viewer::Servers(_)) | None => false,
         })
     }
 
@@ -607,7 +622,7 @@ impl App {
                 Ok(self.path_in_reference(&tab.path)? + &t.reference(selected, tx)?)
             }
             Some(Viewer::Changes(c)) => c.reference(selected, |file| self.path_in_reference(file)),
-            Some(Viewer::Pdf(_) | Viewer::Servers(_)) | None => {
+            Some(Viewer::Pdf(_) | Viewer::Image(_) | Viewer::Servers(_)) | None => {
                 Err(language::selection_changed().to_owned())
             }
         }
@@ -690,6 +705,15 @@ impl App {
         }
     }
 
+    /// The image in a tab, or the preview of an SVG file while it is on screen.
+    pub fn image_in(&mut self, id: u64) -> Option<&mut ImageView> {
+        match self.viewer_in(id) {
+            Some(Viewer::Image(i)) => Some(i),
+            Some(Viewer::Text(t)) => t.picture(),
+            _ => None,
+        }
+    }
+
     pub fn shown_text(&self, id: u64) -> Option<&TextView> {
         match self.tab(id)?.viewer.as_ref() {
             Some(Viewer::Text(t)) => Some(t),
@@ -702,7 +726,7 @@ impl App {
         match self.viewer_in(id)? {
             Viewer::Pdf(p) => Some(p.query()),
             Viewer::Text(t) => Some(t.query()),
-            Viewer::Changes(_) | Viewer::Servers(_) => None,
+            Viewer::Changes(_) | Viewer::Image(_) | Viewer::Servers(_) => None,
         }
     }
 
@@ -710,7 +734,7 @@ impl App {
         match self.viewer_in(id) {
             Some(Viewer::Pdf(p)) => p.open_search(tx),
             Some(Viewer::Text(t)) => t.open_search(tx),
-            Some(Viewer::Changes(_) | Viewer::Servers(_)) | None => {}
+            Some(Viewer::Changes(_) | Viewer::Image(_) | Viewer::Servers(_)) | None => {}
         }
     }
 
@@ -718,7 +742,7 @@ impl App {
         match self.viewer_in(id) {
             Some(Viewer::Pdf(p)) => p.close_search(tx),
             Some(Viewer::Text(t)) => t.close_search(tx),
-            Some(Viewer::Changes(_) | Viewer::Servers(_)) | None => {}
+            Some(Viewer::Changes(_) | Viewer::Image(_) | Viewer::Servers(_)) | None => {}
         }
     }
 
@@ -753,7 +777,7 @@ impl App {
         match self.viewer_in(id) {
             Some(Viewer::Pdf(p)) => p.find(forward, tx),
             Some(Viewer::Text(t)) => t.find(forward, tx),
-            Some(Viewer::Changes(_) | Viewer::Servers(_)) | None => {}
+            Some(Viewer::Changes(_) | Viewer::Image(_) | Viewer::Servers(_)) | None => {}
         }
     }
 
@@ -999,6 +1023,9 @@ impl App {
             Kind::Servers => Viewer::Servers(Box::new(Servers::open(self.server.clone(), wake))),
             Kind::File if path.has_extension(&["pdf"]) => {
                 Viewer::Pdf(Box::new(Pdf::open(path, id, wake, &tab.place)))
+            }
+            Kind::File if path.has_extension(&image::EXTENSIONS) => {
+                Viewer::Image(Box::new(ImageView::open(path, id, wake, &tab.place)))
             }
             Kind::File => Viewer::Text(Box::new(TextView::open(path, id, wake, &tab.place))),
         });
@@ -1253,6 +1280,7 @@ impl App {
         match shown.and_then(|t| t.viewer.as_mut()) {
             Some(Viewer::Pdf(p)) => p.hide(),
             Some(Viewer::Text(t)) => t.hide(tx),
+            Some(Viewer::Image(i)) => i.hide(),
             Some(Viewer::Changes(_) | Viewer::Servers(_)) | None => {}
         }
     }
@@ -1271,6 +1299,10 @@ impl App {
             Some(Viewer::Text(t)) => {
                 t.show(tx);
                 t.poll(tx);
+            }
+            Some(Viewer::Image(i)) => {
+                i.show(tx);
+                i.poll(tx);
             }
             Some(Viewer::Changes(c)) => c.show(tx),
             // Process pending server responses on the next poll.
@@ -1466,6 +1498,7 @@ pub fn poll(s: &mut App, _: f64, tx: &mut Tx) -> bool {
                 changed
             }
             Some(Viewer::Text(t)) => t.poll(tx),
+            Some(Viewer::Image(i)) => i.poll(tx),
             Some(Viewer::Servers(v)) => v.poll(),
             Some(Viewer::Changes(_)) | None => false,
         };
@@ -1544,7 +1577,7 @@ pub fn on_key(s: &mut App, key: &KeyEvent, tx: &mut Tx) -> bool {
                 Some(Viewer::Text(t)) => t.on_key(key, tx),
                 Some(Viewer::Changes(c)) => c.on_key(key, tx),
                 Some(Viewer::Pdf(p)) => p.on_key(key, tx),
-                Some(Viewer::Servers(_)) | None => false,
+                Some(Viewer::Image(_) | Viewer::Servers(_)) | None => false,
             } || escaped;
         }
     }
@@ -1639,7 +1672,7 @@ pub fn bar(k: &Kit, first: Vec<El>, items: El, sizes: El) -> El {
         .child(sizes)
 }
 
-/// Controls for font size or PDF zoom. The middle button shows the current value and opens the
+/// Controls for the font size or the zoom. The middle button shows the current value and opens the
 /// menu.
 pub fn sizes(k: &Kit, id: u64, help: &'static str, shown: String) -> El {
     let step = |label: &str, help, by| {
@@ -1725,6 +1758,7 @@ fn half(s: &App, half: usize, k: &Kit, dark: bool) -> El {
     let document = match viewer {
         Some((_, Viewer::Pdf(p))) => p.view(k),
         Some((_, Viewer::Text(t))) => t.view(k, dark, &s.settings),
+        Some((_, Viewer::Image(i))) => i.view(k, None),
         Some((id, Viewer::Changes(c))) => c.view(id, s, k),
         Some((_, Viewer::Servers(v))) => v.view(k, dark),
         None => start(s, k),
@@ -2364,6 +2398,7 @@ pub mod tests {
         match s.viewer() {
             Some(Viewer::Pdf(p)) => p.pages() > 0,
             Some(Viewer::Text(t)) => !t.top_line().is_empty(),
+            Some(Viewer::Image(i)) => i.is_drawn(),
             _ => false,
         }
     }

@@ -445,6 +445,7 @@ dependencies = [
  "rune-json",
  "rune-kit",
  "rune-markdown",
+ "rune-svg",
  "win32job",
  "windows",
  "windows-registry",
@@ -1172,6 +1173,7 @@ source = "git+https://github.com/junetech/rune?rev=314f9991fd1dfb5cb5f97343d990b
 dependencies = [
  "rune-core",
  "rune-deflate",
+ "rune-font",
 ]
 
 [[package]]

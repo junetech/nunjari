@@ -66,6 +66,12 @@ impl Server {
         assert!(command.stdin(file).status().unwrap().success());
     }
 
+    /// Writes a small file in the test directory.
+    pub fn write(&self, name: &str, data: &[u8]) {
+        let bytes: String = data.iter().map(|b| format!("\\0{b:03o}")).collect();
+        self.run(&format!("printf '%b' '{bytes}' > 'new' && mv new '{name}'"));
+    }
+
     pub fn at(&self, path: &str) -> Location {
         Location::parse(format!("{}:{}", self.host, self.folder).as_ref(), None).join(path)
     }

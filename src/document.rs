@@ -153,6 +153,7 @@ pub enum Event {
 enum Command {
     Reload,
     AllowLarge,
+    Colour,
 }
 
 pub struct Loader {
@@ -161,8 +162,13 @@ pub struct Loader {
 }
 
 impl Loader {
-    /// Starts the thread and loads a file. `wake` is called after each event.
-    pub fn start(at: Location, wake: impl Fn() + Send + 'static) -> std::io::Result<Self> {
+    /// Starts the thread and loads a file. `wake` is called after each event. Without `colours`
+    /// the text comes without syntax highlighting until [`Self::colour`].
+    pub fn start(
+        at: Location,
+        colours: bool,
+        wake: impl Fn() + Send + 'static,
+    ) -> std::io::Result<Self> {
         let (commands, rx) = channel();
         let (tx, events) = channel();
         let send = move |event| {
@@ -174,7 +180,7 @@ impl Loader {
         };
         std::thread::Builder::new()
             .name("text".into())
-            .spawn(move || run(&at, &rx, &send))?;
+            .spawn(move || run(&at, colours, &rx, &send))?;
         commands.send(Command::Reload).ok();
         Ok(Self { commands, events })
     }
@@ -182,6 +188,11 @@ impl Loader {
     /// Reads the file again if it has changed.
     pub fn reload(&self) {
         self.commands.send(Command::Reload).ok();
+    }
+
+    /// Computes syntax highlighting from now on.
+    pub fn colour(&self) {
+        self.commands.send(Command::Colour).ok();
     }
 
     /// Opens a file larger than [`LARGE`].
@@ -197,6 +208,7 @@ impl Loader {
 /// Ends when the window has gone.
 fn run(
     at: &Location,
+    mut coloured: bool,
     commands: &Receiver<Command>,
     send: &dyn Fn(Event) -> ControlFlow<()>,
 ) -> ControlFlow<()> {
@@ -205,6 +217,13 @@ fn run(
     let mut shown = false;
     let mut first = true;
     let mut next = None;
+    // The text without colours.
+    let mut plain: Option<Arc<Text>> = None;
+    let colour = |plain: &mut Option<Arc<Text>>| {
+        let text = plain.take();
+        let colours = text.and_then(|text| colours(&at.path(), &text));
+        colours.map_or(ControlFlow::Continue(()), |c| send(Event::Colours(c)))
+    };
     loop {
         let command = match next.take() {
             Some(command) => command,
@@ -213,13 +232,22 @@ fn run(
                 Err(_) => return ControlFlow::Break(()),
             },
         };
+        if matches!(command, Command::Colour) {
+            coloured = true;
+            colour(&mut plain)?;
+            continue;
+        }
         if !std::mem::take(&mut first) {
             std::thread::sleep(SETTLE);
         }
         for command in std::iter::once(command).chain(commands.try_iter()) {
-            if matches!(command, Command::AllowLarge) {
-                large = true;
-                loaded = None;
+            match command {
+                Command::Reload => {}
+                Command::AllowLarge => {
+                    large = true;
+                    loaded = None;
+                }
+                Command::Colour => coloured = true,
             }
         }
         for attempt in 0..=RETRY.len() {
@@ -228,16 +256,11 @@ fn run(
                 Ok(Some((stamp, event))) => {
                     loaded = Some(stamp);
                     shown = true;
-                    let text = match &event {
+                    plain = match &event {
                         Event::Loaded(text) => Some(text.clone()),
                         _ => None,
                     };
                     send(event)?;
-                    if let Some(text) = text
-                        && let Some(colours) = colours(&at.path(), &text)
-                    {
-                        send(Event::Colours(colours))?;
-                    }
                     break;
                 }
                 Err(message) => message,
@@ -257,6 +280,9 @@ fn run(
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => return ControlFlow::Break(()),
             }
+        }
+        if coloured {
+            colour(&mut plain)?;
         }
     }
 }
@@ -393,8 +419,10 @@ mod tests {
         let path = dir.0.join("메모.py");
         std::fs::write(&path, "x = 1\n").unwrap();
         let (tx, rx) = channel();
-        let loader =
-            Loader::start(Location::Local(path.clone()), move || tx.send(()).unwrap()).unwrap();
+        let loader = Loader::start(Location::Local(path.clone()), true, move || {
+            tx.send(()).unwrap()
+        })
+        .unwrap();
         let next = || {
             rx.recv_timeout(Duration::from_secs(5)).expect("an event");
             loader.next_event().unwrap()
