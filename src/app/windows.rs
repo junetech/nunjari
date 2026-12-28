@@ -12,6 +12,7 @@ use crate::look;
 use crate::session::{self, Session, Tabs};
 use crate::settings::Settings;
 use crate::source::Location;
+use crate::taskbar;
 
 struct Open {
     id: u64,
@@ -176,6 +177,8 @@ impl App {
         .font_smoothing(look::SMOOTHING)
         .on_close(on_close)
         .on_quit(on_quit)
+        .on_window(taskbar::set_command)
+        .on_window_released(taskbar::clear_command)
         .on_open_args(on_open_args);
         windows.set_handle(window, app.handle());
         app

@@ -61,7 +61,17 @@ rune-markdown = { git = "https://github.com/junetech/rune", rev = "314f9991fd1df
 # Use Rune's SVG renderer directly to draw only the visible area and supply installed fonts for text.
 rune-svg = { git = "https://github.com/junetech/rune", rev = "314f9991fd1dfb5cb5f97343d990bfb1ab3cab70", default-features = false, features = ["text"] }
 win32job = "2.1.0"
-windows = { version = "0.62", features = ["Win32_System_Com", "Win32_System_Console", "Win32_System_Registry", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+windows = { version = "0.62", features = [
+    "Win32_Storage_EnhancedStorage",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_Console",
+    "Win32_System_Registry",
+    "Win32_System_Variant",
+    "Win32_UI_Shell",
+    "Win32_UI_Shell_PropertiesSystem",
+    "Win32_UI_WindowsAndMessaging",
+] }
 windows-registry = "0.6"
 # Pin zune-jpeg to 0.5.17 because this revision of hayro fails to compile with 0.5.19.
 # Nunjari does not call zune-jpeg directly.

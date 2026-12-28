@@ -1,5 +1,6 @@
 //! Nunjari: a read-only document viewer.
-// Only launching the external editor and attaching to a console need unsafe code.
+// Only launching the external editor, attaching to a console, and setting taskbar properties need
+// unsafe code.
 #![deny(unsafe_code)]
 #![cfg_attr(not(test), windows_subsystem = "windows")]
 
@@ -31,6 +32,7 @@ mod source;
 mod ssh;
 mod svg;
 mod synctex;
+mod taskbar;
 mod text;
 mod watch;
 mod words;
