@@ -1,50 +1,44 @@
 # Show files ignored by Git in Nunjari
 
-Nunjari uses the same list for the file tree and `Ctrl+P`. In a Git repository,
-it shows tracked files that still exist and untracked files that Git does not
-ignore. Use `fileScanInclusions` to add ignored files to that list. The rules
-do not change Git tracking or diffs.
+The file tree and `Ctrl+P` use the same file list. In a Git repository, the
+list includes tracked files still on disk and untracked files that Git does
+not ignore. Use `fileScanInclusions` to show specific ignored files without
+changing Git tracking or diffs.
 
-To look at other ignored files without changing any configuration, [show all
-files](#show-all-files).
+To browse ignored files temporarily, [show all files](#show-all-files).
 
 ## Show all files
 
-The filter button above the file tree and the one in `Ctrl+P` do the same.
-Press either to show every file in the open folder, and press it again to apply
-the rules. If nothing matches in `Ctrl+P`, **Search all files** also shows all
-files and keeps your query.
+Click the filter button above the file tree or in `Ctrl+P` to show all files
+in the open folder. Click it again to reapply the filters. If `Ctrl+P` finds
+no matches, **Search all files** keeps your query and turns off the filters.
 
-- Files that the rules hide have dimmer names. They open like any other file.
-  Nunjari compares names with the last list it read from Git, so a new file can
-  be dim until you refresh the list.
-- Git's own data in `.git` stays hidden. So does the `.git` file of a submodule
-  or an added worktree.
-- The tree reads a folder when you open it. Only `Ctrl+P` looks into every
-  folder. It stops after 20,000 files or 5 seconds and says so. Files that the
-  rules show are always searched.
-- A link to a folder appears in the tree but does not open as a folder, because
-  it can lead out of the folder you opened. To see its files, open its target
-  as a folder.
-- Switching back and forth uses the lists that were already read. Use
-  **Refresh** to read them again.
-- The choice lasts until you open a folder or restart Nunjari. No file stores
-  it, and tabs stay open when the rules hide their files.
+- Normally hidden files appear dimmed but open as usual. Nunjari compares
+  filenames with the last list it read from Git. New files can appear dimmed
+  until you refresh the list.
+- The `.git` directory stays hidden, as does the `.git` file in a submodule
+  or linked worktree.
+- The tree reads each folder as you open it. `Ctrl+P` scans subfolders too.
+  It warns you if the scan stops at 20,000 files or 5 seconds. The search
+  always includes all files visible under your usual rules.
+- The tree lists folder links but does not follow them. A link can point
+  outside the open folder. To see its files, open the target folder directly.
+- Switching views reuses the file lists. Click **Refresh** to reload them.
+- Nunjari keeps your choice in memory until you open a folder or restart
+  the app. Hiding a file leaves its tab open.
 
-A folder outside a Git repository has no filter button, because its file tree
-already shows everything. There, `Ctrl+P` skips subfolders whose names start
-with a dot.
+Outside a Git repository, the tree shows all files and has no filter button.
+`Ctrl+P` skips subfolders whose names start with a dot.
 
 ## Where to edit
 
-Run `git rev-parse --show-toplevel` in the project. Edit `.nunjari.json` in
-that directory, even if you opened a subfolder. For an SSH project, use the
-checkout on the server. Nunjari only displays files under the open folder.
+Run `git rev-parse --show-toplevel` to find the repository root. Edit
+`.nunjari.json` there, even if you opened a subfolder. For SSH projects, edit
+the file on the server. Nunjari shows only files under the open folder.
 
-Nunjari reads this file but never writes it. You can share it by committing it.
-For a personal configuration, add `/.nunjari.json` to
-`.git/info/exclude` before creating the file. Nunjari reads `.nunjari.json`
-even when Git ignores it.
+Nunjari reads `.nunjari.json` even if Git ignores it. It never writes to the
+file. Commit it to share your rules. To keep them local, add `/.nunjari.json`
+to `.git/info/exclude` before creating the file.
 
 ## Choose a pattern
 
@@ -70,8 +64,8 @@ This example shows one paper and the solver results for every run.
 | All solver logs under `output` | `output/**/*.log` |
 
 Use `/` on Windows and Linux. A single `*` stays within a path component.
-`**/` matches zero or more directories. You can include a file in an
-ignored directory without including its siblings. Prefer specific
+`**/` matches zero or more directories. You can show one file in an
+ignored directory and keep the rest hidden. Prefer specific
 paths to broad patterns such as `**/*.log`, especially over SSH.
 
 ## Edit an existing configuration
@@ -79,25 +73,26 @@ paths to broad patterns such as `**/*.log`, especially over SSH.
 1. Read the file first. Keep unrelated rules and any `$schema` entry. To add
    files, append the narrowest pattern that covers the request. Skip it if
    an existing rule already covers those files.
-2. To undo an inclusion, remove its pattern. Any other matching pattern still
-   applies. Order does not matter.
-3. To hide one file, check what else would disappear. For example, removing
-   `output/run1/result.sol` has no effect if `output/**/result.sol` remains.
-   If the user wants to keep only runs 2 and 3, replace the broad rule with
-   those two paths. If future runs must still appear, explain the limitation
-   before narrowing the rule.
+2. Remove a pattern to undo its rule. Other matching rules still apply.
+   Rule order does not matter.
+3. Before removing a rule, see which other files it covers. For example,
+   removing `output/run1/result.sol` has no effect if `output/**/result.sol`
+   remains. If the user wants to keep only runs 2 and 3, replace the broad rule
+   with those two paths. If future runs must still appear, explain the
+   limitation before narrowing the rule.
 4. Edit only `.nunjari.json` unless the user asks for other changes. Leave
    `.gitignore`, the Git index and the user's `settings.json` alone.
 
-**Rules only add files.** They cannot hide a tracked file or a file that Git
-already lists. A leading `!` does not subtract matches. Adding an unsupported
-key such as `fileScanExclusions` invalidates the configuration.
+**Rules can only add files to the list.** They cannot hide files that Git
+already lists, including tracked files. A leading `!` does not exclude matches.
+Adding an unsupported key such as `fileScanExclusions` invalidates the
+configuration.
 
 ## Check the result
 
-Run these commands from the repository root. The first identifies the Git
-rule that ignores a file. The second lists the ignored files that the example
-would add. Quote each pattern so the shell passes it through unchanged.
+Run both commands from the repository root. The first shows which Git rule
+ignores the file. The second lists the ignored files that match the example
+patterns. Quote each pattern to prevent the shell from expanding it.
 
 ```sh
 git check-ignore -v -- build/paper.pdf
@@ -109,5 +104,6 @@ reopen `Ctrl+P` to reload the configuration.
 
 If Nunjari reports a configuration error, it uses the default list. Check
 that the file is a regular UTF-8 JSON file of at most 16 KiB. Use an array
-of nonempty strings and paths relative to the repository root. Avoid empty
-path components, `.`, `..`, `.git`, backslashes, colons and control characters.
+of nonempty strings. Each path must be relative to the repository root. Avoid
+empty path components, `.`, `..`, `.git`, backslashes, colons and control
+characters.
