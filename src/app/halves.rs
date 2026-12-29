@@ -170,7 +170,7 @@ impl App {
         }
     }
 
-    /// Whether [`App::split`] would do anything.
+    /// Whether [`App::split`] can split or join the panes.
     pub(super) fn can_split(&self) -> bool {
         let one = |t: &Tab| t.kind == Kind::File || self.can_move(t.id, 1);
         self.halves.len() == 2 || self.here().shown().is_some_and(one)
@@ -580,7 +580,7 @@ mod tests {
         until(&mut rt, &rx, loaded);
         assert_eq!(tabs(&rt.state), ["*[b.txt] a.txt"]);
 
-        // The commands of the window lie over the tab strip of the right pane.
+        // Drop a tab on the View button above the right pane.
         let from = tab(&rt, "a.txt");
         drag(&mut rt, from, (700.0, 300.0));
         rt.pointer_up(700.0, 300.0);

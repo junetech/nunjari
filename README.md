@@ -146,9 +146,7 @@ Run `nunj --version` to check the version without opening a window.
 4. Select a few lines and press `Ctrl+Shift+C`.
 5. Paste the reference into your AI agent's chat with your question.
 
-To read a document alongside the diff, press `Ctrl+P` and open the document.
-Click the split icon at the top right, or press `Ctrl+\`, to show the document in both panes.
-In the left pane, click **Changes** to return to the diff.
+To read a document alongside the diff, press `Ctrl+P` and open the document. Click the split icon in the upper-right corner or press `Ctrl+\`. Both panes now show the document. In the left pane, click **Changes** to return to the diff.
 
 ### Open files over SSH
 

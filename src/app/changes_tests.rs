@@ -1,4 +1,4 @@
-//! The list of changed files, the layout of the diff, and the Open button.
+//! Tests for the list of changed files, diff layouts, and the toolbar.
 
 use std::path::Path;
 use std::sync::mpsc::Receiver;
@@ -20,7 +20,7 @@ fn frames(rt: &mut Runtime<App>) {
     }
 }
 
-/// Repository, branch, and their tooltips above the list. Check that neither is a control.
+/// Read the repository and branch names and their tooltips. Both labels must be read-only.
 fn heading(rt: &Runtime<App>) -> [(String, Option<String>); 2] {
     let inside = |path: &str| path.split('/').any(|key| key == "heading");
     let elements = rt.elements().into_iter().filter(|e| inside(&e.path));
@@ -35,7 +35,7 @@ fn branch(rt: &Runtime<App>) -> String {
     heading(rt)[1].0.clone()
 }
 
-/// Wait until the list shows this branch.
+/// Wait for Git to report the expected branch.
 fn wait_for_branch(rt: &mut Runtime<App>, name: &str) -> bool {
     let name = name.to_owned();
     wait_for(rt, 10.0, |c| !c.waiting() && c.branch() == name)
@@ -45,7 +45,7 @@ pub(super) fn mode(rt: &Runtime<App>) -> DiffMode {
     rt.state.changes().unwrap().state().mode()
 }
 
-/// Read the changes again. Return whether the window must be drawn.
+/// Refresh the diff manually. Return `true` if the window needs a redraw.
 fn read_again(rt: &mut Runtime<App>, rx: &Receiver<()>) -> bool {
     rt.update(|s, _| s.changes_mut().unwrap().refresh());
     let mut changed = false;
@@ -61,7 +61,7 @@ fn write(dir: &Path, name: &str, text: &str) {
     std::fs::write(dir.join(name), text).unwrap();
 }
 
-/// A repository with one commit and one changed file with many changes.
+/// Commit one file, then change one line in each block of 50 lines.
 pub(super) fn repository(root: &Path) {
     std::fs::create_dir_all(root).unwrap();
     git(root, &["init", "-q", "-b", "main"]);
@@ -78,7 +78,7 @@ pub(super) fn repository(root: &Path) {
     write(root, "a.txt", &body("새"));
 }
 
-/// Open the changes of the folder with settings that are saved beside `store`.
+/// Open the diff for `root` with settings from the same directory as `store`.
 fn changes(store: &Path, root: &Path, width: f32) -> (Runtime<App>, Receiver<()>) {
     let (mut rt, rx) = begin(store, vec![Location::Local(root.to_owned())]);
     rt.set_viewport((width, 900.0), 1.0);
@@ -94,7 +94,7 @@ fn the_list_names_the_repository_and_the_branch() {
     let root = dir.0.join("저장소 1");
     let folder = root.join("절 1");
     std::fs::create_dir_all(&folder).unwrap();
-    // Before the first commit, without any files, from a folder below the top.
+    // Open an empty subfolder before the first commit.
     git(&root, &["init", "-q", "-b", "기능/첫-커밋"]);
     let (mut rt, rx) = open_changes(&folder);
     assert_eq!(rt.state.changes().unwrap().len(), 0);
@@ -127,7 +127,7 @@ fn the_list_names_the_repository_and_the_branch() {
     let id = std::fs::read_to_string(root.join(".git/HEAD")).unwrap();
     assert_eq!(read(&mut rt, &rx), format!("HEAD ({})", &id[..7]));
 
-    // A long name is cut, and the tooltip has all of it.
+    // The tooltip shows the full branch name even when the label truncates it.
     let long = format!("feature/{}", "아주-긴-이름-".repeat(12));
     git(&root, &["switch", "-qc", &long]);
     for i in 0..100 {
@@ -140,7 +140,7 @@ fn the_list_names_the_repository_and_the_branch() {
         let found = all.find(|e| e.text.as_deref() == Some(long.as_str()));
         let found = found.unwrap();
         assert!(found.text_cut, "{:?}", found.rect);
-        // The cut text can be a little narrower than its place.
+        // Truncated text can end slightly before the edge of the sidebar.
         assert!(found.rect[0] + found.rect[2] <= SIDE, "{:?}", found.rect);
         [found.rect[0], found.rect[1]]
     };
@@ -171,7 +171,7 @@ fn another_branch_with_the_same_files_is_noticed() {
     assert_eq!(branch(&rt), "topic/a");
     assert_eq!(rt.state.changes().unwrap().revision(), revision);
 
-    // Without a request from the user.
+    // Rely on the file watcher from here on.
     rt.poll = Some(poll);
     assert!(wait_for(&mut rt, 5.0, |c| c.is_watched() && !c.waiting()));
     assert!(!wait_for(&mut rt, 1.5, |_| false));
@@ -182,13 +182,14 @@ fn another_branch_with_the_same_files_is_noticed() {
     assert_eq!(branch(&rt), "main");
     git(&dir.0, &["branch", "-qm", "main", "trunk"]);
     assert!(wait_for_branch(&mut rt, "trunk"));
-    // Git runs once for each change and not again.
+    // Allow one extra refresh for the two branch changes.
     assert!(!wait_for(&mut rt, 2.0, |_| false));
     let reads = requests(&rt) - before;
     assert!((2..=3).contains(&reads), "{reads}");
 }
 
-/// The folder becomes a repository of its own, on a branch of the same name and without changes.
+/// After `git init` in a subfolder, a refresh must show the new repository name.
+/// Both repositories have an empty diff and the same branch name.
 #[test]
 fn another_repository_with_the_same_branch_is_noticed() {
     let dir = TempDir::new("same branch");
@@ -231,7 +232,7 @@ fn a_server_repository_has_its_name_branch_and_host() {
     assert!(!wait_for(&mut rt, 7.0, |_| false));
     let requests = |rt: &Runtime<App>| rt.state.changes().unwrap().requests();
     let before = requests(&rt);
-    // The files stay the same.
+    // Switch branches without changing any files.
     run("git switch -qc main");
     assert!(wait_for_branch(&mut rt, "main"));
     assert_eq!(branch(&rt), "main");
@@ -247,7 +248,7 @@ fn states_are_the_same_letters_in_both_languages() {
     let dir = TempDir::new("states");
     let root = &dir.0;
     git(root, &["init", "-q", "-b", "main"]);
-    // Git looks for copies only with this setting.
+    // Enable copy detection so the diff includes a copied file.
     git(root, &["config", "diff.renames", "copies"]);
     std::fs::create_dir(root.join("절")).unwrap();
     let text = |name: &str| (0..50).map(|i| format!("{name} {i}\n")).collect::<String>();
@@ -319,20 +320,20 @@ fn states_are_the_same_letters_in_both_languages() {
                     assert_eq!(shown(2), folder);
                     assert_eq!(texts[2].text_color, Some(k.c.text_muted));
                 }
-                // The letter stays in its column.
+                // The status code must not overlap the filename.
                 assert!(texts[0].rect[0] + texts[0].rect[2] <= texts[1].rect[0]);
                 starts.push(texts[1].rect[0]);
                 seen.push((theme == Theme::Dark, letter, texts[0].text_color));
             }
             assert!(starts.iter().all(|x| *x == starts[0]), "{starts:?}");
-            // The header of the file in the diff.
+            // The diff header uses the English status in both languages.
             assert!(all.iter().any(|e| e.text.as_deref() == Some("Added")));
         }
     }
     let half = seen.len() / 2;
     assert_ne!(seen[0].2, seen[half].2, "the themes have different colors");
 
-    // Resolving the conflict changes only the state.
+    // Stage the file without editing it. Only its conflict status changes in the list.
     git(root, &["add", "x.txt"]);
     assert!(read_again(&mut rt, &rx));
     assert!(!read_again(&mut rt, &rx));
@@ -371,7 +372,7 @@ fn the_layout_of_the_diff_is_kept() {
     assert_eq!(place(&mut rt), before);
     assert!(saved().contains("\"splitDiff\": true"));
 
-    // A narrow window shows one column and keeps the choice.
+    // A narrow window uses unified view without overwriting the saved layout.
     rt.set_viewport((800.0, 900.0), 1.0);
     frames(&mut rt);
     assert_eq!(mode(&rt), DiffMode::Unified);
@@ -389,7 +390,7 @@ fn the_layout_of_the_diff_is_kept() {
     frames(&mut rt);
     assert_eq!(mode(&rt), DiffMode::Split);
 
-    // Quit in a narrow window and start again in a wide one.
+    // Quit with a narrow window and restart with a wide one.
     rt.set_viewport((800.0, 900.0), 1.0);
     frames(&mut rt);
     drop(rt);
@@ -402,7 +403,7 @@ fn the_layout_of_the_diff_is_kept() {
     }
     let before = place(&mut rt);
 
-    // An editor changes the file while the diff is behind another tab.
+    // Simulate an external edit to settings.json while another tab is active.
     rt.update(|s, tx| s.open(vec![Location::Local(root.join("a.txt"))], tx));
     frames(&mut rt);
     std::fs::write(
@@ -420,7 +421,7 @@ fn the_layout_of_the_diff_is_kept() {
     assert_eq!((mode(&rt), place(&mut rt)), (DiffMode::Unified, before));
 }
 
-/// Press and release the left button, as a user does.
+/// Simulate a left click at the given coordinates.
 fn click(rt: &mut Runtime<App>, x: f32, y: f32) {
     rt.pointer_move(x, y);
     rt.pointer_down(x, y);
@@ -428,7 +429,8 @@ fn click(rt: &mut Runtime<App>, x: f32, y: f32) {
     rt.frame(0.1);
 }
 
-/// Where the split, Open and View buttons are. Check that each of them exists once.
+/// Return the bounds of the Split or Join button and the Open and View buttons.
+/// Each button must appear exactly once.
 fn commands(rt: &Runtime<App>, split: &str) -> [[f32; 4]; 3] {
     [split, language::open(), language::view()].map(|name| {
         let all = rt.elements().into_iter();
@@ -447,7 +449,7 @@ fn the_commands_of_the_window_stay_at_the_top_right() {
     let paths: Vec<PathBuf> = paths.collect();
     paths.iter().for_each(|p| std::fs::write(p, "가").unwrap());
     let (mut rt, _rx) = begin(&dir.0.join("session.json"), Vec::new());
-    // The tooltip after the pointer has rested on the button. It is not there at first.
+    // The tooltip appears only after a short hover.
     let help = |rt: &mut Runtime<App>, name: &str| -> String {
         let [x, y, w, h] = rt.find_by_role("button", name).unwrap().rect;
         rt.pointer_move(300.0, 300.0);
@@ -480,11 +482,11 @@ fn the_commands_of_the_window_stay_at_the_top_right() {
     assert_eq!(rt.state.halves.len(), 2);
     assert_eq!(commands(&rt, JOIN), empty, "two panes");
     assert_eq!(help(&mut rt, JOIN), format!("{JOIN} Ctrl \\"));
-    // The tabs of the right pane end before the commands.
+    // The right tab strip must leave room for the toolbar.
     rt.update(|s, tx| s.open(paths.iter().cloned().map(Location::Local).collect(), tx));
     for width in [1400.0, 900.0, 620.0] {
         rt.set_viewport((width, 600.0), 1.0);
-        // The panes and the commands move to their new places together.
+        // Let the layout settle after the resize.
         (0..8).for_each(|_| frames(&mut rt));
         let [split, _, view] = commands(&rt, JOIN);
         assert_eq!(view[0] + view[2], width);
@@ -492,7 +494,7 @@ fn the_commands_of_the_window_stay_at_the_top_right() {
             (view[0] - split[0]).round(),
             (empty[2][0] - empty[0][0]).round()
         );
-        // Tabs that do not fit are cut off at the end of the strip.
+        // Each strip clips tabs that extend past its right edge.
         let strips = rt.elements().into_iter();
         let strips = strips.filter(|e| e.key.as_deref() == Some("tabs") && e.clips);
         let ends: Vec<f32> = strips.map(|e| e.rect[0] + e.rect[2]).collect();
@@ -512,7 +514,7 @@ fn the_commands_of_the_window_stay_at_the_top_right() {
     assert_eq!(help(&mut rt, name), format!("{name} Ctrl \\"));
 }
 
-/// The titles of the tabs scroll, so a menu tied to one of them can open outside the window.
+/// A menu anchored to a tab can open offscreen when the tab strip scrolls.
 #[test]
 fn the_menus_open_below_their_buttons() {
     let dir = TempDir::new("menu place");
@@ -614,7 +616,7 @@ fn the_open_menu_uses_the_pane_that_was_active() {
     frames(&mut rt);
     let tabs = |rt: &Runtime<App>| [0, 1].map(|half| rt.state.halves[half].tabs.len());
     for (i, half) in [0, 1, 0, 1].into_iter().enumerate() {
-        // Press inside the document of the pane, then anywhere on the button.
+        // Activate a pane, then click near either edge of the Open button.
         let [_, open, _] = commands(&rt, "하나로 합치기");
         click(&mut rt, [400.0, 800.0][half], 400.0);
         assert_eq!(rt.state.half, half);

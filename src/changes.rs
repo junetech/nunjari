@@ -46,7 +46,7 @@ const KEY: &str = "changes";
 const ROWS: &str = "diff/scroll-scroll-area/scroll/rows";
 const MOST_ROWS: usize = 200;
 
-/// Match the shape and stroke width of Rune icons. Rune has neither of these icons.
+/// Custom repository and branch icons match the style and stroke width of Rune's icons.
 static REPOSITORY: Icon = Icon {
     name: "repository",
     view: 16.0,
@@ -96,11 +96,11 @@ struct Report {
     top: Location,
     /// The Git directory of the worktree, on the same computer.
     git_dir: String,
-    /// Name of the branch, or the start of the commit hash if no branch is checked out.
+    /// Branch name or, in detached HEAD mode, `HEAD` followed by a short commit hash.
     branch: String,
     files: Vec<FileDiff>,
     others: Vec<(Other, String)>,
-    /// Files in the diff that have a conflict.
+    /// Paths of files with unresolved conflicts in the diff.
     conflicts: HashSet<String>,
     /// Ignored paths in a local worktree. On a server, the script queries Git.
     ignored: HashSet<PathBuf>,
@@ -117,13 +117,13 @@ enum Message {
 
 /// A row of the file list.
 pub enum Item<'a> {
-    /// A file in the diff, and whether it has a conflict.
+    /// A file in the diff and a flag for unresolved conflicts.
     File(&'a FileDiff, bool),
     Other(Other, &'a str),
 }
 
 impl Item<'_> {
-    /// Letter, name, and color of the file's state. The letters and names stay in English.
+    /// File status code, English name, and theme color for both display languages.
     pub fn state(&self, k: &Kit) -> (&'static str, &'static str, Color) {
         let status = match self {
             Item::File(_, true) | Item::Other(Other::Conflict, _) => {
@@ -537,7 +537,7 @@ impl Changes {
                 return changed;
             }
         };
-        // Another repository or branch can have the same files.
+        // The repository or branch can change even when the diff and file list stay the same.
         let switched = (&self.top, &self.branch) != (&report.top, &report.branch);
         if (&self.top, &self.git_dir) != (&report.top, &report.git_dir) {
             self.tree = None;
@@ -1010,13 +1010,13 @@ impl Changes {
         self.go(place, tx);
     }
 
-    /// Choose two columns or one, and keep the reading position.
+    /// Switch diff layouts without losing the reading position.
     pub fn set_split(&mut self, split: bool, tx: &mut Tx) {
         let place = self.place();
         self.split = split;
         self.arrange();
         self.go(place.clone(), tx);
-        // The diff can be behind another tab.
+        // Save the position in case another tab hides the diff.
         self.unseen = place;
     }
 
@@ -1050,8 +1050,8 @@ impl Changes {
         true
     }
 
-    /// Names of the repository and the branch, above the list of changed files. They are not
-    /// controls. `None` until Git answers.
+    /// Show the repository and branch names as read-only labels above the file list.
+    /// Return `None` until Git reports the repository root.
     pub fn heading(&self, k: &Kit) -> Option<El> {
         let line = |sign, label: String, name: El| {
             let sign = icon(sign, 16.0).color(k.c.text_muted);
@@ -1640,7 +1640,7 @@ pub mod tests {
         (files, others, text)
     }
 
-    /// The contrast of body text in WCAG 2.1 is 4.5:1.
+    /// Check the WCAG 2.1 minimum contrast ratio of 4.5:1 for normal text.
     #[test]
     fn states_are_readable_in_both_themes() {
         let patch = "diff --git a/m b/m\nindex 1..2 100644\nBinary files a/m and b/m differ\n\

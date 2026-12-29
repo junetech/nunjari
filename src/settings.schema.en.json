@@ -37,7 +37,7 @@
       "default": "letter"
     },
     "splitDiff": {
-      "description": "Layout of Git diffs. Use true for side by side or false for unified. If there is not enough room for two columns, Nunjari uses unified even with true.",
+      "description": "Use true for side-by-side Git diffs or false for unified diffs. In narrow panes, Nunjari uses the unified view without changing this setting.",
       "type": "boolean",
       "default": false
     },

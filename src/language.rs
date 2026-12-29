@@ -367,8 +367,7 @@ texts! {
     git_failed() "Git 명령이 실패했습니다", "The Git command failed";
 }
 
-/// Korean diff labels. Rune supplies the English labels, and also the state of a file, which is
-/// always in English.
+/// Translate diff labels into Korean. Use Rune's English file status labels in both languages.
 pub fn diff_label(label: DiffLabel<'_>) -> Option<String> {
     if !is_korean() {
         return None;

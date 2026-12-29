@@ -62,11 +62,10 @@ const SIZE: (f32, f32) = (900.0, 1000.0);
 pub const BAR: f32 = 40.0;
 const SIDE: f32 = 260.0;
 pub const ROW: f32 = 26.0;
-/// Width of the column for icons and state letters in the list of changed files.
+/// Width of the icon and status column in the list of changed files.
 pub const MARK: f32 = 16.0;
 
-/// Two panes that move apart, and two that meet. Rune has neither of these icons. The straight
-/// lines run through the middle of a pixel, so they are sharp at 100% display scaling.
+/// Rune has no split or join icons. Align strokes with pixel centers for sharp edges at 100% scale.
 static SPLIT: Icon = Icon {
     name: "split",
     view: 19.0,
@@ -221,7 +220,7 @@ pub struct App {
     half: usize,
     /// Fraction of the available width assigned to the left pane.
     ratio: f32,
-    /// Place of the commands at the top right of the window.
+    /// Bounds of the toolbar in window coordinates.
     commands: [f32; 4],
     /// Target pane for the current tab drag.
     over: Option<usize>,
@@ -407,7 +406,7 @@ impl App {
         }
     }
 
-    /// Choose and save the layout of Git diffs.
+    /// Apply the diff layout to all windows and save the preference.
     pub fn split_diff(&mut self, split: bool, tx: &mut Tx) {
         self.change_and_write(|s| s.split_diff = split, tx);
     }
@@ -1781,8 +1780,8 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         s.open(paths.iter().cloned().map(Location::Local).collect(), tx);
     })
     .child(
-        // Without a key, Rune takes this for a new element when the list of files appears in
-        // front of it, and the scroll position and the selection are lost.
+        // Keep the scroll position and selection when the file list appears or disappears.
+        // Without a key, Rune treats the document area as a new element.
         col()
             .key("main")
             .grow(1.0)
@@ -1843,7 +1842,7 @@ fn half(s: &App, half: usize, k: &Kit, dark: bool) -> El {
     }
     let all = all
         .on_any_press(move |s: &mut App, _, at, _| {
-            // The commands lie over a pane and act on the one that is already active.
+            // Clicking the toolbar must not activate the pane beneath it.
             let [x, y, w, h] = s.commands;
             let command = (x..x + w).contains(&at.window_x) && (y..y + h).contains(&at.window_y);
             if (0.0..at.w).contains(&at.x) && (0.0..at.h).contains(&at.y) && !command {
@@ -1937,24 +1936,24 @@ fn tabs(s: &App, half: usize, k: &Kit) -> El {
         .fill(k.c.page)
         .child(strip)
         .child(el().grow(1.0));
-    // Leave room for the commands of the window.
+    // Reserve space for the toolbar in the last tab strip.
     let last = half + 1 == s.halves.len();
     bar.children(last.then(|| el().w(s.commands[2])))
 }
 
-/// Commands at the top right, once for each window. They lie over the tab strip of the last pane,
-/// but a press on them does not change the active pane.
+/// Each window has one toolbar in the upper-right corner.
+/// Keep it outside the panes so that it can take focus without switching panes.
 fn commands(s: &App, k: &Kit) -> El {
     let (name, sign) = match s.halves.len() {
         2 => (language::join_panes(), &JOIN),
         _ => (language::split_panes(), &SPLIT),
     };
-    // Without a tab to move or copy, there is nothing to split.
+    // Splitting a pane requires a tab to move or copy.
     let works = s.can_split();
     let color = if works { k.c.text_base } else { k.c.text_faint };
     let split = control(name, icon(sign, 19.0).color(color))
         .key("split")
-        // As high as the other buttons.
+        // Match the height of the menu buttons.
         .py(4.5)
         .help(name)
         .help_keys(["Ctrl", "\\"]);
@@ -1962,7 +1961,7 @@ fn commands(s: &App, k: &Kit) -> El {
         true => split.on_press(|s: &mut App, tx: &mut Tx| s.split(tx)),
         false => split.disabled(true),
     };
-    // A menu opens below the first element with its key. No other element can have these keys.
+    // Use unique keys. Rune opens each menu below the first element with a matching key.
     const OPEN: &str = "open menu";
     const LOOK: &str = "view menu";
     let menu = |key: &str, name: &'static str| button(k, name, format!("{name} ▾")).key(key);
@@ -1998,7 +1997,7 @@ fn commands(s: &App, k: &Kit) -> El {
         .child(open)
         .child(look);
     match s.halves.len() {
-        // A tab can also be dropped here, as on the rest of the right pane.
+        // Dropping a tab on the toolbar moves it to the right pane.
         2 => takes_tabs(all, Some(1), None, k),
         _ => all,
     }
@@ -3949,7 +3948,7 @@ pub mod tests {
         }
     }
 
-    /// The list of files goes in front of the document.
+    /// The file list changes the position of the document area in the layout tree.
     #[test]
     fn a_document_stays_in_place_when_a_folder_opens_or_closes() {
         type Test = (Runtime<App>, Receiver<()>);
@@ -3962,7 +3961,7 @@ pub mod tests {
             }
         };
         let mut lost = Vec::new();
-        // Scroll and open the folder, then scroll on and close it.
+        // Scroll before each step so a reset to the top is visible.
         let mut check = |what: &str,
                          (mut rt, rx): Test,
                          scroll: &dyn Fn(&mut Runtime<App>),
@@ -3986,13 +3985,13 @@ pub mod tests {
             }
         };
         let down = |rt: &mut Runtime<App>| {
-            // In two panes, each point is in another one.
+            // In split view, scroll both panes.
             for x in [300.0, 700.0] {
                 rt.wheel(x, 300.0, -600.0);
             }
         };
 
-        // The first line of each pane.
+        // Compare the top two visible lines and their vertical positions.
         let lines = |rt: &Runtime<App>| {
             let below = rt.elements().into_iter().filter(|e| e.rect[1] >= TOP);
             let texts = below.filter_map(|e| Some((e.rect[1], e.text?)));

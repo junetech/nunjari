@@ -88,7 +88,7 @@ impl Location {
         }
     }
 
-    /// The path as text, after the server name if it is on a server.
+    /// Return the local path or `host:path` for a remote file or folder.
     pub fn full(&self) -> String {
         match self {
             Location::Local(_) => self.path(),

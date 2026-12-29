@@ -37,7 +37,7 @@
       "default": "letter"
     },
     "splitDiff": {
-      "description": "Git 변경 내용의 보기 방식입니다. true이면 나눠 보기, false이면 합쳐 보기로 표시합니다. 화면이 좁으면 true여도 합쳐 보기로 표시합니다.",
+      "description": "Git 변경 내용을 나눠 보려면 true, 합쳐 보려면 false로 설정하세요. 두 열이 들어갈 공간이 부족하면 설정을 바꾸지 않고 합쳐 보기로 전환합니다.",
       "type": "boolean",
       "default": false
     },

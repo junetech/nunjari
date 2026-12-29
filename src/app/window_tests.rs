@@ -263,13 +263,13 @@ fn the_layout_of_the_diff_reaches_every_window() {
         rt.update(|s, tx| s.show_changes(tx));
         assert!(wait_for(rt, 10.0, |c| c.diff_files() == 1 && !c.waiting()));
     }
-    // The diff of the first window is behind another tab, some way down.
+    // Scroll down in the first window before switching tabs.
     for _ in 0..5 {
         all[0].click_by_role("button", "다음 변경");
         all[0].frame(0.1);
         all[0].frame(0.1);
     }
-    // The first line on screen is an added one, which has another row in two columns.
+    // Put an added line at the top. Its row number changes in side-by-side view.
     let is_added = |rt: &Runtime<App>| {
         let state = rt.state.changes().unwrap().state();
         let row = state.row_meta(state.visible_rows().start).unwrap();
@@ -307,7 +307,7 @@ fn the_layout_of_the_diff_reaches_every_window() {
     }
     assert_eq!(mode(&all[0]), DiffMode::Split);
     let ((path, at), (old_path, old)) = (line(&all[0]).unwrap(), before.unwrap());
-    // Less than a pixel of the line above can be on screen.
+    // A fraction of a pixel can bring the previous line into view.
     assert!(path == old_path && at.abs_diff(old) <= 1, "{at} {old}");
 }
 
