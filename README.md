@@ -122,7 +122,7 @@ cargo install --path . --locked
 
 ### Open files and folders
 
-Double-click `nunj.exe` to open Nunjari. It restores your tabs from the previous session. Press `Ctrl+O` to open a file.
+Double-click `nunj.exe` to open Nunjari. If Nunjari is already running, a new window opens. Press `Ctrl+O` to open a file.
 
 If the folder containing `nunj.exe` is on your `PATH`, run `nunj` in PowerShell. Otherwise, run `.\nunj.exe` from that folder or use the full path.
 
@@ -163,8 +163,10 @@ To refresh remote diffs automatically, Nunjari needs Python 3 on the server.
 
 ### Work with multiple windows
 
-Press `Ctrl+Shift+N` to open a new window.
+Press `Ctrl+Shift+N` or middle-click the taskbar icon to open a new window.
 To move a tab, right-click it and choose **Move to a new window**.
+
+Files opened from File Explorer or the command line appear in the most recently used window.
 
 If you quit with `Ctrl+Q`, Nunjari reopens each window that had a tab or folder open.
 If you close them one at a time, only the last window reopens.
