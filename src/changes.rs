@@ -24,6 +24,7 @@ use crate::app::{App, MARK, ROW, Wake, bar, button, sizes};
 use crate::language;
 use crate::look::{scroll_style, sized};
 use crate::reference;
+use crate::settings::Settings;
 use crate::source::Location;
 use crate::ssh::{self, CREATE_NO_WINDOW};
 use crate::worktree::Worktree;
@@ -211,10 +212,10 @@ pub struct Changes {
 }
 
 impl Changes {
-    pub fn open(root: Location, wake: Wake, wrap: bool) -> Self {
+    pub fn open(root: Location, wake: Wake, settings: &Settings) -> Self {
         let (tx, rx) = channel();
         let mut state = DiffState::new(Vec::new());
-        state.set_wrap(wrap);
+        state.set_wrap(settings.word_wrap);
         let mut changes = Changes {
             top: root.clone(),
             git_dir: String::new(),
@@ -225,7 +226,7 @@ impl Changes {
             root,
             scope: Scope::All,
             compared: Scope::All,
-            split: false,
+            split: settings.split_diff,
             wide: false,
             state,
             others: Vec::new(),
@@ -1009,6 +1010,16 @@ impl Changes {
         self.go(place, tx);
     }
 
+    /// Choose two columns or one, and keep the reading position.
+    pub fn set_split(&mut self, split: bool, tx: &mut Tx) {
+        let place = self.place();
+        self.split = split;
+        self.arrange();
+        self.go(place.clone(), tx);
+        // The diff can be behind another tab.
+        self.unseen = place;
+    }
+
     /// Enable or disable line wrapping in the diff view.
     pub fn set_wrap(&mut self, wrap: bool) {
         self.state.set_wrap(wrap);
@@ -1131,14 +1142,7 @@ impl Changes {
         let modes = SegmentedControl::new(&names, Some(self.split as usize))
             .label(language::diff_layout())
             .fit()
-            .on_pick(|s: &mut App, i, tx: &mut Tx| {
-                if let Some(c) = s.changes_mut() {
-                    let place = c.place();
-                    c.split = i == 1;
-                    c.arrange();
-                    c.go(place, tx);
-                }
-            });
+            .on_pick(|s: &mut App, i, tx: &mut Tx| s.split_diff(i == 1, tx));
         let step = |label, help, forward| {
             button(k, help, label).on_press(move |s: &mut App, tx: &mut Tx| {
                 if let Some(c) = s.changes_mut() {

@@ -1,9 +1,10 @@
-//! The list of changed files.
+//! The list of changed files and the layout of the diff.
 
 use std::path::Path;
 use std::sync::mpsc::Receiver;
 
 use rune::Runtime;
+use rune_kit::diff::DiffMode;
 
 use super::tests::{begin, choose_look, compare, git, names, open_changes, wait_for};
 use super::*;
@@ -40,6 +41,10 @@ fn wait_for_branch(rt: &mut Runtime<App>, name: &str) -> bool {
     wait_for(rt, 10.0, |c| !c.waiting() && c.branch() == name)
 }
 
+pub(super) fn mode(rt: &Runtime<App>) -> DiffMode {
+    rt.state.changes().unwrap().state().mode()
+}
+
 /// Read the changes again. Return whether the window must be drawn.
 fn read_again(rt: &mut Runtime<App>, rx: &Receiver<()>) -> bool {
     rt.update(|s, _| s.changes_mut().unwrap().refresh());
@@ -57,7 +62,7 @@ fn write(dir: &Path, name: &str, text: &str) {
 }
 
 /// A repository with one commit and one changed file with many changes.
-fn repository(root: &Path) {
+pub(super) fn repository(root: &Path) {
     std::fs::create_dir_all(root).unwrap();
     git(root, &["init", "-q", "-b", "main"]);
     let body = |mark: &str| -> String {
@@ -71,6 +76,16 @@ fn repository(root: &Path) {
     git(root, &["add", "-A"]);
     git(root, &["commit", "-qm", "a"]);
     write(root, "a.txt", &body("새"));
+}
+
+/// Open the changes of the folder with settings that are saved beside `store`.
+fn changes(store: &Path, root: &Path, width: f32) -> (Runtime<App>, Receiver<()>) {
+    let (mut rt, rx) = begin(store, vec![Location::Local(root.to_owned())]);
+    rt.set_viewport((width, 900.0), 1.0);
+    rt.update(|s, tx| s.show_changes(tx));
+    compare(&mut rt, &rx);
+    frames(&mut rt);
+    (rt, rx)
 }
 
 #[test]
@@ -309,4 +324,81 @@ fn states_are_the_same_letters_in_both_languages() {
     rt.click_by_role("button", "Untracked u.txt");
     rt.frame(0.1);
     assert!(names(&rt.state).contains(&"u.txt".to_owned()));
+}
+
+#[test]
+fn the_layout_of_the_diff_is_kept() {
+    let dir = TempDir::new("layout");
+    let (root, store) = (dir.0.join("repo"), dir.0.join("session.json"));
+    repository(&root);
+    let file = store.with_file_name("settings.json");
+    let saved = || std::fs::read_to_string(&file).unwrap();
+    let place = |rt: &mut Runtime<App>| {
+        let mut place = None;
+        rt.update(|s, _| place = s.changes().unwrap().top_line());
+        place.expect("a line")
+    };
+    let (mut rt, _rx) = changes(&store, &root, 1200.0);
+    assert_eq!(mode(&rt), DiffMode::Unified);
+    assert!(saved().contains("\"splitDiff\": false"));
+    for _ in 0..5 {
+        rt.click_by_role("button", "다음 변경");
+        rt.frame(0.1);
+        rt.frame(0.1);
+    }
+    let before = place(&mut rt);
+    assert!(before.1 > 100, "{before:?}");
+    rt.click_by_role("radio", "나눠 보기");
+    frames(&mut rt);
+    assert_eq!(mode(&rt), DiffMode::Split);
+    assert_eq!(place(&mut rt), before);
+    assert!(saved().contains("\"splitDiff\": true"));
+
+    // A narrow window shows one column and keeps the choice.
+    rt.set_viewport((800.0, 900.0), 1.0);
+    frames(&mut rt);
+    assert_eq!(mode(&rt), DiffMode::Unified);
+    assert!(rt.state.settings.split_diff && saved().contains("\"splitDiff\": true"));
+    rt.set_viewport((1200.0, 900.0), 1.0);
+    frames(&mut rt);
+    assert_eq!(mode(&rt), DiffMode::Split);
+
+    // Close the tab and open it again.
+    let id = rt.state.here().shown().unwrap().id;
+    rt.update(|s, tx| s.close_tab(id, tx));
+    frames(&mut rt);
+    assert!(rt.state.changes().is_none());
+    rt.update(|s, tx| s.show_changes(tx));
+    frames(&mut rt);
+    assert_eq!(mode(&rt), DiffMode::Split);
+
+    // Quit in a narrow window and start again in a wide one.
+    rt.set_viewport((800.0, 900.0), 1.0);
+    frames(&mut rt);
+    drop(rt);
+    let (mut rt, rx) = changes(&store, &root, 1200.0);
+    assert_eq!(mode(&rt), DiffMode::Split);
+    for _ in 0..5 {
+        rt.click_by_role("button", "다음 변경");
+        rt.frame(0.1);
+        rt.frame(0.1);
+    }
+    let before = place(&mut rt);
+
+    // An editor changes the file while the diff is behind another tab.
+    rt.update(|s, tx| s.open(vec![Location::Local(root.join("a.txt"))], tx));
+    frames(&mut rt);
+    std::fs::write(
+        &file,
+        saved().replace("\"splitDiff\": true", "\"splitDiff\": false"),
+    )
+    .unwrap();
+    rt.window_focus(false);
+    rt.window_focus(true);
+    frames(&mut rt);
+    assert!(!rt.state.settings.split_diff);
+    rt.click_by_role("tab", "변경 내용");
+    rt.frame(0.1);
+    compare(&mut rt, &rx);
+    assert_eq!((mode(&rt), place(&mut rt)), (DiffMode::Unified, before));
 }

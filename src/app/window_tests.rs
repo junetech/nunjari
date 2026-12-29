@@ -1,8 +1,10 @@
 use std::path::{Path, PathBuf};
 
 use rune::{Env, Key, KeyEvent, LaunchArgs, Mods, Runtime};
+use rune_kit::diff::DiffMode;
 
-use super::tests::{loaded, names};
+use super::changes_tests::{mode, repository};
+use super::tests::{loaded, names, wait_for};
 use super::windows::on_open_args;
 use super::*;
 use crate::language::Language;
@@ -243,6 +245,70 @@ fn settings_reach_every_window() {
     assert!(second.state.panel.is_none());
     assert_eq!(second.state.settings, chosen);
     assert_eq!(first.state.settings, chosen);
+}
+
+#[test]
+fn the_layout_of_the_diff_reaches_every_window() {
+    let dir = TempDir::new("windows layout");
+    let root = dir.0.join("repo");
+    repository(&root);
+    let (desk, mut all) = Desk::start(dir, &[&root]);
+    press(&mut all[0], 'n', true);
+    all.push(desk.next());
+    let folder = Location::Local(root.clone());
+    all[1].update(|s, tx| s.open(vec![folder], tx));
+    for rt in &mut all {
+        rt.set_viewport((1200.0, 900.0), 1.0);
+        rt.poll = Some(poll);
+        rt.update(|s, tx| s.show_changes(tx));
+        assert!(wait_for(rt, 10.0, |c| c.diff_files() == 1 && !c.waiting()));
+    }
+    // The diff of the first window is behind another tab, some way down.
+    for _ in 0..5 {
+        all[0].click_by_role("button", "다음 변경");
+        all[0].frame(0.1);
+        all[0].frame(0.1);
+    }
+    // The first line on screen is an added one, which has another row in two columns.
+    let is_added = |rt: &Runtime<App>| {
+        let state = rt.state.changes().unwrap().state();
+        let row = state.row_meta(state.visible_rows().start).unwrap();
+        row.old_line.is_none() && row.new_line.is_some()
+    };
+    for _ in 0..200 {
+        if is_added(&all[0]) {
+            break;
+        }
+        all[0].wheel(700.0, 500.0, -6.0);
+        for _ in 0..8 {
+            all[0].frame(0.1);
+        }
+    }
+    assert!(is_added(&all[0]));
+    let line = |rt: &Runtime<App>| rt.state.changes().unwrap().top_line();
+    let before = line(&all[0]);
+    assert!(before.as_ref().unwrap().1 > 100, "{before:?}");
+    open(&mut all[0], &root.join("a.txt"));
+    for (pick, expected) in [
+        ("나눠 보기", DiffMode::Split),
+        ("합쳐 보기", DiffMode::Unified),
+        ("나눠 보기", DiffMode::Split),
+    ] {
+        all[1].click_by_role("radio", pick);
+        for rt in &mut all {
+            rt.frame(0.1);
+            rt.frame(0.1);
+            assert_eq!(mode(rt), expected);
+        }
+    }
+    all[0].click_by_role("tab", "변경 내용");
+    for _ in 0..4 {
+        all[0].frame(0.1);
+    }
+    assert_eq!(mode(&all[0]), DiffMode::Split);
+    let ((path, at), (old_path, old)) = (line(&all[0]).unwrap(), before.unwrap());
+    // Less than a pixel of the line above can be on screen.
+    assert!(path == old_path && at.abs_diff(old) <= 1, "{at} {old}");
 }
 
 #[test]

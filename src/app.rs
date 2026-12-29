@@ -363,6 +363,11 @@ impl App {
             }
             other = true;
         }
+        if new.split_diff != old.split_diff
+            && let Some(changes) = self.changes_mut()
+        {
+            changes.set_split(new.split_diff, tx);
+        }
         for viewer in self.viewers() {
             let Some(document) = viewer.is_document() else {
                 continue;
@@ -382,6 +387,11 @@ impl App {
         if self.change(change, tx) {
             self.write_settings();
         }
+    }
+
+    /// Choose and save the layout of Git diffs.
+    pub fn split_diff(&mut self, split: bool, tx: &mut Tx) {
+        self.change_and_write(|s| s.split_diff = split, tx);
     }
 
     fn look_menu(&self) -> PopupMenu {
@@ -1032,9 +1042,7 @@ impl App {
         }
         let (id, path, wake) = (tab.id, tab.path.clone(), wake.clone());
         tab.viewer = Some(match tab.kind {
-            Kind::Changes => {
-                Viewer::Changes(Box::new(Changes::open(path, wake, self.settings.word_wrap)))
-            }
+            Kind::Changes => Viewer::Changes(Box::new(Changes::open(path, wake, &self.settings))),
             Kind::Servers => Viewer::Servers(Box::new(Servers::open(self.server.clone(), wake))),
             Kind::File if path.has_extension(&["pdf"]) => {
                 Viewer::Pdf(Box::new(Pdf::open(path, id, wake, &tab.place)))

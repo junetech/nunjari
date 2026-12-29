@@ -27,6 +27,8 @@ pub struct Settings {
     /// Preferred line breaks for Korean text. [`Settings::line_break`] returns the effective
     /// setting.
     pub korean_break: Break,
+    /// Show Git diffs side by side if the window is wide enough.
+    pub split_diff: bool,
     /// Font size for rendered Markdown.
     pub document: Size,
     /// Font size for text files, Markdown source, and Git diffs.
@@ -43,6 +45,7 @@ impl Default for Settings {
             code_font: None,
             word_wrap: true,
             korean_break: Break::Letter,
+            split_diff: false,
             document: Size::new(10.5),
             code: Size::new(9.0),
         }
@@ -106,6 +109,7 @@ impl Settings {
             "codeFont": self.code_font.as_deref(),
             "wordWrap": self.word_wrap,
             "koreanLineBreak": self.korean_break.id(),
+            "splitDiff": self.split_diff,
             "document": size(self.document),
             "code": size(self.code),
         });
@@ -136,6 +140,7 @@ impl Settings {
                     &mut settings.korean_break,
                     value.as_str().and_then(Break::from_id),
                 ),
+                "splitDiff" => set(&mut settings.split_diff, value.as_bool()),
                 "document" => set(&mut settings.document, read_size(value, own.document)),
                 "code" => set(&mut settings.code, read_size(value, own.code)),
                 _ => false,
@@ -356,6 +361,7 @@ mod tests {
             chosen.code_font = Some("Font 1".to_owned());
             chosen.word_wrap = !chosen.word_wrap;
             chosen.korean_break = Break::Word;
+            chosen.split_diff = !chosen.split_diff;
             store.write(&chosen).unwrap();
             assert!(store.read().is_none(), "written by the app itself");
             let read = Store::open(file.clone()).read().unwrap();
@@ -387,6 +393,7 @@ mod tests {
             ("{\"textFont\":\" \"}", "textFont"),
             ("{\"wordWrap\":\"false\"}", "wordWrap"),
             ("{\"koreanLineBreak\":\"line\"}", "koreanLineBreak"),
+            ("{\"splitDiff\":\"side\"}", "splitDiff"),
             ("{\"language\":\"zh\"}", "language"),
             ("{\"fontSize\":9}", "fontSize"),
         ] {
@@ -466,6 +473,7 @@ mod tests {
             "theme",
             "wordWrap",
             "koreanLineBreak",
+            "splitDiff",
             "document",
             "code",
         ] {
