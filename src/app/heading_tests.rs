@@ -167,6 +167,26 @@ fn links_go_to_headings_in_lists_and_quotes() {
 }
 
 #[test]
+fn links_go_to_headings_between_tables() {
+    let dir = TempDir::new("headings and tables");
+    let table = format!("| 가 | 나 |\n| --- | --- |\n{}", "| 값 | 글 |\n".repeat(30));
+    let mut text = "[앞](#절-1) [중간](#절-20) [끝](#절-39) [없음](#절-40)\n\n".to_owned();
+    for i in 0..40 {
+        text += &format!("## 절 {i}\n\n{table}\n");
+    }
+    let (mut rt, _rx) = open(&dir, "a.md", &text);
+    for (link, name) in [("앞", "절 1"), ("중간", "절 20"), ("끝", "절 39")] {
+        follow(&mut rt, link, name);
+        let top = key(&rt, 0);
+        rt.update(|_, tx| tx.scroll_to_y(top, 0.0));
+        rest(&mut rt);
+    }
+    rt.click_by_role("link", "없음");
+    rest(&mut rt);
+    assert_eq!(offset(&rt, 0), 0.0);
+}
+
+#[test]
 fn a_link_without_a_heading_changes_nothing() {
     let dir = TempDir::new("no heading");
     let links = "[빈](#) [없음](#없는-제목) [코드](#코드) [주소]() [파일](#other.md)";

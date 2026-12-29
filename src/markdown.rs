@@ -206,9 +206,7 @@ impl Rendered {
     /// document allows. Do nothing if there is no such heading.
     pub fn go_to_heading(&mut self, text: &Text, id: &str, tx: &mut Tx) {
         let blocks = parse_cached_with(self.preview.body(&text.body), dialect());
-        let mut leaves = Vec::new();
-        add_leaves(&blocks, "", &mut leaves);
-        let Some(heading) = find_heading(&leaves, id) else {
+        let Some(heading) = find_heading(&blocks, id) else {
             return;
         };
         // Do not go back to the restored position on the next scroll.
@@ -217,7 +215,7 @@ impl Rendered {
             true => self.blocks(),
             false => self.key.clone(),
         };
-        tx.scroll_key_to(format!("{blocks}/{}", heading.at), 0.0);
+        tx.scroll_key_to(format!("{blocks}/{heading}"), 0.0);
     }
 
     /// The key of the scrolled element.
@@ -354,7 +352,6 @@ struct Leaf<'a> {
     at: String,
     text: &'a str,
     shape: Shape,
-    is_heading: bool,
 }
 
 /// Zero-based first and last line numbers.
@@ -511,15 +508,7 @@ fn add_leaves<'a>(blocks: &'a [Block], above: &str, leaves: &mut Vec<Leaf<'a>>) 
             "" => format!("b{n}"),
             above => format!("{above}/b{n}"),
         };
-        let is_heading = matches!(block, Block::Heading(..));
-        let mut add = |at, text, shape| {
-            leaves.push(Leaf {
-                at,
-                text,
-                shape,
-                is_heading,
-            });
-        };
+        let mut add = |at, text, shape| leaves.push(Leaf { at, text, shape });
         match block {
             Block::Para(t) | Block::Heading(_, t) => add(at, &t.text, Shape::Whole),
             Block::Code(t) | Block::Mermaid(t) => add(at, t, Shape::Whole),
@@ -551,23 +540,49 @@ fn dialect() -> Dialect {
     Dialect::new().html_as_text(true)
 }
 
-/// Find the heading that a link with this ID leads to on GitHub.
-fn find_heading<'a, 'b>(leaves: &'a [Leaf<'b>], id: &str) -> Option<&'a Leaf<'b>> {
+/// Find the heading that a link with this ID leads to on GitHub. Return the keys that Rune gives to
+/// its block and to the blocks around it, such as `b2/i1/b0`.
+fn find_heading(blocks: &[Block], id: &str) -> Option<String> {
     // GitHub also accepts capital letters in a link.
-    let id = id.to_lowercase();
-    // The number added to the last repetition of each ID.
-    let mut used: HashMap<String, usize> = HashMap::new();
-    leaves.iter().filter(|l| l.is_heading).find(|heading| {
-        let first = heading_id(heading.text);
-        let mut own = first.clone();
-        while used.contains_key(&own) {
-            let number = used.entry(first.clone()).or_default();
-            *number += 1;
-            own = format!("{first}-{number}");
+    find_heading_in(blocks, &id.to_lowercase(), &mut HashMap::new())
+}
+
+/// For each ID in the document so far, `used` has the number added to its last repetition.
+fn find_heading_in(
+    blocks: &[Block],
+    id: &str,
+    used: &mut HashMap<String, usize>,
+) -> Option<String> {
+    let mut blocks = blocks.iter().enumerate();
+    blocks.find_map(|(n, block)| match block {
+        Block::Heading(_, t) => {
+            let first = heading_id(&t.text);
+            let mut own = first.clone();
+            while used.contains_key(&own) {
+                let number = used.entry(first.clone()).or_default();
+                *number += 1;
+                own = format!("{first}-{number}");
+            }
+            let is_found = own == id;
+            used.insert(own, 0);
+            is_found.then(|| format!("b{n}"))
         }
-        let is_found = own == id;
-        used.insert(own, 0);
-        is_found
+        Block::List { items, .. } => items.iter().enumerate().find_map(|(i, item)| {
+            let at = find_heading_in(item, id, used)?;
+            Some(format!("b{n}/i{i}/{at}"))
+        }),
+        Block::Quote(inner) => {
+            let at = find_heading_in(inner, id, used)?;
+            Some(format!("b{n}/{at}"))
+        }
+        // These blocks cannot contain a heading.
+        Block::Para(_)
+        | Block::Code(_)
+        | Block::Mermaid(_)
+        | Block::Diff(_)
+        | Block::Image { .. }
+        | Block::Table(_)
+        | Block::Rule => None,
     })
 }
 
@@ -752,9 +767,13 @@ mod tests {
     /// The key of the heading that a link leads to.
     fn key_of(body: &str, id: &str) -> Option<String> {
         let blocks = parse_cached_with(body, dialect());
+        let at = find_heading(&blocks, id)?;
+        // Copied references use the same keys.
         let mut leaves = Vec::new();
         add_leaves(&blocks, "", &mut leaves);
-        find_heading(&leaves, id).map(|l| l.at.clone())
+        let heading = leaves.iter().find(|l| l.at == at).unwrap();
+        assert!(id.to_lowercase().starts_with(&heading_id(heading.text)));
+        Some(at)
     }
 
     #[test]
@@ -800,6 +819,33 @@ mod tests {
             ("코드", None),
         ] {
             assert_eq!(key_of(body, id).as_deref(), key, "{id}");
+        }
+    }
+
+    #[test]
+    fn finds_headings_between_tables() {
+        let row = "| # 가 | [절](#절) |\n";
+        let table = format!("| 절 1 | 나 |\n| --- | --- |\n{}", row.repeat(20));
+        let quoted = table.replace("| 절 1", "> | 절 1").replace("\n|", "\n> |");
+        let mut body = String::new();
+        for i in 0..40 {
+            // Each round has five blocks.
+            body += &format!("# 절\n\n{table}\n## 앞 {i}\n\n{table}\n");
+            body += &format!("{quoted}>\n> - 글\n>\n>   ## 안 {i}\n\n");
+        }
+        for (id, key) in [
+            ("절", Some("b0")),
+            ("앞-0", Some("b2")),
+            ("안-0", Some("b4/b1/i0/b1")),
+            ("절-20", Some("b100")),
+            ("앞-20", Some("b102")),
+            ("안-20", Some("b104/b1/i0/b1")),
+            ("절-39", Some("b195")),
+            ("안-39", Some("b199/b1/i0/b1")),
+            ("절-40", None),
+            ("가", None),
+        ] {
+            assert_eq!(key_of(&body, id).as_deref(), key, "{id}");
         }
     }
 
