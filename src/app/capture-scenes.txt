@@ -6,7 +6,7 @@ sync; repo nunjari; open samples/turned.tex; wait 12; line 12; open samples/turn
 menu; repo nunjari; open README.md; wait 12; right 318 20; wait 6; save tab-menu
 view; repo nunjari; open README.md; wait 12; click View; wait 6; save view
 start; save welcome; click Open; wait 5; save open-menu
-git-list; repo nunjari; wait 15; click Changed files; wait 14; save changes; radio Side by side; wait 6; save side-by-side
+git-list; repo nunjari; wait 15; click Changed files; wait 14; save changes; radio Side by side; wait 30; save side-by-side
 visibility; repo default; wait 12; save default; filter; wait 10; click build; wait 6; save all
 include; repo included; wait 10; click build; wait 6; save included; open .nunjari.json; wait 8; save rule
 markdown; repo nunjari; open README.md; wait 12; save markdown; click Split into two panes; wait 8; key f; key esc; wait 9; save markdown-panes
