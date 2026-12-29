@@ -1781,7 +1781,10 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         s.open(paths.iter().cloned().map(Location::Local).collect(), tx);
     })
     .child(
+        // Without a key, Rune takes this for a new element when the list of files appears in
+        // front of it, and the scroll position and the selection are lost.
         col()
+            .key("main")
             .grow(1.0)
             .min_w(0.0)
             .h_full()
@@ -3944,6 +3947,97 @@ pub mod tests {
             }
             assert_eq!(zoom(&rt), Some(last));
         }
+    }
+
+    /// The list of files goes in front of the document.
+    #[test]
+    fn a_document_stays_in_place_when_a_folder_opens_or_closes() {
+        type Test = (Runtime<App>, Receiver<()>);
+        let dir = TempDir::new("folder-place");
+        let folder = dir.0.join("folder");
+        std::fs::create_dir(&folder).unwrap();
+        let rest = |rt: &mut Runtime<App>| {
+            for _ in 0..20 {
+                rt.frame(0.1);
+            }
+        };
+        let mut lost = Vec::new();
+        // Scroll and open the folder, then scroll on and close it.
+        let mut check = |what: &str,
+                         (mut rt, rx): Test,
+                         scroll: &dyn Fn(&mut Runtime<App>),
+                         place: &dyn Fn(&Runtime<App>) -> String| {
+            for step in ["open", "close"] {
+                let start = place(&rt);
+                scroll(&mut rt);
+                rest(&mut rt);
+                let before = place(&rt);
+                assert_ne!(before, start, "{what} has scrolled");
+                rt.update(|s, tx| match step {
+                    "open" => s.open_folder(Location::Local(folder.clone()), tx),
+                    _ => s.close_folder(tx),
+                });
+                until(&mut rt, &rx, |s| s.folder().is_none_or(|f| !f.is_busy()));
+                rest(&mut rt);
+                let after = place(&rt);
+                if after != before {
+                    lost.push(format!("{what}, {step}: {before} -> {after}"));
+                }
+            }
+        };
+        let down = |rt: &mut Runtime<App>| {
+            // In two panes, each point is in another one.
+            for x in [300.0, 700.0] {
+                rt.wheel(x, 300.0, -600.0);
+            }
+        };
+
+        // The first line of each pane.
+        let lines = |rt: &Runtime<App>| {
+            let below = rt.elements().into_iter().filter(|e| e.rect[1] >= TOP);
+            let texts = below.filter_map(|e| Some((e.rect[1], e.text?)));
+            let mut lines: Vec<_> = texts.filter(|(_, t)| t.starts_with("line ")).collect();
+            lines.sort_by(|a, b| a.0.total_cmp(&b.0));
+            lines.truncate(2);
+            format!("{lines:.0?}")
+        };
+        let text: String = (0..2000).map(|i| format!("line {i}\n\n")).collect();
+        for (name, two) in [("a.txt", false), ("b.txt", true), ("a.md", false)] {
+            let path = dir.0.join(name);
+            std::fs::write(&path, &text).unwrap();
+            let store = dir.0.join(name).with_extension("json");
+            let (mut rt, rx) = begin(&store, vec![Location::Local(path)]);
+            until(&mut rt, &rx, loaded);
+            if two {
+                rt.update(|s, tx| s.split(tx));
+                until(&mut rt, &rx, loaded);
+            }
+            check(name, (rt, rx), &down, &lines);
+        }
+
+        let page = |rt: &Runtime<App>| match rt.state.viewer() {
+            Some(Viewer::Pdf(pdf)) => match pdf.place() {
+                Place::Page { page, fraction, .. } => format!("{page} {fraction:.2}"),
+                _ => String::new(),
+            },
+            _ => panic!("a PDF"),
+        };
+        check("PDF", open_pages(&dir, &[PAGE; 12]), &down, &page);
+
+        let path = dir.0.join("wide.txt");
+        std::fs::write(&path, "wide ".repeat(400)).unwrap();
+        let (mut rt, rx) = begin(&dir.0.join("wide.json"), vec![Location::Local(path)]);
+        until(&mut rt, &rx, loaded);
+        rt.update(|s, tx| s.change_and_write(|s| s.word_wrap = false, tx));
+        rest(&mut rt);
+        let key = document_key(rt.state.here().shown().unwrap().id);
+        let across = |rt: &Runtime<App>| rt.scroll_offset_f64(&key).unwrap().0;
+        let right = |rt: &mut Runtime<App>| {
+            let to = across(rt) as f32 + 200.0;
+            rt.update(|_, tx| tx.scroll_to_x(key.as_str(), to));
+        };
+        check("sideways", (rt, rx), &right, &|rt| across(rt).to_string());
+        assert!(lost.is_empty(), "{lost:#?}");
     }
 
     #[test]
