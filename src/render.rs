@@ -567,16 +567,46 @@ pub mod tests {
     fn a_busy_thread_ends_with_the_tab() {
         let dir = TempDir::new("busy");
         let path = dir.0.join("a.pdf");
-        std::fs::write(&path, pdf(3)).unwrap();
+        // Enough work to find the thread busy even on a busy computer.
+        const PAGES: usize = 300;
+        let line = "BT /F 3 Tf 9 50 Td (The quick brown fox jumps over the lazy dog) Tj ET\n";
+        std::fs::write(&path, pdf_with(&[line.repeat(10).as_str(); PAGES])).unwrap();
         for renders in [true, false] {
             let (r, ended, jobs, document) = start_with_work(&path);
-            if renders {
-                r.set_jobs(jobs);
-            } else {
-                r.set_texts(document, vec![0, 1, 2]);
-            }
+            let jobs: Vec<_> = jobs.iter().map(|j| Job { width: 4000, ..*j }).collect();
+            let shared = r.shared.clone();
+            let start = Instant::now();
+            let left = loop {
+                let mut queue = shared.lock();
+                let (is_busy, left) = match renders {
+                    true => (queue.running.is_some(), queue.jobs.len()),
+                    false => (queue.texts.0 == document, queue.texts.1.len()),
+                };
+                if is_busy && (1..PAGES).contains(&left) {
+                    // Close the tab before the thread can finish this work and take more.
+                    queue.closed = true;
+                    break left;
+                }
+                if !is_busy || left == 0 {
+                    match renders {
+                        true => queue.jobs = jobs.clone(),
+                        false => queue.texts = (document, (0..PAGES).collect()),
+                    }
+                    shared.changed.notify_one();
+                }
+                drop(queue);
+                assert!(start.elapsed() < LIMIT, "never busy: {renders}");
+                std::thread::yield_now();
+            };
             drop(r);
             assert!(ends(&ended, LIMIT), "still running: {renders}");
+            // It took nothing else.
+            let queue = shared.lock();
+            let now = match renders {
+                true => queue.jobs.len(),
+                false => queue.texts.1.len(),
+            };
+            assert_eq!(now, left);
         }
     }
 

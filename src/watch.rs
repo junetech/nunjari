@@ -391,7 +391,8 @@ mod tests {
     use super::*;
     use crate::render::tests::TempDir;
 
-    const LIMIT: Duration = Duration::from_secs(20);
+    /// Longer than two failed connections, which can take 10 s each, and the pauses around them.
+    const LIMIT: Duration = Duration::from_secs(60);
 
     /// [`SERVERS`] and [`SCREEN`] belong to the whole process. Run the test again in a process of
     /// its own, and return true there.
@@ -434,13 +435,21 @@ mod tests {
             .is_some_and(|s| Arc::ptr_eq(s, &file.server))
     }
 
+    /// Whether `done` becomes true.
+    fn happens(done: impl Fn() -> bool) -> bool {
+        let start = Instant::now();
+        while !done() {
+            if start.elapsed() > LIMIT {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        true
+    }
+
     /// Wait for the threads of a server to end. Each of them owns the server.
     fn ends(server: &Weak<Server>) -> bool {
-        let start = Instant::now();
-        while server.strong_count() > 0 && start.elapsed() < LIMIT {
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        server.strong_count() == 0
+        happens(|| server.strong_count() == 0)
     }
 
     #[test]
@@ -486,7 +495,11 @@ mod tests {
             // The old thread left the new server alone.
             assert!(is_current("a", &file));
             assert_eq!(Arc::strong_count(&file.server), 3);
+            let new = Arc::downgrade(&file.server);
+            drop(file);
+            assert!(ends(&new), "still running");
         }
+        assert!(lock(&SERVERS).is_empty());
     }
 
     #[test]
@@ -510,31 +523,45 @@ mod tests {
         if !is_alone("a_file_opens_while_the_last_one_closes") {
             return;
         }
-        let window = hidden_window();
-        let servers = Mutex::new(Vec::new());
-        std::thread::scope(|scope| {
-            for _ in 0..100 {
-                let first = register("a", "/1");
-                let server = first.server.clone();
-                lock(&servers).push(Arc::downgrade(&server));
-                // The other thread looks for the server and waits for its state. The last file of
-                // the server closes before that thread goes on.
-                let state = lock(&server.state);
-                let opening = scope.spawn(|| register("a", "/1"));
-                std::thread::sleep(Duration::from_millis(2));
+        let _window = hidden_window();
+        for opens_first in [true, false].repeat(20) {
+            let first = register("a", "/1");
+            let server = first.server.clone();
+            let owners = Arc::strong_count(&server);
+            let is_map_held = || SERVERS.try_lock().is_err();
+            // Neither thread can go on before this lock is released.
+            let state = lock(&server.state);
+            let (file, is_held) = std::thread::scope(|scope| {
+                let open = || register("a", "/1");
+                let close = || drop(first);
+                let (opening, closing, is_held);
+                if opens_first {
+                    opening = scope.spawn(open);
+                    // After it finds the server, it must keep the map until the server has its file.
+                    is_held = happens(|| Arc::strong_count(&server) > owners) && is_map_held();
+                    closing = scope.spawn(close);
+                } else {
+                    closing = scope.spawn(close);
+                    is_held = happens(is_map_held);
+                    opening = scope.spawn(open);
+                }
                 drop(state);
-                drop(first);
-                window.set_visible(false);
                 seen_again(Some(Duration::ZERO));
-                let file = opening.join().unwrap();
-                lock(&servers).push(Arc::downgrade(&file.server));
-                // Later files share its server, and the thread of the server runs.
-                assert!(is_current("a", &file));
-                drop(server);
-                assert_eq!(Arc::strong_count(&file.server), 3);
-            }
-        });
-        assert!(lock(&servers).iter().all(ends), "still running");
+                closing.join().unwrap();
+                (opening.join().unwrap(), is_held)
+            });
+            assert!(is_held, "the map was free");
+            // The server goes on with the new file, or it ends and the file gets a new one.
+            assert_eq!(Arc::ptr_eq(&server, &file.server), opens_first);
+            assert!(is_current("a", &file));
+            let (old, new) = (Arc::downgrade(&server), Arc::downgrade(&file.server));
+            drop(server);
+            assert!(opens_first || ends(&old), "still running");
+            // The map, the thread, and the file own the server.
+            assert_eq!(new.strong_count(), 3);
+            drop(file);
+            assert!(ends(&new), "still running");
+        }
         assert!(lock(&SERVERS).is_empty());
     }
 
@@ -547,16 +574,11 @@ mod tests {
         for connections in 0..3 {
             let file = register("nunjari-no-such-host.invalid", "/1");
             let server = Arc::downgrade(&file.server);
-            let start = Instant::now();
-            loop {
+            let is_ready = || {
                 let state = lock(&file.server.state);
-                if state.connection >= connections && (connections < 2 || !state.connected) {
-                    break;
-                }
-                drop(state);
-                assert!(start.elapsed() < LIMIT, "no connection {connections}");
-                std::thread::sleep(Duration::from_millis(5));
-            }
+                state.connection >= connections && (connections < 2 || !state.connected)
+            };
+            assert!(happens(is_ready), "no connection {connections}");
             drop(file);
             assert!(ends(&server), "still running: {connections}");
         }
@@ -602,17 +624,15 @@ mod tests {
         wait_for_change(&b);
         server.run("echo 333 > b");
         wait_for_change(&b);
+        let find = format!("pgrep -f -- 'python3 -c .*{}'", server.folder);
+        let count = || {
+            let script = format!("{find} | grep -vx $$ | wc -l");
+            server.run(&script).trim().parse::<usize>().unwrap()
+        };
+        assert!(count() > 0, "not found on the server");
         drop(b);
         assert!(ends(&second), "still running");
-        let script = format!(
-            "pgrep -f -- 'python3 -c .*{}' | grep -vx $$ | wc -l",
-            server.folder
-        );
-        let start = Instant::now();
-        while server.run(&script).trim() != "0" {
-            assert!(start.elapsed() < LIMIT, "still running on the server");
-            std::thread::sleep(Duration::from_millis(500));
-        }
+        assert!(happens(|| count() == 0), "still running on the server");
     }
 
     #[test]
