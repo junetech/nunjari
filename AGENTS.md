@@ -41,6 +41,39 @@ Markdown 파일을 작성하거나 수정할 때는 `.markdownlint-cli2.jsonc`�
 - `README.md` 맨 위의 `line-length-display-width` 예외를 유지합니다.
   릴리스 초안을 Markdown 파일로 검사할 때도 이 규칙을 끕니다.
 
+## 릴리스 노트 작성법
+
+- 제목은 `Nunjari 0.1.0`처럼 제품 이름과 버전으로 씁니다. 본문은 영어로
+  씁니다. 첫 문단에서 이번 버전으로 무엇을 할 수 있는지 설명합니다.
+- **첫 공개** 때는 눈자리의 용도와 실행 방법을 먼저 소개합니다. 이어서
+  독자가 바로 따라 할 수 있는 예를 하나 듭니다. 예를 들어 Git diff에서
+  두 줄을 선택하고 `Ctrl+Shift+C`를 누르면 어떤 참조가 복사되는지 보여
+  줍니다. 전체 사용법은 `README.md`로 연결합니다.
+- **업데이트** 때는 직전 정식 버전과 비교합니다. 기존 사용자가 설정이나
+  명령을 바꿔야 한다면 `Breaking changes`에 변경 전후와 전환 방법을 먼저
+  씁니다. 나머지는 `Added`, `Changed`, `Fixed` 중 해당하는 항목만 씁니다.
+- 새 기능은 메뉴 경로나 단축키와 함께 설명합니다. 오류 수정은 어떤 상황에서
+  무슨 문제가 생겼고 이제 어떻게 동작하는지 씁니다. 관련 이슈나 PR이 있으면
+  해당 항목에 연결합니다.
+- `Assets`에서 받을 파일 이름과 대상 아키텍처를 본문 앞부분에 적습니다.
+  `Requirements and known limitations`에는 테스트한 환경, 기능별 필수
+  도구와 알려진 제약을 적습니다. 지원하지 않는 경우와 아직 테스트하지
+  않은 경우를 구분합니다.
+- `Verify the download`에는 PowerShell 명령과 비교할 SHA-256을 적습니다.
+  게시 전에 최종 실행 파일의 해시가 본문과 `nunj.exe.sha256`에 적힌 값과
+  같은지 확인합니다. 배포 절차는
+  [계획서 16-2절](vault/nunjari-plan.md#16-2-github-releases)을 따릅니다.
+
+### 참고할 릴리스 노트
+
+| 프로젝트 | 참고할 점 |
+| --- | --- |
+| [Microsoft Edit 1.0.0](https://github.com/microsoft/edit/releases/tag/v1.0.0) | 첫 공개를 짧게 알리고 문제를 제보할 곳을 안내합니다. |
+| [ImageGlass 9.2.0.1208](https://github.com/d2phap/ImageGlass/releases/tag/9.2.0.1208) | 이미지 크기 조절 도구의 메뉴 경로, 단축키, 적용 조건을 함께 적습니다. |
+| [Typst 0.1.0](https://github.com/typst/typst/releases/tag/v0.1.0) | 명령 사용법이 바뀐 점을 먼저 알리고 새 명령의 예를 듭니다. |
+| [ripgrep 14.1.1](https://github.com/BurntSushi/ripgrep/releases/tag/14.1.1) | 검색 결과가 누락된 사례를 검색식과 입력 문자열로 보여 줍니다. |
+| [PowerToys 0.90.1](https://github.com/microsoft/PowerToys/releases/tag/v0.90.1) | 배포 파일이 여러 개일 때 설치 대상, 파일 이름, SHA-256을 표로 정리합니다. |
+
 ## Markdown 검사
 
 저장소 루트에서 실행합니다. Node.js와 `markdownlint-cli2`가 필요합니다.
