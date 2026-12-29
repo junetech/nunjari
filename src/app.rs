@@ -1,5 +1,7 @@
 //! A window contains a file list and one or two tabbed panes.
 
+#[cfg(all(test, feature = "capture-ui"))]
+mod capture;
 #[cfg(test)]
 mod drag_tests;
 #[cfg(test)]

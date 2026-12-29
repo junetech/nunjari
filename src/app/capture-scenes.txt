@@ -1,0 +1,21 @@
+git; repo nunjari; wait 12; click Changed files; wait 15; reference; wait 8; click File list; open README.md; move; wait 12; wheel 500 420 -390; wait 10; constants; save diff; constants menu; wait 6; save copy-reference-diff
+tex; repo nunjari; open samples/turned.tex; wait 10; line 12; open samples/turned.pdf; move; wait 14; zoom 67; wait 15; triple 858 321; wait 6; save tex; right 936 364; wait 6; save copy-reference-pdf
+prompt; repo included; wait 12; click build; prompt; wait 10; drag 301 318 630 338; save request; click View; wait 6; hover 1090 202; wait 5; save prompt
+table; repo nunjari; open samples/turned.pdf; wait 16; zoom 85; wait 12; wheel 760 410 -1090; wait 18; save table
+sync; repo nunjari; open samples/turned.tex; wait 12; line 12; open samples/turned.pdf; move; wait 15; zoom 67; wait 10; key 1; jump 16; wait 20; save synctex
+menu; repo nunjari; open README.md; wait 12; right 318 20; wait 6; save tab-menu
+view; repo nunjari; open README.md; wait 12; click View; wait 6; save view
+start; save welcome; click Add tab; wait 5; save open-menu
+git-list; repo nunjari; wait 15; click Changed files; wait 14; save changes; radio Side by side; wait 6; save side-by-side
+visibility; repo default; wait 12; save default; filter; wait 10; click build; wait 6; save all
+include; repo included; wait 10; click build; wait 6; save included; open .nunjari.json; wait 8; save rule
+markdown; repo nunjari; open README.md; wait 12; save markdown; click Split into two panes; wait 8; key f; key esc; wait 9; save markdown-panes
+code; repo nunjari; open src/reference.rs; wait 9; save code; key f; type reference; wait 6; save search; key esc; key p; type pdf; wait 10; save finder
+pdf; repo nunjari; open samples/turned.pdf; wait 16; zoom 85; wait 15; key f; type machine; wait 12; save pdf-search; key esc; wait 5; save pdf
+image; repo nunjari; open assets/icons/dark/512.png; wait 14; save image; open assets/icons/nunjari-dark.svg; wait 14; click Split into two panes; wait 10; key f; key esc; wait 10; save svg
+server; servers; wait 5; save server; servers browse; wait 5; save browse
+settings; repo nunjari; open README.md; wait 10; look code font; wait 6; save fonts
+korean; look language ko; repo nunjari; open samples/korean.pdf; wait 16; zoom 85; wait 15; save korean; click View; wait 8; save korean-view
+math; math; wait 22; save math; click Split into two panes; wait 10; key f; key esc; wait 10; save math-panes
+reference; repo nunjari; open src/reference.rs; wait 12; line 14; wait 5; constants menu; wait 6; save code-reference
+zoom; repo nunjari; open samples/turned.pdf; wait 14; zoom 85; wait 10; click Zoom; wait 6; save zoom

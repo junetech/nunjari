@@ -880,7 +880,11 @@ fn repository(name: &str) -> (TempDir, Runtime<App>, Receiver<()>) {
 
 /// Selects from the start of the first line to the end of the last one.
 #[track_caller]
-fn select_lines(rt: &mut Runtime<App>, from: (&str, usize), to: (&str, usize)) -> (f32, f32) {
+pub(super) fn select_lines(
+    rt: &mut Runtime<App>,
+    from: (&str, usize),
+    to: (&str, usize),
+) -> (f32, f32) {
     let (first, last) = (path_of(rt, from.0, from.1), path_of(rt, to.0, to.1));
     let end = length_of(rt, &last);
     let (from, to) = (point(rt, &first, 0), point(rt, &last, end));

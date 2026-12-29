@@ -735,6 +735,7 @@ dependencies = [
  "rune-image",
  "rune-json",
  "rune-motion",
+ "rune-preview",
  "rune-runtime",
  "rune-runtime-a11y",
  "rune-runtime-paint",
@@ -1009,6 +1010,15 @@ source = "git+https://github.com/junetech/rune?rev=314f9991fd1dfb5cb5f97343d990b
 dependencies = [
  "rune-core",
  "rune-motion",
+]
+
+[[package]]
+name = "rune-preview"
+version = "0.0.1"
+source = "git+https://github.com/junetech/rune?rev=314f9991fd1dfb5cb5f97343d990bfb1ab3cab70#314f9991fd1dfb5cb5f97343d990bfb1ab3cab70"
+dependencies = [
+ "libc",
+ "rune-json",
 ]
 
 [[package]]

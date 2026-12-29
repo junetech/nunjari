@@ -56,6 +56,21 @@ pub struct Servers {
 }
 
 impl Servers {
+    /// Keep real host names and remote paths out of documentation captures.
+    #[cfg(all(test, feature = "capture-ui"))]
+    pub fn example(&mut self, browse: bool) {
+        self.leave();
+        self.hosts = Ok(vec!["lab".into(), "workstation".into()]);
+        if browse {
+            self.host = Some("lab".into());
+            self.show(Found {
+                path: "/home/demo/projects".into(),
+                folders: vec!["analysis".into(), "paper".into(), "simulations".into()],
+                files: 2,
+            });
+        }
+    }
+
     /// Show the server list or reopen the last folder viewed on a server.
     pub fn open(last: Option<(String, String)>, wake: Wake) -> Self {
         let (tx, rx) = channel();
