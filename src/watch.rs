@@ -109,7 +109,9 @@ const PROGRAM: &str = include_str!("watch.py");
 const GATHER: Duration = Duration::from_millis(300);
 const LONGEST_WAIT: Duration = Duration::from_secs(60);
 
-/// Each server uses one SSH connection to monitor all watched files.
+/// Each server uses one SSH connection to monitor all watched files. When the last file of a server
+/// closes, the server leaves this map and its thread ends. Lock the map before a server's state,
+/// and the state before [`SCREEN`].
 static SERVERS: Mutex<BTreeMap<String, Arc<Server>>> = Mutex::new(BTreeMap::new());
 /// Pause reconnection attempts while no window is on screen.
 static SCREEN: Mutex<Screen> = Mutex::new(Screen {
@@ -223,26 +225,24 @@ fn seen_again(hidden: Option<Duration>) {
 
 impl Registration {
     fn new(host: &str, file: File) -> Self {
-        let server = lock(&SERVERS)
-            .entry(host.to_owned())
-            .or_insert_with(|| {
-                let server = Arc::new(Server::default());
-                let (thread, host) = (server.clone(), host.to_owned());
-                // If the thread fails to start, the initial read still works.
-                let _ = std::thread::Builder::new()
-                    .name("watch".into())
-                    .spawn(move || thread.run(&host));
-                server
-            })
-            .clone();
-        let id = {
-            let mut state = lock(&server.state);
-            state.next_id += 1;
-            state.version += 1;
-            let id = state.next_id;
-            state.files.insert(id, file);
-            id
-        };
+        // Hold the map until the server has the file, so that the server cannot end before that.
+        let mut servers = lock(&SERVERS);
+        let server = servers.entry(host.to_owned()).or_default().clone();
+        let mut state = lock(&server.state);
+        let is_new = state.files.is_empty();
+        state.next_id += 1;
+        state.version += 1;
+        let id = state.next_id;
+        state.files.insert(id, file);
+        drop(state);
+        if is_new {
+            let (thread, host) = (server.clone(), host.to_owned());
+            // If the thread fails to start, the initial read still works.
+            let _ = std::thread::Builder::new()
+                .name("watch".into())
+                .spawn(move || thread.run(&host));
+        }
+        drop(servers);
         server.changed.notify_all();
         Registration { server, id }
     }
@@ -250,11 +250,15 @@ impl Registration {
 
 impl Drop for Registration {
     fn drop(&mut self) {
-        {
-            let mut state = lock(&self.server.state);
-            state.files.remove(&self.id);
-            state.version += 1;
+        let mut servers = lock(&SERVERS);
+        let mut state = lock(&self.server.state);
+        state.files.remove(&self.id);
+        state.version += 1;
+        if state.files.is_empty() {
+            servers.retain(|_, server| !Arc::ptr_eq(server, &self.server));
         }
+        drop(state);
+        drop(servers);
         self.server.changed.notify_all();
     }
 }
@@ -264,13 +268,16 @@ impl Server {
         self.changed.wait(state).unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Keep the connection open while watching files. Sleep otherwise.
+    /// Keep the connection open while watching files. End after the last one closes.
     fn run(self: Arc<Self>, host: &str) {
         let mut wait = Duration::from_secs(1);
         loop {
             let mut state = lock(&self.state);
-            while state.files.is_empty() || lock(&SCREEN).hidden.is_some() {
+            while !state.files.is_empty() && lock(&SCREEN).hidden.is_some() {
                 state = self.wait(state);
+            }
+            if state.files.is_empty() {
+                return;
             }
             drop(state);
             std::thread::sleep(GATHER);
@@ -376,11 +383,237 @@ impl Server {
 
 #[cfg(test)]
 mod tests {
+    use std::process::Command;
+    use std::sync::Weak;
     use std::sync::mpsc::channel;
     use std::time::Duration;
 
     use super::*;
     use crate::render::tests::TempDir;
+
+    const LIMIT: Duration = Duration::from_secs(20);
+
+    /// [`SERVERS`] and [`SCREEN`] belong to the whole process. Run the test again in a process of
+    /// its own, and return true there.
+    fn is_alone(test: &str) -> bool {
+        const ALONE: &str = "NUNJARI_TEST_ALONE";
+        if std::env::var_os(ALONE).is_some() {
+            return true;
+        }
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        let name = format!("watch::tests::{test}");
+        command.args(["--exact", &name]).env(ALONE, "1");
+        let done = command.output().unwrap();
+        let text = String::from_utf8_lossy(&done.stdout);
+        assert!(done.status.success() && text.contains("1 passed"), "{text}");
+        false
+    }
+
+    /// No server starts `ssh` while this window is hidden.
+    fn hidden_window() -> Window {
+        let window = Window::default();
+        window.set_visible(false);
+        window
+    }
+
+    fn register(host: &str, path: &str) -> Registration {
+        let file = File {
+            path: path.to_owned(),
+            seen: None,
+            answered: Arc::default(),
+            notify: Box::new(|_| {}),
+        };
+        Registration::new(host, file)
+    }
+
+    /// Whether new files on `host` would share the server of `file`.
+    fn is_current(host: &str, file: &Registration) -> bool {
+        let servers = lock(&SERVERS);
+        servers
+            .get(host)
+            .is_some_and(|s| Arc::ptr_eq(s, &file.server))
+    }
+
+    /// Wait for the threads of a server to end. Each of them owns the server.
+    fn ends(server: &Weak<Server>) -> bool {
+        let start = Instant::now();
+        while server.strong_count() > 0 && start.elapsed() < LIMIT {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        server.strong_count() == 0
+    }
+
+    #[test]
+    fn a_server_ends_with_its_last_file() {
+        if !is_alone("a_server_ends_with_its_last_file") {
+            return;
+        }
+        let (_window, other) = (hidden_window(), hidden_window());
+        let mut files = vec![
+            register("a", "/1"),
+            register("a", "/1"),
+            register("a", "/2"),
+        ];
+        let server = Arc::downgrade(&files[0].server);
+        drop(other);
+        loop {
+            // The map, the thread, and every file own the server.
+            assert_eq!(server.strong_count(), 2 + files.len());
+            assert!(files.iter().all(|f| is_current("a", f)));
+            assert_eq!(lock(&files[0].server.state).files.len(), files.len());
+            files.remove(0);
+            if files.is_empty() {
+                break;
+            }
+        }
+        assert!(ends(&server), "still running");
+        assert!(lock(&SERVERS).is_empty());
+        assert!(ssh::STARTED.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_file_opened_after_the_last_one_gets_a_new_server() {
+        if !is_alone("a_file_opened_after_the_last_one_gets_a_new_server") {
+            return;
+        }
+        let _window = hidden_window();
+        for _ in 0..100 {
+            let file = register("a", "/1");
+            let old = Arc::downgrade(&file.server);
+            drop(file);
+            let file = register("a", "/1");
+            assert!(ends(&old), "still running");
+            // The old thread left the new server alone.
+            assert!(is_current("a", &file));
+            assert_eq!(Arc::strong_count(&file.server), 3);
+        }
+    }
+
+    #[test]
+    fn servers_do_not_accumulate() {
+        if !is_alone("servers_do_not_accumulate") {
+            return;
+        }
+        let _window = hidden_window();
+        for _ in 0..3 {
+            let files: Vec<_> = (0..10).map(|i| register(&format!("s{i}"), "/1")).collect();
+            let servers: Vec<_> = files.iter().map(|f| Arc::downgrade(&f.server)).collect();
+            assert_eq!(lock(&SERVERS).len(), 10);
+            drop(files);
+            assert!(servers.iter().all(ends), "still running");
+            assert!(lock(&SERVERS).is_empty());
+        }
+    }
+
+    #[test]
+    fn a_file_opens_while_the_last_one_closes() {
+        if !is_alone("a_file_opens_while_the_last_one_closes") {
+            return;
+        }
+        let window = hidden_window();
+        let servers = Mutex::new(Vec::new());
+        std::thread::scope(|scope| {
+            for _ in 0..100 {
+                let first = register("a", "/1");
+                let server = first.server.clone();
+                lock(&servers).push(Arc::downgrade(&server));
+                // The other thread looks for the server and waits for its state. The last file of
+                // the server closes before that thread goes on.
+                let state = lock(&server.state);
+                let opening = scope.spawn(|| register("a", "/1"));
+                std::thread::sleep(Duration::from_millis(2));
+                drop(state);
+                drop(first);
+                window.set_visible(false);
+                seen_again(Some(Duration::ZERO));
+                let file = opening.join().unwrap();
+                lock(&servers).push(Arc::downgrade(&file.server));
+                // Later files share its server, and the thread of the server runs.
+                assert!(is_current("a", &file));
+                drop(server);
+                assert_eq!(Arc::strong_count(&file.server), 3);
+            }
+        });
+        assert!(lock(&servers).iter().all(ends), "still running");
+        assert!(lock(&SERVERS).is_empty());
+    }
+
+    #[test]
+    fn a_server_that_cannot_connect_ends_with_its_last_file() {
+        if !is_alone("a_server_that_cannot_connect_ends_with_its_last_file") {
+            return;
+        }
+        // Close the file before the first connection, during it, and between later ones.
+        for connections in 0..3 {
+            let file = register("nunjari-no-such-host.invalid", "/1");
+            let server = Arc::downgrade(&file.server);
+            let start = Instant::now();
+            loop {
+                let state = lock(&file.server.state);
+                if state.connection >= connections && (connections < 2 || !state.connected) {
+                    break;
+                }
+                drop(state);
+                assert!(start.elapsed() < LIMIT, "no connection {connections}");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            drop(file);
+            assert!(ends(&server), "still running: {connections}");
+        }
+        assert!(lock(&SERVERS).is_empty());
+    }
+
+    #[test]
+    #[ignore = "needs a server"]
+    fn server_connections_end_with_their_last_file() {
+        let server = crate::server_tests::Server::alone();
+        server.run("echo 1 > a; echo 1 > b");
+        let (tx, rx) = channel();
+        let watch = |name: &str| {
+            let tx = tx.clone();
+            let wake = move || tx.send(()).unwrap_or_default();
+            Watch::start(&server.at(name), wake).unwrap()
+        };
+        let shared = |watch: &Watch| match &watch._source {
+            Source::Remote(file) => Arc::downgrade(&file.server),
+            Source::Local(_) => panic!("not on a server"),
+        };
+        let wait_for_change = |watch: &Watch| {
+            while !watch.take() {
+                rx.recv_timeout(LIMIT).expect("a report");
+            }
+        };
+        let (a, b) = (watch("a"), watch("b"));
+        wait_for_change(&a);
+        wait_for_change(&b);
+        let first = shared(&a);
+        assert!(first.ptr_eq(&shared(&b)));
+        drop(a);
+        server.run("echo 22 > b");
+        wait_for_change(&b);
+        assert!(first.ptr_eq(&shared(&b)));
+
+        drop(b);
+        let b = watch("b");
+        let second = shared(&b);
+        assert!(!first.ptr_eq(&second));
+        // The thread that reads the output of `ssh` owns the server until `ssh` ends.
+        assert!(ends(&first), "still running");
+        wait_for_change(&b);
+        server.run("echo 333 > b");
+        wait_for_change(&b);
+        drop(b);
+        assert!(ends(&second), "still running");
+        let script = format!(
+            "pgrep -f -- 'python3 -c .*{}' | grep -vx $$ | wc -l",
+            server.folder
+        );
+        let start = Instant::now();
+        while server.run(&script).trim() != "0" {
+            assert!(start.elapsed() < LIMIT, "still running on the server");
+            std::thread::sleep(Duration::from_millis(500));
+        }
+    }
 
     #[test]
     fn the_screen_is_empty_only_if_every_window_is_hidden() {
