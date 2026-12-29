@@ -1,4 +1,4 @@
-// Build a local gallery and the two README comparisons from offscreen frames.
+// Build a local gallery and two comparison images for the README from headless screenshots.
 import { execFileSync } from "node:child_process";
 import { existsSync, readdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -26,7 +26,7 @@ function compare(theme, name, panels) {
     : ["#ffffff", "#15161a", "#dfe2e6"];
   const args = ["-background", bg, "-fill", fg, "-font", "Segoe-UI", "-pointsize", "22"];
   for (const [key, title, crop] of panels) {
-    // The captured areas below are in physical pixels at 150% scaling.
+    // Crop coordinates use physical pixels at 150% scaling.
     args.push("(", file(key), "-crop", crop, "+repage", "-gravity", "north",
       "-splice", "0x68", "-gravity", "northwest", "-annotate", "+16+17", title,
       "-bordercolor", gap, "-border", "6x0", ")");

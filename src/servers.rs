@@ -56,7 +56,7 @@ pub struct Servers {
 }
 
 impl Servers {
-    /// Keep real host names and remote paths out of documentation captures.
+    /// Use sample hostnames and paths in screenshots to keep server details private.
     #[cfg(all(test, feature = "capture-ui"))]
     pub fn example(&mut self, browse: bool) {
         self.leave();

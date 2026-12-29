@@ -62,12 +62,15 @@ with both forward slashes and backslashes. Any match fails the check.
 
 ## `capture-gallery.mjs` — Compare headless screenshots
 
-After the [capture test](../AGENTS.md#창을-띄우지-않고-화면-촬영하기), run
-`node tools/capture-gallery.mjs` from the repository root. The optional first
-argument overrides `NUNJARI_SHOTS` and the default `target/captures`.
-The script pairs matching PNGs in `dark` and `light` in a local `index.html`.
-It uses ImageMagick 7 and Segoe UI to rebuild the two README comparisons
-when their input frames are present. Check the crops after layout changes.
+[Capture the screenshots](../AGENTS.md#창을-띄우지-않고-화면-캡처하기).
+Then run `node tools/capture-gallery.mjs`. The script uses the folder you
+pass as the first argument. If you omit it, the script uses `NUNJARI_SHOTS`
+or defaults to `target/captures`.
+
+Open `index.html` in that folder to compare matching PNGs from `dark` and
+`light`. If the source PNGs are available, the script uses ImageMagick 7 and
+Segoe UI to recreate both comparison images for the README. After a layout
+change, make sure that each crop still shows the intended area.
 
 ## `screenshot.mjs` — Clean up window borders in README screenshots
 

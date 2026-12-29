@@ -1,4 +1,4 @@
-//! Build the example working trees from bundled, public files only.
+//! Build sample repositories from public project files and generated examples.
 use super::tests::git;
 use std::{fs, path::Path};
 

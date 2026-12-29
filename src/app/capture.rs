@@ -1,4 +1,4 @@
-//! Offscreen documentation captures. See AGENTS.md for the command and fixtures.
+//! Take screenshots without opening a window. See AGENTS.md for instructions.
 use super::tests::{press, type_text};
 use super::*;
 use crate::render::tests::TempDir;
@@ -12,8 +12,8 @@ use std::{
 #[path = "capture_fixtures.rs"]
 mod fixtures;
 
-// Headless Rune records native menus without painting them. Draw the same
-// requests with the kit adapter for documentation, never in normal builds.
+// In headless mode, Rune records native menu requests but does not draw the menus.
+// For screenshots, use Rune Kit to draw the same menu items inside the window.
 thread_local! {
     static MENU: std::cell::RefCell<Option<rune::PopupMenuRequest>> = const { std::cell::RefCell::new(None) };
 }
@@ -118,7 +118,7 @@ fn run_scene(examples: &Path, dir: &Path, dark: bool, title: &str, commands: &st
     }
 }
 
-// Allow layout and animations to settle, then keep stepping while background work is pending.
+// Render at least the requested number of frames and wait for background work to finish.
 fn settle(step: &mut HeadlessStepper<App>, cmd: &str, minimum: usize) {
     let start = Instant::now();
     let mut quiet = 0;
