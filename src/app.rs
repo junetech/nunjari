@@ -23,9 +23,9 @@ use std::sync::Arc;
 use std::sync::mpsc::Receiver;
 
 use rune::{
-    Color, Cx, El, FileDialogOptions, GrowthSpec, Key, KeyEvent, PointerPress, PopupItem,
+    Color, Cx, El, FileDialogOptions, GrowthSpec, Icon, Key, KeyEvent, PointerPress, PopupItem,
     PopupMenu, ScrollSpec, SelectionMenuContext, TextEdit, TextSelection, Tx, Waker, WheelEvent,
-    col, el, row, text, text_input,
+    col, el, icon, row, text, text_input,
 };
 use rune_kit::diff::DiffState;
 use rune_kit::{Kit, math};
@@ -62,6 +62,19 @@ const SIDE: f32 = 260.0;
 pub const ROW: f32 = 26.0;
 /// Width of the column for icons and state letters in the list of changed files.
 pub const MARK: f32 = 16.0;
+
+/// Two panes that move apart, and two that meet. Rune has neither of these icons. The straight
+/// lines run through the middle of a pixel, so they are sharp at 100% display scaling.
+static SPLIT: Icon = Icon {
+    name: "split",
+    view: 19.0,
+    body: r#"<path d="M1.5 3.5H17.5V15.5H1.5V3.5ZM9.5 3.5V15.5M6.5 7.5L4.5 9.5L6.5 11.5M12.5 7.5L14.5 9.5L12.5 11.5" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"/>"#,
+};
+static JOIN: Icon = Icon {
+    name: "join",
+    view: 19.0,
+    body: r#"<path d="M1.5 3.5H17.5V15.5H1.5V3.5ZM5.5 7.5L7.5 9.5L5.5 11.5M13.5 7.5L11.5 9.5L13.5 11.5" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"/>"#,
+};
 
 /// The list of files on the left.
 const TREE: &str = "side";
@@ -206,6 +219,8 @@ pub struct App {
     half: usize,
     /// Fraction of the available width assigned to the left pane.
     ratio: f32,
+    /// Place of the commands at the top right of the window.
+    commands: [f32; 4],
     /// Target pane for the current tab drag.
     over: Option<usize>,
     /// Current window title.
@@ -288,6 +303,7 @@ impl App {
             halves: vec![Half::default()],
             half: 0,
             ratio: 0.5,
+            commands: [0.0; 4],
             over: None,
             title: String::new(),
             next_id: 0,
@@ -1627,13 +1643,17 @@ pub fn note(k: &Kit, message: String) -> El {
 }
 
 pub fn button(k: &Kit, help: &'static str, label: impl Into<String>) -> El {
+    control(help, text(label.into()).color(k.c.text_base))
+}
+
+fn control(help: &'static str, shown: El) -> El {
     col()
         .key(help)
         .role("button")
         .label(help)
         .focusable(true)
         .padding(6.0)
-        .child(text(label.into()).color(k.c.text_base))
+        .child(shown)
 }
 
 /// A field for one line of text, on `fill`. `submit` runs when the user presses Enter.
@@ -1758,7 +1778,14 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     .on_drop_files(|s: &mut App, paths, tx| {
         s.open(paths.iter().cloned().map(Location::Local).collect(), tx);
     })
-    .child(col().grow(1.0).min_w(0.0).h_full().child(main))
+    .child(
+        col()
+            .grow(1.0)
+            .min_w(0.0)
+            .h_full()
+            .child(main)
+            .child(commands(s, &k)),
+    )
     .children(s.panel.as_ref().map(|p| {
         match p {
             Panel::Files(files) => files.view(s.folder.as_ref(), &k, dark),
@@ -1811,7 +1838,10 @@ fn half(s: &App, half: usize, k: &Kit, dark: bool) -> El {
     }
     let all = all
         .on_any_press(move |s: &mut App, _, at, _| {
-            if (0.0..at.w).contains(&at.x) && (0.0..at.h).contains(&at.y) {
+            // The commands lie over a pane and act on the one that is already active.
+            let [x, y, w, h] = s.commands;
+            let command = (x..x + w).contains(&at.window_x) && (y..y + h).contains(&at.window_y);
+            if (0.0..at.w).contains(&at.x) && (0.0..at.h).contains(&at.y) && !command {
                 s.go_to_half(half);
             }
         })
@@ -1895,51 +1925,78 @@ fn tabs(s: &App, half: usize, k: &Kit) -> El {
         }
         strip = strip.child(tab);
     }
-    // Anchor the menu to this pane's Add button.
-    let key = format!("add{half}");
-    let add = button(k, language::add_tab(), "+")
-        .key(key.as_str())
-        .on_press(move |_: &mut App, tx: &mut Tx| {
-            let item = |what: &str| PopupItem::new(what, action(what));
-            let menu = PopupMenu::new().items([FILES, FOLDER, SERVER].map(item));
-            tx.popup_menu(menu, &key, |s: &mut App, what, tx| {
-                if let Some(what) = what {
-                    s.choose(what, tx);
-                }
-            });
-        });
-    // Keep the Add button visible even when the tab strip overflows.
     let bar = row()
         .w_full()
         .h(BAR)
         .items_center()
         .fill(k.c.page)
         .child(strip)
-        .child(add)
         .child(el().grow(1.0));
-    if half + 1 < s.halves.len() {
-        return bar;
-    }
-    let split = match s.halves.len() {
-        2 => Some(button(k, language::join_panes(), language::join())),
-        _ => here
-            .shown()
-            .map(|_| button(k, language::split_panes(), language::split())),
+    // Leave room for the commands of the window.
+    let last = half + 1 == s.halves.len();
+    bar.children(last.then(|| el().w(s.commands[2])))
+}
+
+/// Commands at the top right, once for each window. They lie over the tab strip of the last pane,
+/// but a press on them does not change the active pane.
+fn commands(s: &App, k: &Kit) -> El {
+    let (name, sign) = match s.halves.len() {
+        2 => (language::join_panes(), &JOIN),
+        _ => (language::split_panes(), &SPLIT),
     };
-    // Opens the menu below itself.
-    const LOOK: &str = "look";
-    let name = language::view();
-    let look = button(k, name, name)
-        .key(LOOK)
-        .on_press(|s: &mut App, tx: &mut Tx| {
-            tx.popup_menu(s.look_menu(), LOOK, |s: &mut App, chosen, tx| {
-                if let Some(chosen) = chosen {
-                    s.change_look(chosen, tx);
-                }
-            });
+    // Without a tab to move or copy, there is nothing to split.
+    let works = s.can_split();
+    let color = if works { k.c.text_base } else { k.c.text_faint };
+    let split = control(name, icon(sign, 19.0).color(color))
+        .key("split")
+        // As high as the other buttons.
+        .py(4.5)
+        .help(name)
+        .help_keys(["Ctrl", "\\"]);
+    let split = match works {
+        true => split.on_press(|s: &mut App, tx: &mut Tx| s.split(tx)),
+        false => split.disabled(true),
+    };
+    // A menu opens below the first element with its key. No other element can have these keys.
+    const OPEN: &str = "open menu";
+    const LOOK: &str = "view menu";
+    let menu = |key: &str, name: &'static str| button(k, name, format!("{name} ▾")).key(key);
+    let open = menu(OPEN, language::open()).on_press(|_: &mut App, tx: &mut Tx| {
+        let item = |what: &str| PopupItem::new(what, action(what));
+        let menu = PopupMenu::new()
+            .item(item(FILES).shortcut_hint("Ctrl+O"))
+            .items([FOLDER, SERVER].map(item));
+        tx.popup_menu(menu, OPEN, |s: &mut App, what, tx| {
+            if let Some(what) = what {
+                s.choose(what, tx);
+            }
         });
-    bar.children(split.map(|b| b.on_press(|s: &mut App, tx: &mut Tx| s.split(tx))))
-        .child(look)
+    });
+    let look = menu(LOOK, language::view()).on_press(|s: &mut App, tx: &mut Tx| {
+        tx.popup_menu(s.look_menu(), LOOK, |s: &mut App, chosen, tx| {
+            if let Some(chosen) = chosen {
+                s.change_look(chosen, tx);
+            }
+        });
+    });
+    let all = row()
+        .key("commands")
+        .pin(None, Some(0.0), Some(0.0), None)
+        .h(BAR)
+        .pl(6.0)
+        .gap(6.0)
+        .items_center()
+        .fill(k.c.page)
+        .on_layout(|s: &mut App, at| s.commands = at)
+        .child(split)
+        .child(el().w(1.0).h(16.0).fill(k.c.border_muted))
+        .child(open)
+        .child(look);
+    match s.halves.len() {
+        // A tab can also be dropped here, as on the rest of the right pane.
+        2 => takes_tabs(all, Some(1), None, k),
+        _ => all,
+    }
 }
 
 /// Overlay the message at the bottom of the document without shifting the text. Click to dismiss
@@ -2593,7 +2650,7 @@ pub mod tests {
             Location::Local(folder)
         );
         // Select two files in the Windows file dialog.
-        rt.click_by_role("button", language::add_tab());
+        rt.click_by_role("button", language::open());
         rt.frame(0.1);
         rt.resolve_popup(Some(FILES)).unwrap();
         rt.frame(0.1);

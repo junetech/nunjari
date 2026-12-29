@@ -131,17 +131,14 @@ macro_rules! texts {
 
 texts! {
     // Tabs, panes and menus.
-    add_tab() "탭 추가", "Add tab";
     close_tab() "탭 닫기", "Close tab";
     open_file() "파일 열기", "Open file";
     open_folder() "폴더 열기", "Open folder";
     open_server_folder() "서버 폴더 열기", "Open server folder";
     drop_here() "파일이나 폴더를 이 창에 끌어다 놓으세요.", "Drop a file or folder into this window.";
     choose_from_list() "왼쪽 목록에서 파일을 선택하면 여기에 표시됩니다.", "Select a file on the left to view it here.";
-    split() "나누기", "Split";
     split_panes() "좌우로 나누기", "Split into two panes";
     // Not "Merge", because the diff viewer is about Git.
-    join() "합치기", "Join";
     join_panes() "하나로 합치기", "Join panes";
     resize_panes() "좌우 칸 너비 조절", "Resize panes";
     move_left() "왼쪽으로 옮기기", "Move to the left pane";

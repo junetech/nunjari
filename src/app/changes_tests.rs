@@ -1,12 +1,12 @@
-//! The list of changed files and the layout of the diff.
+//! The list of changed files, the layout of the diff, and the Open button.
 
 use std::path::Path;
 use std::sync::mpsc::Receiver;
 
-use rune::Runtime;
+use rune::{PopupEntry, Runtime};
 use rune_kit::diff::DiffMode;
 
-use super::tests::{begin, choose_look, compare, git, names, open_changes, wait_for};
+use super::tests::{begin, choose_look, compare, git, names, open_changes, press, wait_for};
 use super::*;
 use crate::render::tests::TempDir;
 use crate::server_tests::Server;
@@ -401,4 +401,233 @@ fn the_layout_of_the_diff_is_kept() {
     rt.frame(0.1);
     compare(&mut rt, &rx);
     assert_eq!((mode(&rt), place(&mut rt)), (DiffMode::Unified, before));
+}
+
+/// Press and release the left button, as a user does.
+fn click(rt: &mut Runtime<App>, x: f32, y: f32) {
+    rt.pointer_move(x, y);
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(0.1);
+}
+
+/// Where the split, Open and View buttons are. Check that each of them exists once.
+fn commands(rt: &Runtime<App>, split: &str) -> [[f32; 4]; 3] {
+    [split, language::open(), language::view()].map(|name| {
+        let all = rt.elements().into_iter();
+        let same = all.filter(|e| e.role == "button" && e.label.as_deref() == Some(name));
+        let [one] = same.collect::<Vec<_>>().try_into().expect(name);
+        one.rect
+    })
+}
+
+#[test]
+fn the_commands_of_the_window_stay_at_the_top_right() {
+    const SPLIT: &str = "좌우로 나누기";
+    const JOIN: &str = "하나로 합치기";
+    let dir = TempDir::new("commands");
+    let paths = (0..12).map(|i| dir.0.join(format!("긴 이름의 파일 {i}.txt")));
+    let paths: Vec<PathBuf> = paths.collect();
+    paths.iter().for_each(|p| std::fs::write(p, "가").unwrap());
+    let (mut rt, _rx) = begin(&dir.0.join("session.json"), Vec::new());
+    // The tooltip after the pointer has rested on the button. It is not there at first.
+    let help = |rt: &mut Runtime<App>, name: &str| -> String {
+        let [x, y, w, h] = rt.find_by_role("button", name).unwrap().rect;
+        rt.pointer_move(300.0, 300.0);
+        rt.frame(0.1);
+        rt.pointer_move(x + w / 2.0, y + h / 2.0);
+        rt.frame(0.01);
+        assert!(rt.help_tooltip().is_none());
+        rt.frame(1.0);
+        rt.help_tooltip().expect("a tooltip").0.to_owned()
+    };
+    let disabled = |rt: &Runtime<App>, name| rt.find_by_role("button", name).unwrap().disabled;
+
+    // An empty window has nothing to split.
+    frames(&mut rt);
+    assert!(disabled(&rt, SPLIT));
+    let empty = commands(&rt, SPLIT);
+    let [split, open, view] = empty;
+    assert!((split[3] - open[3]).abs() < 0.5 && open[3] == view[3]);
+    assert!(split[0] + split[2] < open[0] && open[0] + open[2] <= view[0]);
+    assert_eq!(view[0] + view[2], 900.0);
+    rt.click_by_role("button", SPLIT);
+    assert_eq!(rt.state.halves.len(), 1);
+
+    rt.update(|s, tx| s.open(paths.iter().cloned().map(Location::Local).collect(), tx));
+    frames(&mut rt);
+    assert_eq!(commands(&rt, SPLIT), empty, "many tabs");
+    assert_eq!(help(&mut rt, SPLIT), format!("{SPLIT} Ctrl \\"));
+    rt.click_by_role("button", SPLIT);
+    frames(&mut rt);
+    assert_eq!(rt.state.halves.len(), 2);
+    assert_eq!(commands(&rt, JOIN), empty, "two panes");
+    assert_eq!(help(&mut rt, JOIN), format!("{JOIN} Ctrl \\"));
+    // The tabs of the right pane end before the commands.
+    rt.update(|s, tx| s.open(paths.iter().cloned().map(Location::Local).collect(), tx));
+    for width in [1400.0, 900.0, 620.0] {
+        rt.set_viewport((width, 600.0), 1.0);
+        // The panes and the commands move to their new places together.
+        (0..8).for_each(|_| frames(&mut rt));
+        let [split, _, view] = commands(&rt, JOIN);
+        assert_eq!(view[0] + view[2], width);
+        assert_eq!(
+            (view[0] - split[0]).round(),
+            (empty[2][0] - empty[0][0]).round()
+        );
+        // Tabs that do not fit are cut off at the end of the strip.
+        let strips = rt.elements().into_iter();
+        let strips = strips.filter(|e| e.key.as_deref() == Some("tabs") && e.clips);
+        let ends: Vec<f32> = strips.map(|e| e.rect[0] + e.rect[2]).collect();
+        let [left, right] = ends.try_into().expect("two strips");
+        assert!(left <= width / 2.0 && right > width / 2.0, "{left} {right}");
+        assert!(right <= split[0], "{width}: {right} {split:?}");
+    }
+    press(&mut rt, Key::Command('\\'));
+    assert_eq!(rt.state.halves.len(), 1);
+    press(&mut rt, Key::Command('\\'));
+    assert_eq!(rt.state.halves.len(), 2);
+    rt.click_by_role("button", JOIN);
+    frames(&mut rt);
+    assert_eq!(rt.state.halves.len(), 1);
+    choose_look(&mut rt, ENGLISH);
+    let name = "Split into two panes";
+    assert_eq!(help(&mut rt, name), format!("{name} Ctrl \\"));
+}
+
+/// The titles of the tabs scroll, so a menu tied to one of them can open outside the window.
+#[test]
+fn the_menus_open_below_their_buttons() {
+    let dir = TempDir::new("menu place");
+    let files: Vec<Location> = (0..12)
+        .map(|i| {
+            let path = dir.0.join(format!("문서 이름 {i}.txt"));
+            std::fs::write(&path, "가").unwrap();
+            Location::Local(path)
+        })
+        .collect();
+    let (mut rt, _rx) = begin(&dir.0.join("session.json"), Vec::new());
+    let check = |rt: &mut Runtime<App>, when: &str| {
+        for name in ["열기", "보기"] {
+            let [x, y, _, h] = rt.find_by_role("button", name).unwrap().rect;
+            rt.click_by_role("button", name);
+            let shown = rt.core_mut().take_popup().expect("a menu");
+            let at = shown.expect("its button").at;
+            assert_eq!(at, (x, y + h), "{name}, {when}");
+            rt.resolve_popup(None).unwrap();
+            rt.frame(0.1);
+        }
+    };
+    check(&mut rt, "without a tab");
+    rt.update(|s, tx| s.open(files[..1].to_vec(), tx));
+    frames(&mut rt);
+    check(&mut rt, "one tab");
+    rt.update(|s, tx| s.open(files.clone(), tx));
+    (0..8).for_each(|_| frames(&mut rt));
+    let first = rt.find_by_role("tab", "문서 이름 0.txt").unwrap().rect;
+    assert!(first[0] < 0.0, "the tabs are scrolled: {first:?}");
+    check(&mut rt, "many tabs");
+    rt.update(|s, tx| s.split(tx));
+    (0..8).for_each(|_| frames(&mut rt));
+    check(&mut rt, "two panes");
+}
+
+#[test]
+fn the_open_menu_uses_the_pane_that_was_active() {
+    let dir = TempDir::new("open menu");
+    let file = |name: String| {
+        let path = dir.0.join(name);
+        std::fs::write(&path, "가").unwrap();
+        path
+    };
+    let items = |rt: &Runtime<App>| -> Vec<(String, Option<String>)> {
+        let menu = rt.popup_menu().expect("a menu");
+        let items = menu.entries().iter().map(|e| match e {
+            PopupEntry::Item(i) => {
+                let hint = i.shortcut_hint_text().map(str::to_owned);
+                (i.title().to_owned(), hint)
+            }
+            _ => panic!("only items"),
+        });
+        items.collect()
+    };
+    let (mut rt, _rx) = begin(&dir.0.join("session.json"), Vec::new());
+    for (language, open, view, titles) in [
+        (
+            KOREAN,
+            "열기",
+            "보기",
+            ["파일 열기", "폴더 열기", "서버 폴더 열기"],
+        ),
+        (
+            ENGLISH,
+            "Open",
+            "View",
+            ["Open file", "Open folder", "Open server folder"],
+        ),
+        (
+            KOREAN,
+            "열기",
+            "보기",
+            ["파일 열기", "폴더 열기", "서버 폴더 열기"],
+        ),
+    ] {
+        choose_look(&mut rt, language);
+        for name in [open, view] {
+            assert!(super::tests::shows(&rt, &format!("{name} ▾")));
+        }
+        assert!(!super::tests::shows(&rt, "+"));
+        rt.click_by_role("button", open);
+        rt.frame(0.1);
+        let [file, folder, server] = titles.map(str::to_owned);
+        let hint = Some("Ctrl+O".to_owned());
+        assert_eq!(items(&rt), [(file, hint), (folder, None), (server, None)]);
+        rt.resolve_popup(None).unwrap();
+        rt.frame(0.1);
+    }
+    assert!(names(&rt.state).is_empty() && rt.state.folder.is_none());
+
+    let (first, folder) = (file("a.txt".into()), dir.0.join("폴더"));
+    std::fs::create_dir(&folder).unwrap();
+    rt.update(|s, tx| {
+        s.open(vec![Location::Local(folder.clone())], tx);
+        s.open(vec![Location::Local(first)], tx);
+        s.split(tx);
+    });
+    frames(&mut rt);
+    let tabs = |rt: &Runtime<App>| [0, 1].map(|half| rt.state.halves[half].tabs.len());
+    for (i, half) in [0, 1, 0, 1].into_iter().enumerate() {
+        // Press inside the document of the pane, then anywhere on the button.
+        let [_, open, _] = commands(&rt, "하나로 합치기");
+        click(&mut rt, [400.0, 800.0][half], 400.0);
+        assert_eq!(rt.state.half, half);
+        let x = [open[0] + 4.0, open[0] + open[2] - 4.0][i % 2];
+        let before = tabs(&rt);
+        click(&mut rt, x, open[1] + 14.0);
+        assert_eq!(items(&rt).len(), 3);
+        rt.resolve_popup(None).unwrap();
+        rt.frame(0.1);
+        assert_eq!((rt.state.half, tabs(&rt)), (half, before), "cancelled");
+        assert_eq!(
+            *rt.state.folder.as_ref().unwrap().root(),
+            Location::Local(folder.clone())
+        );
+
+        click(&mut rt, x, open[1] + 14.0);
+        rt.resolve_popup(Some(FILES)).unwrap();
+        rt.frame(0.1);
+        let chosen = Some(vec![file(format!("메뉴 {i}.txt"))]);
+        rt.resolve_file_dialog_files(chosen).unwrap();
+        rt.frame(0.1);
+        let mut expected = before;
+        expected[half] += 1;
+        assert_eq!((rt.state.half, tabs(&rt)), (half, expected));
+
+        press(&mut rt, Key::Command('o'));
+        let chosen = Some(vec![file(format!("단축키 {i}.txt"))]);
+        rt.resolve_file_dialog_files(chosen).unwrap();
+        rt.frame(0.1);
+        expected[half] += 1;
+        assert_eq!(tabs(&rt), expected);
+    }
 }
