@@ -8,6 +8,7 @@ use rune::Runtime;
 use super::tests::{begin, loaded, names, prose, until};
 use super::*;
 use crate::decode::tests::files;
+use crate::markdown::Rendered;
 use crate::render::tests::TempDir;
 
 /// Each heading, and the link to it.
@@ -92,6 +93,10 @@ fn heading(rt: &Runtime<App>, half: usize, name: &str) -> Option<f32> {
     let y = found[1] - top;
     // Positions far down in a document are rounded.
     (y > -1.0 && y + found[3] < height + 1.0).then_some(y)
+}
+
+fn document_in(rt: &mut Runtime<App>, id: u64) -> &mut Rendered {
+    rt.state.text_in(id).unwrap().rendered().unwrap()
 }
 
 /// Click the link in the first pane, and check that the heading reaches the top and stays there.
@@ -300,45 +305,52 @@ fn a_restored_place_does_not_undo_a_link() {
 
 #[test]
 fn a_heading_stays_in_place_while_images_above_load() {
+    const HEIGHT: f64 = 300.0;
     let dir = TempDir::new("heading images");
-    // Large images take longer to decode than the click takes.
+    let image = files::png(20, HEIGHT as u32);
     for i in 0..3 {
-        let image = files::png(1500, 3000 + i);
-        std::fs::write(dir.0.join(format!("{i}.png")), image).unwrap();
+        std::fs::write(dir.0.join(format!("{i}.png")), &image).unwrap();
     }
     let images = (0..3).map(|i| format!("글 {i}\n\n![그림]({i}.png)\n\n"));
     let start = format!("[제목](#제목)\n\n{}## 제목\n\n", images.collect::<String>());
+    // Open one document at a time. All tests share Rune's four image workers, and up to three of
+    // them wait here.
     for paragraphs in [5, 60] {
         let text = start.clone() + &format!("{}\n\n", prose(300)).repeat(paragraphs);
         let path = dir.0.join(format!("{paragraphs}.md"));
         std::fs::write(&path, text).unwrap();
         let store = path.with_extension("json");
         let (mut rt, rx) = begin(&store, vec![Location::Local(path)]);
-        let next = |rt: &mut Runtime<App>| {
+        let id = rt.state.here().shown().unwrap().id;
+        let images = |rt: &mut Runtime<App>| document_in(rt, id).loaded().1;
+        // The text has not arrived, so the document has not requested any image.
+        let hold = document_in(&mut rt, id).hold_images();
+        until(&mut rt, &rx, loaded);
+        assert_eq!(images(&mut rt), [None; 3], "{paragraphs}: requested");
+
+        follow(&mut rt, "제목", "제목");
+        let first = heading(&rt, 0, "제목").unwrap();
+        let above = offset(&rt, 0);
+        assert_eq!(images(&mut rt), [None; 3], "{paragraphs}: still loading");
+
+        drop(hold);
+        while images(&mut rt).contains(&None) {
             rx.recv_timeout(Duration::from_secs(20)).expect("a wake-up");
             rt.update(|s, tx| {
                 poll(s, 0.0, tx);
             });
             rt.frame(0.1);
-        };
-        while !loaded(&rt.state) {
-            next(&mut rt);
         }
-        rt.click_by_role("link", "제목");
-        rt.frame(0.1);
-        let first = heading(&rt, 0, "제목").expect("the heading");
-        let id = rt.state.here().shown().unwrap().id;
-        let is_ready = |rt: &mut Runtime<App>| {
-            let document = rt.state.text_in(id).unwrap().rendered().unwrap();
-            document.loaded().1.iter().all(Option::is_some)
-        };
-        while !is_ready(&mut rt) {
-            next(&mut rt);
-        }
+        assert_eq!(images(&mut rt), [Some(true); 3], "{paragraphs}: loaded");
+        // An image can be ready before its wake-up arrives.
+        rt.update(|_, _| {});
         rest(&mut rt);
         let last = heading(&rt, 0, "제목");
         let is_same = last.is_some_and(|y| (y - first).abs() < 1.0);
         assert!(is_same, "{paragraphs}: {first} -> {last:?}");
+        // Each image takes the place of a line of text, which is less than 30 points high.
+        let grown = offset(&rt, 0) - above;
+        assert!(grown > 3.0 * (HEIGHT - 30.0), "{paragraphs}: {grown}");
     }
 }
 

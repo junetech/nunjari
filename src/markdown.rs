@@ -11,6 +11,8 @@ use std::path::{Component, Path};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(test)]
+use std::sync::{Mutex, mpsc};
 
 use rune::{
     El, Image, ImageCache, ImageError, ImageId, ScrollAnchor, ScrollSpec, SelectedText,
@@ -34,6 +36,10 @@ const MOST_WITHOUT_LIST: usize = 32;
 /// Maximum number of candidate matches to compare per text element.
 const MOST_PLACES: usize = 100;
 
+/// The image requests of a document wait until a test drops the sender.
+#[cfg(test)]
+type Gate = Option<Arc<Mutex<mpsc::Receiver<()>>>>;
+
 pub struct Rendered {
     /// ID of the tab showing this document.
     id: u64,
@@ -54,6 +60,8 @@ pub struct Rendered {
     top: Option<ScrollAnchor>,
     /// Set until the blocks exist again and the view scrolls to `top`.
     returning: bool,
+    #[cfg(test)]
+    gate: Gate,
 }
 
 struct Held {
@@ -101,6 +109,8 @@ impl Rendered {
             scroll,
             top,
             returning: false,
+            #[cfg(test)]
+            gate: None,
         }
     }
 
@@ -139,6 +149,16 @@ impl Rendered {
             None => h.image.is_ready().then_some(true),
         };
         (self.connection, held.values().map(state).collect())
+    }
+
+    /// Hold back the images that this document requests from now on until the sender is dropped.
+    /// A test that panics drops it too.
+    #[cfg(test)]
+    #[must_use]
+    pub fn hold_images(&mut self) -> mpsc::Sender<()> {
+        let (sender, receiver) = mpsc::channel();
+        self.gate = Some(Arc::new(Mutex::new(receiver)));
+        sender
     }
 
     pub fn place(&self) -> Place {
@@ -272,6 +292,8 @@ impl Rendered {
         let folder = self.folder.clone();
         let pictures = self.preview.images.clone();
         let dark = k.dark;
+        #[cfg(test)]
+        let gate = self.gate.clone();
         let document = Markdown::new(self.preview.body(&text.body))
             .windowed(true)
             .selectable(true)
@@ -281,7 +303,14 @@ impl Rendered {
             .word_break(word_break)
             .images(move |source| {
                 match target(&folder, html::Picture::source(&pictures, source, dark)) {
-                    Target::File(at) => Some(load(&images, &mut held.borrow_mut(), at, connection)),
+                    Target::File(at) => Some(load(
+                        &images,
+                        &mut held.borrow_mut(),
+                        at,
+                        connection,
+                        #[cfg(test)]
+                        gate.clone(),
+                    )),
                     // Images from the web are not fetched.
                     _ => None,
                 }
@@ -569,6 +598,7 @@ fn load(
     held: &mut HashMap<ImageId, Held>,
     at: Location,
     connection: u64,
+    #[cfg(test)] gate: Gate,
 ) -> Image {
     let stamp = match &at {
         Location::Local(path) => source::stamp(path).ok(),
@@ -584,6 +614,8 @@ fn load(
         let is_cut_off = Arc::new(AtomicBool::new(false));
         let cut_off = is_cut_off.clone();
         let image = images.fetch_keyed(key, move |most| {
+            #[cfg(test)]
+            wait_at(&gate)?;
             let loaded = source::load(&at, None, Some(most as u64)).map_err(|failure| {
                 cut_off.store(failure.is_connection, Ordering::Release);
                 ImageError(failure.message)
@@ -601,6 +633,22 @@ fn load(
         }
     });
     held.image.clone()
+}
+
+/// Wait on the image worker until the test drops the sender. If the test hangs, the image fails
+/// after a time limit, and the worker is free again.
+#[cfg(test)]
+fn wait_at(gate: &Gate) -> Result<(), ImageError> {
+    let Some(gate) = gate else {
+        return Ok(());
+    };
+    let limit = std::time::Duration::from_secs(60);
+    match gate.lock().unwrap().recv_timeout(limit) {
+        Err(mpsc::RecvTimeoutError::Timeout) => {
+            Err(ImageError("The test held the image too long.".to_owned()))
+        }
+        _ => Ok(()),
+    }
 }
 
 fn target(folder: &Location, link: &str) -> Target {
