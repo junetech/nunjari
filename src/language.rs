@@ -5,7 +5,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use rune::Label;
-use rune_kit::diff::{DiffLabel, FileStatus};
+use rune_kit::diff::DiffLabel;
 
 /// The language setting.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -260,6 +260,8 @@ texts! {
     files() "파일", "Files";
     changed_files() "변경된 파일 목록", "Changed files";
     changed() "변경", "Changed";
+    repository(name: &str) "저장소: {name}", "Repository: {name}";
+    branch(name: &str) "브랜치: {name}", "Branch: {name}";
     refresh() "새로 고침", "Refresh";
     refresh_list() "목록 새로 고침", "Refresh list";
     close_folder() "폴더 닫기", "Close folder";
@@ -364,28 +366,12 @@ texts! {
     previous_change() "이전 변경", "Previous change";
     next() "다음", "Next";
     next_change() "다음 변경", "Next change";
-    untracked() "미추적", "Untracked";
-    conflict() "충돌", "Conflict";
-    modified() "수정", "Modified";
-    added() "추가", "Added";
-    deleted() "삭제", "Deleted";
-    renamed() "이름 변경", "Renamed";
-    copied() "복사", "Copied";
     git_not_started(problem: &str) "Git을 실행할 수 없습니다: {problem}", "Could not run Git: {problem}";
     git_failed() "Git 명령이 실패했습니다", "The Git command failed";
 }
 
-pub fn status(status: FileStatus) -> &'static str {
-    match status {
-        FileStatus::Modified => modified(),
-        FileStatus::Added => added(),
-        FileStatus::Deleted => deleted(),
-        FileStatus::Renamed => renamed(),
-        FileStatus::Copied => copied(),
-    }
-}
-
-/// Korean diff labels. Rune supplies the English labels.
+/// Korean diff labels. Rune supplies the English labels, and also the state of a file, which is
+/// always in English.
 pub fn diff_label(label: DiffLabel<'_>) -> Option<String> {
     if !is_korean() {
         return None;
@@ -399,7 +385,6 @@ pub fn diff_label(label: DiffLabel<'_>) -> Option<String> {
         DiffLabel::ShowMoreLinesBelow(n) => format!("아래로 {n}줄 펼치기"),
         DiffLabel::ExpandFile => "파일 펼치기".into(),
         DiffLabel::CollapseFile => "파일 접기".into(),
-        DiffLabel::FileStatus(of) => status(of).into(),
         DiffLabel::BinaryFile => "바이너리 파일의 내용은 표시하지 않습니다.".into(),
         DiffLabel::MovedWithoutChanges => "내용은 그대로이고 경로만 바뀌었습니다.".into(),
         DiffLabel::ModeChanged => "파일 모드가 변경됐습니다.".into(),

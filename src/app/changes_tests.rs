@@ -1,0 +1,312 @@
+//! The list of changed files.
+
+use std::path::Path;
+use std::sync::mpsc::Receiver;
+
+use rune::Runtime;
+
+use super::tests::{begin, choose_look, compare, git, names, open_changes, wait_for};
+use super::*;
+use crate::render::tests::TempDir;
+use crate::server_tests::Server;
+
+const KOREAN: &str = "language ko";
+const ENGLISH: &str = "language en";
+
+fn frames(rt: &mut Runtime<App>) {
+    for _ in 0..4 {
+        rt.frame(0.1);
+    }
+}
+
+/// Repository, branch, and their tooltips above the list. Check that neither is a control.
+fn heading(rt: &Runtime<App>) -> [(String, Option<String>); 2] {
+    let inside = |path: &str| path.split('/').any(|key| key == "heading");
+    let elements = rt.elements().into_iter().filter(|e| inside(&e.path));
+    let elements: Vec<_> = elements.collect();
+    assert!(elements.iter().all(|e| !e.focusable && e.role != "button"));
+    let texts = elements.into_iter().filter(|e| e.text.is_some());
+    let texts: Vec<_> = texts.map(|e| (e.text.unwrap(), e.help)).collect();
+    texts.try_into().expect("two names")
+}
+
+fn branch(rt: &Runtime<App>) -> String {
+    heading(rt)[1].0.clone()
+}
+
+/// Wait until the list shows this branch.
+fn wait_for_branch(rt: &mut Runtime<App>, name: &str) -> bool {
+    let name = name.to_owned();
+    wait_for(rt, 10.0, |c| !c.waiting() && c.branch() == name)
+}
+
+/// Read the changes again. Return whether the window must be drawn.
+fn read_again(rt: &mut Runtime<App>, rx: &Receiver<()>) -> bool {
+    rt.update(|s, _| s.changes_mut().unwrap().refresh());
+    let mut changed = false;
+    while rt.state.changes().unwrap().waiting() {
+        rx.recv_timeout(std::time::Duration::from_secs(20)).unwrap();
+        rt.update(|s, tx| changed |= s.changes_mut().unwrap().poll(tx));
+    }
+    frames(rt);
+    changed
+}
+
+fn write(dir: &Path, name: &str, text: &str) {
+    std::fs::write(dir.join(name), text).unwrap();
+}
+
+/// A repository with one commit and one changed file with many changes.
+fn repository(root: &Path) {
+    std::fs::create_dir_all(root).unwrap();
+    git(root, &["init", "-q", "-b", "main"]);
+    let body = |mark: &str| -> String {
+        let line = |i: usize| match i % 50 {
+            25 => format!("{mark} {i}\n"),
+            _ => format!("줄 {i}\n"),
+        };
+        (0..1000).map(line).collect()
+    };
+    write(root, "a.txt", &body("옛"));
+    git(root, &["add", "-A"]);
+    git(root, &["commit", "-qm", "a"]);
+    write(root, "a.txt", &body("새"));
+}
+
+#[test]
+fn the_list_names_the_repository_and_the_branch() {
+    let dir = TempDir::new("heading");
+    let root = dir.0.join("저장소 1");
+    let folder = root.join("절 1");
+    std::fs::create_dir_all(&folder).unwrap();
+    // Before the first commit, without any files, from a folder below the top.
+    git(&root, &["init", "-q", "-b", "기능/첫-커밋"]);
+    let (mut rt, rx) = open_changes(&folder);
+    assert_eq!(rt.state.changes().unwrap().len(), 0);
+    let [(name, path), (at, _)] = heading(&rt);
+    assert_eq!((name.as_str(), at.as_str()), ("저장소 1", "기능/첫-커밋"));
+    // Git resolves short names and links in the path.
+    let path = std::fs::canonicalize(path.expect("the whole path")).unwrap();
+    assert_eq!(path, std::fs::canonicalize(&root).unwrap());
+    let named = |rt: &Runtime<App>, name: &str| {
+        let mut all = rt.elements().into_iter();
+        all.any(|e| e.accessible_name.as_deref() == Some(name))
+    };
+    assert!(named(&rt, "저장소: 저장소 1") && named(&rt, "브랜치: 기능/첫-커밋"));
+    choose_look(&mut rt, ENGLISH);
+    assert!(named(&rt, "Repository: 저장소 1") && named(&rt, "Branch: 기능/첫-커밋"));
+    choose_look(&mut rt, KOREAN);
+    assert_eq!(rt.state.title, "");
+
+    let read = |rt: &mut Runtime<App>, rx: &Receiver<()>| {
+        rt.update(|s, _| s.changes_mut().unwrap().refresh());
+        compare(rt, rx);
+        branch(rt)
+    };
+    for i in 0..100 {
+        write(&root, &format!("{i}.txt"), "a\n");
+    }
+    git(&root, &["add", "-A"]);
+    git(&root, &["commit", "-qm", "a"]);
+    git(&root, &["switch", "-q", "--detach"]);
+    let id = std::fs::read_to_string(root.join(".git/HEAD")).unwrap();
+    assert_eq!(read(&mut rt, &rx), format!("HEAD ({})", &id[..7]));
+
+    // A long name is cut, and the tooltip has all of it.
+    let long = format!("feature/{}", "아주-긴-이름-".repeat(12));
+    git(&root, &["switch", "-qc", &long]);
+    for i in 0..100 {
+        write(&root, &format!("{i}.txt"), "b\n");
+    }
+    assert_eq!(read(&mut rt, &rx), long);
+    assert_eq!(heading(&rt)[1].1.as_deref(), Some(long.as_str()));
+    let place = |rt: &Runtime<App>| {
+        let mut all = rt.elements().into_iter();
+        let found = all.find(|e| e.text.as_deref() == Some(long.as_str()));
+        let found = found.unwrap();
+        assert!(found.text_cut, "{:?}", found.rect);
+        // The cut text can be a little narrower than its place.
+        assert!(found.rect[0] + found.rect[2] <= SIDE, "{:?}", found.rect);
+        [found.rect[0], found.rect[1]]
+    };
+    let before = place(&rt);
+    // The names stay in place while the list scrolls.
+    let first = |rt: &Runtime<App>| rt.find_by_role("button", "Modified 0.txt").is_ok();
+    assert!(first(&rt));
+    rt.wheel(100.0, 500.0, -1500.0);
+    for _ in 0..20 {
+        rt.frame(0.1);
+    }
+    assert!(!first(&rt), "the list has scrolled");
+    assert_eq!(place(&rt), before);
+}
+
+#[test]
+fn another_branch_with_the_same_files_is_noticed() {
+    let dir = TempDir::new("same files");
+    repository(&dir.0);
+    let (mut rt, rx) = open_changes(&dir.0);
+    let read = |rt: &mut Runtime<App>| read_again(rt, &rx);
+    assert!(!read(&mut rt));
+    let revision = rt.state.changes().unwrap().revision();
+    git(&dir.0, &["switch", "-qc", "topic/a"]);
+    assert!(read(&mut rt));
+    assert!(!read(&mut rt));
+    frames(&mut rt);
+    assert_eq!(branch(&rt), "topic/a");
+    assert_eq!(rt.state.changes().unwrap().revision(), revision);
+
+    // Without a request from the user.
+    rt.poll = Some(poll);
+    assert!(wait_for(&mut rt, 5.0, |c| c.is_watched() && !c.waiting()));
+    assert!(!wait_for(&mut rt, 1.5, |_| false));
+    let requests = |rt: &Runtime<App>| rt.state.changes().unwrap().requests();
+    let before = requests(&rt);
+    git(&dir.0, &["switch", "-q", "main"]);
+    assert!(wait_for_branch(&mut rt, "main"));
+    assert_eq!(branch(&rt), "main");
+    git(&dir.0, &["branch", "-qm", "main", "trunk"]);
+    assert!(wait_for_branch(&mut rt, "trunk"));
+    // Git runs once for each change and not again.
+    assert!(!wait_for(&mut rt, 2.0, |_| false));
+    let reads = requests(&rt) - before;
+    assert!((2..=3).contains(&reads), "{reads}");
+}
+
+#[test]
+#[ignore = "needs a server"]
+fn a_server_repository_has_its_name_branch_and_host() {
+    let server = Server::new();
+    server.run(
+        "mkdir -p '저장소 1/절 1'; cd '저장소 1'; git init -q -b 기능/첫-커밋 .
+        git config user.name t; git config user.email t@example.com
+        git config commit.gpgsign false",
+    );
+    let dir = TempDir::new("server heading");
+    let store = dir.0.join("session.json");
+    let (mut rt, rx) = begin(&store, vec![server.at("저장소 1/절 1")]);
+    rt.update(|s, tx| s.show_changes(tx));
+    compare(&mut rt, &rx);
+    let [(name, path), (at, _)] = heading(&rt);
+    assert_eq!((name.as_str(), at.as_str()), ("저장소 1", "기능/첫-커밋"));
+    let whole = format!("{}:{}/저장소 1", server.host, server.folder);
+    assert_eq!(path.as_deref(), Some(whole.as_str()));
+
+    rt.poll = Some(poll);
+    let run = |script: &str| server.run(&format!("cd '저장소 1'; {script}"));
+    run("echo a > 절\\ 1/a.txt; git add -A; git commit -qm a; echo b > 절\\ 1/a.txt");
+    assert!(wait_for(&mut rt, 20.0, |c| c.diff_files() == 1 && !c.waiting()));
+    assert!(!wait_for(&mut rt, 7.0, |_| false));
+    let requests = |rt: &Runtime<App>| rt.state.changes().unwrap().requests();
+    let before = requests(&rt);
+    // The files stay the same.
+    run("git switch -qc main");
+    assert!(wait_for_branch(&mut rt, "main"));
+    assert_eq!(branch(&rt), "main");
+    let id = run("git switch -q --detach; git rev-parse HEAD");
+    assert!(wait_for_branch(&mut rt, &format!("HEAD ({})", &id[..7])));
+    assert!(!wait_for(&mut rt, 7.0, |_| false));
+    let reads = requests(&rt) - before;
+    assert!((2..=4).contains(&reads), "{reads}");
+}
+
+#[test]
+fn states_are_the_same_letters_in_both_languages() {
+    let dir = TempDir::new("states");
+    let root = &dir.0;
+    git(root, &["init", "-q", "-b", "main"]);
+    // Git looks for copies only with this setting.
+    git(root, &["config", "diff.renames", "copies"]);
+    std::fs::create_dir(root.join("절")).unwrap();
+    let text = |name: &str| (0..50).map(|i| format!("{name} {i}\n")).collect::<String>();
+    for name in ["절/m.txt", "d.txt", "r.txt", "c.txt", "x.txt"] {
+        write(root, name, &text(name));
+    }
+    git(root, &["add", "-A"]);
+    git(root, &["commit", "-qm", "a"]);
+    git(root, &["switch", "-qc", "b"]);
+    write(root, "x.txt", "b\n");
+    git(root, &["commit", "-qam", "b"]);
+    git(root, &["switch", "-q", "main"]);
+    write(root, "x.txt", "c\n");
+    git(root, &["commit", "-qam", "c"]);
+    let merge = std::process::Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+        .args(["merge", "-q", "b"])
+        .output();
+    assert!(!merge.unwrap().status.success(), "a conflict");
+    write(root, "절/m.txt", &(text("절/m.txt") + "더\n"));
+    std::fs::remove_file(root.join("d.txt")).unwrap();
+    git(root, &["mv", "r.txt", "r2.txt"]);
+    write(root, "c.txt", &(text("c.txt") + "더\n"));
+    write(root, "c2.txt", &text("c.txt"));
+    write(root, "a.txt", "a\n");
+    git(root, &["add", "a.txt", "c.txt", "c2.txt"]);
+    write(root, "u.txt", "u\n");
+
+    let (mut rt, rx) = open_changes(root);
+    let expected = [
+        ("A", "Added", "a.txt"),
+        ("M", "Modified", "c.txt"),
+        ("C", "Copied", "c2.txt"),
+        ("D", "Deleted", "d.txt"),
+        ("R", "Renamed", "r2.txt"),
+        ("!", "Conflict", "x.txt"),
+        ("M", "Modified", "절/m.txt"),
+        ("U", "Untracked", "u.txt"),
+    ];
+    let mut seen = Vec::new();
+    for theme in [Theme::Dark, Theme::Light] {
+        let k = Kit::neutral(theme == Theme::Dark);
+        choose_look(&mut rt, theme.id());
+        for language in [KOREAN, ENGLISH] {
+            choose_look(&mut rt, language);
+            let all = rt.elements();
+            let rows = all.iter().filter(|e| e.role == "button");
+            let rows = rows.filter(|e| {
+                expected
+                    .iter()
+                    .any(|(_, state, path)| e.label.as_deref() == Some(&format!("{state} {path}")))
+            });
+            let rows: Vec<_> = rows.collect();
+            assert_eq!(rows.len(), expected.len());
+            let mut starts = Vec::new();
+            for (row, (letter, state, path)) in rows.into_iter().zip(expected) {
+                assert_eq!(row.label.as_deref(), Some(&*format!("{state} {path}")));
+                let inside = format!("{}/", row.path);
+                let texts = all.iter().filter(|e| e.path.starts_with(&inside));
+                let texts: Vec<_> = texts.filter(|e| e.text.is_some()).collect();
+                let (folder, name) = path.rsplit_once('/').unwrap_or(("", path));
+                let shown = |i: usize| texts[i].text.as_deref().unwrap();
+                assert_eq!((shown(0), shown(1)), (letter, name));
+                assert_eq!(texts[0].text_color, texts[1].text_color, "{path}");
+                assert_ne!(texts[1].text_color, Some(k.c.text_base), "{path}");
+                if !folder.is_empty() {
+                    assert_eq!(shown(2), folder);
+                    assert_eq!(texts[2].text_color, Some(k.c.text_muted));
+                }
+                // The letter stays in its column.
+                assert!(texts[0].rect[0] + texts[0].rect[2] <= texts[1].rect[0]);
+                starts.push(texts[1].rect[0]);
+                seen.push((theme == Theme::Dark, letter, texts[0].text_color));
+            }
+            assert!(starts.iter().all(|x| *x == starts[0]), "{starts:?}");
+            // The header of the file in the diff.
+            assert!(all.iter().any(|e| e.text.as_deref() == Some("Added")));
+        }
+    }
+    let half = seen.len() / 2;
+    assert_ne!(seen[0].2, seen[half].2, "the themes have different colors");
+
+    // Resolving the conflict changes only the state.
+    git(root, &["add", "x.txt"]);
+    assert!(read_again(&mut rt, &rx));
+    assert!(!read_again(&mut rt, &rx));
+    rt.click_by_role("button", "Modified x.txt");
+    // A file without a diff still opens in a tab.
+    rt.click_by_role("button", "Untracked u.txt");
+    rt.frame(0.1);
+    assert!(names(&rt.state).contains(&"u.txt".to_owned()));
+}

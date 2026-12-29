@@ -1,6 +1,8 @@
 //! A window contains a file list and one or two tabbed panes.
 
 #[cfg(test)]
+mod changes_tests;
+#[cfg(test)]
 mod drag_tests;
 #[cfg(test)]
 mod filter_tests;
@@ -29,7 +31,7 @@ use rune_kit::diff::DiffState;
 use rune_kit::{Kit, math};
 
 use crate::about;
-use crate::changes::{Changes, Item, Other};
+use crate::changes::{Changes, Item};
 use crate::choice::{self, Choice};
 use crate::editor;
 use crate::files::{Files, filter_button};
@@ -58,6 +60,8 @@ const SIZE: (f32, f32) = (900.0, 1000.0);
 pub const BAR: f32 = 40.0;
 const SIDE: f32 = 260.0;
 pub const ROW: f32 = 26.0;
+/// Width of the column for icons and state letters in the list of changed files.
+pub const MARK: f32 = 16.0;
 
 /// The list of files on the left.
 const TREE: &str = "side";
@@ -1976,13 +1980,13 @@ fn side(s: &App, folder: &Folder, k: &Kit, dark: bool) -> El {
                 c.len(),
                 ROW,
                 |s: &App, i| match s.changes().and_then(|c| c.item(i)) {
-                    Some(Item::File(f)) => format!("change:{}", f.path()).into(),
+                    Some(Item::File(f, _)) => format!("change:{}", f.path()).into(),
                     Some(Item::Other(_, path)) => format!("change:{path}").into(),
                     None => "".into(),
                 },
                 move |s: &App, i| changed_file(s, i, &Kit::neutral(dark)),
             )
-            .virtual_rows_version(("changed", c.revision(), dark, language::is_korean())),
+            .virtual_rows_version(("changed", c.revision(), dark)),
         None => rows
             .key("files")
             .virtual_rows(
@@ -2032,7 +2036,8 @@ fn side(s: &App, folder: &Folder, k: &Kit, dark: bool) -> El {
                 .child(text(message.to_owned()).color(k.c.text_muted)),
         );
     }
-    side.child(scroll_bar(viewport, k))
+    side.children(changes.and_then(|c| c.heading(k)))
+        .child(scroll_bar(viewport, k))
 }
 
 fn file(s: &App, i: usize, k: &Kit) -> El {
@@ -2085,10 +2090,10 @@ fn changed_file(s: &App, i: usize, k: &Kit) -> El {
     let Some(item) = s.changes().and_then(|c| c.item(i)) else {
         return el();
     };
-    let (mark, path, compared) = match item {
-        Item::File(f) => (language::status(f.status), f.path(), true),
-        Item::Other(Other::Untracked, path) => (language::untracked(), path, false),
-        Item::Other(Other::Conflict, path) => (language::conflict(), path, false),
+    let (mark, state, color) = item.state(k);
+    let (path, compared) = match item {
+        Item::File(f, _) => (f.path(), true),
+        Item::Other(_, path) => (path, false),
     };
     let (folder, name) = path.rsplit_once('/').unwrap_or(("", path));
     let target = path.to_owned();
@@ -2099,7 +2104,7 @@ fn changed_file(s: &App, i: usize, k: &Kit) -> El {
         .gap(8.0)
         .items_center()
         .role("button")
-        .label(format!("{mark} {path}"))
+        .label(format!("{state} {path}"))
         .focusable(true)
         .on_press(move |s: &mut App, tx: &mut Tx| {
             if compared {
@@ -2114,10 +2119,11 @@ fn changed_file(s: &App, i: usize, k: &Kit) -> El {
         })
         .child(
             col()
-                .w(64.0)
-                .child(text(mark).nowrap().color(k.c.text_muted)),
+                .w(MARK)
+                .items_center()
+                .child(text(mark).nowrap().color(color)),
         )
-        .child(text(name.to_owned()).nowrap().color(k.c.text_base))
+        .child(text(name.to_owned()).nowrap().color(color))
         .child(text(folder.to_owned()).nowrap().color(k.c.text_muted))
 }
 
@@ -4049,7 +4055,7 @@ pub mod tests {
         rt.update(|s, _| count = s.changes().unwrap().len());
         assert_eq!(count, 3);
 
-        rt.click_by_role("button", "수정 b.txt");
+        rt.click_by_role("button", "Modified b.txt");
         for _ in 0..3 {
             rt.frame(0.1);
         }
@@ -4088,7 +4094,7 @@ pub mod tests {
         }
 
         // A file without a diff opens in a tab, and the list stays.
-        rt.click_by_role("button", "미추적 추가.txt");
+        rt.click_by_role("button", "Untracked 추가.txt");
         rt.frame(0.1);
         rt.update(|s, _| {
             assert_eq!(

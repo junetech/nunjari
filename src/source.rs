@@ -88,6 +88,14 @@ impl Location {
         }
     }
 
+    /// The path as text, after the server name if it is on a server.
+    pub fn full(&self) -> String {
+        match self {
+            Location::Local(_) => self.path(),
+            Location::Remote { host, path } => format!("{host}:{path}"),
+        }
+    }
+
     /// The last part of the path.
     pub fn name(&self) -> String {
         let name = match self {

@@ -9,15 +9,18 @@ use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{Receiver, Sender, channel};
 
-use rune::{El, Key, KeyEvent, ScrollAnchor, SelectedText, TextSelection, Tx, col, row, text};
+use rune::{
+    Color, El, Icon, Key, KeyEvent, ScrollAnchor, SelectedText, TextSelection, Tx, col, icon, row,
+    rule, text,
+};
 use rune_kit::diff::{
-    DiffLine, DiffMode, DiffRowKind, DiffState, DiffView, EXPAND_STEP, Expand, FileDiff, LineKind,
-    LineRange, LineRef, Side, parse, parse_folded,
+    DiffLine, DiffMode, DiffRowKind, DiffState, DiffView, EXPAND_STEP, Expand, FileDiff,
+    FileStatus, LineKind, LineRange, LineRef, Side, parse, parse_folded,
 };
 use rune_kit::headless::diff::word_diff_ranges;
-use rune_kit::{Kit, SegmentedControl};
+use rune_kit::{Kit, SegmentedControl, TextRole};
 
-use crate::app::{App, Wake, bar, button, sizes};
+use crate::app::{App, MARK, ROW, Wake, bar, button, sizes};
 use crate::language;
 use crate::look::{scroll_style, sized};
 use crate::reference;
@@ -41,6 +44,18 @@ const KEY: &str = "changes";
 /// Row list in `DiffView` and maximum number of rows to inspect.
 const ROWS: &str = "diff/scroll-scroll-area/scroll/rows";
 const MOST_ROWS: usize = 200;
+
+/// Match the shape and stroke width of Rune icons. Rune has neither of these icons.
+static REPOSITORY: Icon = Icon {
+    name: "repository",
+    view: 16.0,
+    body: r#"<path d="M3.5 12.5V3.5A2 2 0 0 1 5.5 1.5H12.5V14.5H5.5A2 2 0 0 1 3.5 12.5A2 2 0 0 1 5.5 10.5H12.5" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"/>"#,
+};
+static BRANCH: Icon = Icon {
+    name: "branch",
+    view: 16.0,
+    body: r#"<circle cx="4.5" cy="3.5" r="2" stroke="currentColor"/><circle cx="4.5" cy="12.5" r="2" stroke="currentColor"/><circle cx="11.5" cy="5.5" r="2" stroke="currentColor"/><path d="M4.5 5.5V10.5M11.5 7.5C11.5 9.5 4.5 8 4.5 10.5" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"/>"#,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Scope {
@@ -80,8 +95,12 @@ struct Report {
     top: Location,
     /// The Git directory of the worktree, on the same computer.
     git_dir: String,
+    /// Name of the branch, or the start of the commit hash if no branch is checked out.
+    branch: String,
     files: Vec<FileDiff>,
     others: Vec<(Other, String)>,
+    /// Files in the diff that have a conflict.
+    conflicts: HashSet<String>,
     /// Ignored paths in a local worktree. On a server, the script queries Git.
     ignored: HashSet<PathBuf>,
     /// File indices and contents for files with expanded context between changes.
@@ -90,15 +109,38 @@ struct Report {
 
 enum Message {
     /// Request ID and the result of the Git query.
-    Report(u64, Result<Report, String>),
+    Report(u64, Box<Result<Report, String>>),
     /// File index and optional contents after the change.
     Text(usize, Option<String>),
 }
 
 /// A row of the file list.
 pub enum Item<'a> {
-    File(&'a FileDiff),
+    /// A file in the diff, and whether it has a conflict.
+    File(&'a FileDiff, bool),
     Other(Other, &'a str),
+}
+
+impl Item<'_> {
+    /// Letter, name, and color of the file's state. The letters and names stay in English.
+    pub fn state(&self, k: &Kit) -> (&'static str, &'static str, Color) {
+        let status = match self {
+            Item::File(_, true) | Item::Other(Other::Conflict, _) => {
+                return ("!", "Conflict", k.role_color(TextRole::Error));
+            }
+            Item::Other(Other::Untracked, _) => {
+                return ("U", "Untracked", k.role_color(TextRole::Added));
+            }
+            Item::File(file, false) => file.status,
+        };
+        match status {
+            FileStatus::Modified => ("M", "Modified", k.c.warning.fg),
+            FileStatus::Added => ("A", "Added", k.role_color(TextRole::Added)),
+            FileStatus::Deleted => ("D", "Deleted", k.role_color(TextRole::Removed)),
+            FileStatus::Renamed => ("R", "Renamed", k.c.info.fg),
+            FileStatus::Copied => ("C", "Copied", k.c.info.fg),
+        }
+    }
 }
 
 /// Identify a row across diff updates. A deleted line and the line beside it have different text.
@@ -133,6 +175,7 @@ pub struct Changes {
     wide: bool,
     top: Location,
     git_dir: String,
+    branch: String,
     ignored: HashSet<PathBuf>,
     /// Notices changes while the diff or the list of files is on screen.
     tree: Option<Worktree>,
@@ -140,6 +183,7 @@ pub struct Changes {
     off: bool,
     state: DiffState,
     others: Vec<(Other, String)>,
+    conflicts: HashSet<String>,
     /// Why the diff is empty or possibly out of date.
     message: Option<String>,
     loaded: bool,
@@ -174,6 +218,7 @@ impl Changes {
         let mut changes = Changes {
             top: root.clone(),
             git_dir: String::new(),
+            branch: String::new(),
             ignored: HashSet::new(),
             tree: None,
             off: false,
@@ -184,6 +229,7 @@ impl Changes {
             wide: false,
             state,
             others: Vec::new(),
+            conflicts: HashSet::new(),
             message: Some(language::reading_changes().to_owned()),
             loaded: false,
             stepped: None,
@@ -215,7 +261,7 @@ impl Changes {
     pub fn item(&self, i: usize) -> Option<Item<'_>> {
         let files = self.state.files();
         match files.get(i) {
-            Some(f) => Some(Item::File(f)),
+            Some(f) => Some(Item::File(f, self.conflicts.contains(f.path()))),
             None => self
                 .others
                 .get(i - files.len())
@@ -390,7 +436,7 @@ impl Changes {
         let files = self.state.files().iter().enumerate();
         let open = files.filter(|(i, _)| self.state.attached_text(*i).is_some());
         let open: Vec<String> = open.map(|(_, f)| f.path().to_owned()).collect();
-        if !self.spawn(move || Message::Report(n, read(&root, scope, &open))) {
+        if !self.spawn(move || Message::Report(n, Box::new(read(&root, scope, &open)))) {
             self.answered = n;
         }
     }
@@ -454,7 +500,7 @@ impl Changes {
             match message {
                 Message::Report(n, report) if n == self.request => {
                     self.answered = n;
-                    changed |= self.take(report, tx);
+                    changed |= self.take(*report, tx);
                 }
                 // Ignore stale responses.
                 Message::Report(..) => {}
@@ -495,23 +541,29 @@ impl Changes {
             self.top = report.top.clone();
             self.git_dir = report.git_dir.clone();
         }
+        // Another branch can have the same files.
+        let switched = self.branch != report.branch;
+        self.branch = std::mem::take(&mut report.branch);
         self.ignored = std::mem::take(&mut report.ignored);
         if let Some(tree) = &self.tree {
             tree.set_ignored(self.ignored.clone());
         }
-        let same = self.loaded && self.message.is_none() && self.others == report.others;
+        let same = self.loaded
+            && self.message.is_none()
+            && (&self.others, &self.conflicts) == (&report.others, &report.conflicts);
         self.loaded = true;
         self.message = None;
         if self.state.files() == report.files {
             self.compared = report.scope;
             self.others = report.others;
+            self.conflicts = report.conflicts;
             self.revision += u64::from(!same);
-            return !same;
+            return !same || switched;
         }
         if self.fetching > 0 {
             // The answer is about the files on screen.
             self.again = true;
-            return !same;
+            return !same || switched;
         }
         self.arrived = Some(report);
         // The selection is not available when the positions are.
@@ -588,6 +640,7 @@ impl Changes {
 
         self.compared = report.scope;
         self.others = report.others;
+        self.conflicts = report.conflicts;
         self.revision += 1;
         self.state.set_files(report.files);
         for path in collapsed {
@@ -822,6 +875,11 @@ impl Changes {
     }
 
     #[cfg(test)]
+    pub fn branch(&self) -> &str {
+        &self.branch
+    }
+
+    #[cfg(test)]
     pub fn is_watched(&self) -> bool {
         self.tree.is_some() && !self.off
     }
@@ -979,6 +1037,35 @@ impl Changes {
             _ => return self.state.key(key, tx),
         }
         true
+    }
+
+    /// Names of the repository and the branch, above the list of changed files. They are not
+    /// controls. `None` until Git answers.
+    pub fn heading(&self, k: &Kit) -> Option<El> {
+        let line = |sign, label: String, name: El| {
+            let sign = icon(sign, 16.0).color(k.c.text_muted);
+            row()
+                .w_full()
+                .h(ROW)
+                .px(8.0)
+                .gap(8.0)
+                .items_center()
+                .role("group")
+                .label(label)
+                .child(col().w(MARK).items_center().child(sign))
+                .child(name.truncate().color(k.c.text_base))
+        };
+        let (top, name) = (self.top()?, self.top.name());
+        let repository = language::repository(&name);
+        let branch = language::branch(&self.branch);
+        let name = text(name).help(top.full());
+        let head = text(self.branch.clone()).help_when_truncated(self.branch.clone());
+        let lines = col()
+            .key("heading")
+            .w_full()
+            .child(line(&REPOSITORY, repository, name))
+            .child(line(&BRANCH, branch, head));
+        Some(lines.child(rule(1.0, k.c.border_muted)))
     }
 
     pub fn view(&self, id: u64, s: &App, k: &Kit) -> El {
@@ -1233,6 +1320,7 @@ fn diff(at: &Location, scope: Scope, more: &[&str]) -> Result<String, String> {
 struct Status {
     /// There is no commit yet.
     initial: bool,
+    branch: String,
     others: Vec<(Other, String)>,
     ignored: HashSet<PathBuf>,
 }
@@ -1240,10 +1328,17 @@ struct Status {
 /// Reads `git status --porcelain=v2 --branch -z`.
 fn status(output: &str) -> Status {
     let mut status = Status::default();
+    let mut commit = "";
     let mut entries = output.split('\0');
     while let Some(entry) = entries.next() {
-        if entry == "# branch.oid (initial)" {
-            status.initial = true;
+        if let Some(id) = entry.strip_prefix("# branch.oid ") {
+            status.initial = id == "(initial)";
+            commit = id;
+        } else if let Some(name) = entry.strip_prefix("# branch.head ") {
+            status.branch = match name {
+                "(detached)" => format!("HEAD ({})", commit.get(..7).unwrap_or(commit)),
+                name => name.to_owned(),
+            };
         } else if let Some(path) = entry.strip_prefix("? ") {
             status.others.push((Other::Untracked, path.to_owned()));
         } else if let Some(path) = entry.strip_prefix("! ") {
@@ -1302,10 +1397,16 @@ fn read(at: &Location, scope: Scope, open: &[String]) -> Result<Report, String> 
     };
     let mut files = parse(&patch);
     mark_words(&mut files);
-    let mut others = status.others;
+    let (mut others, mut conflicts) = (status.others, HashSet::new());
     others.retain(|(other, path)| match other {
         Other::Untracked => scope != Scope::Staged,
-        Other::Conflict => !files.iter().any(|f| f.path() == path),
+        Other::Conflict => {
+            let compared = files.iter().any(|f| f.path() == path);
+            if compared {
+                conflicts.insert(path.clone());
+            }
+            !compared
+        }
     });
     let open: Vec<usize> = (0..files.len())
         .filter(|&i| open.iter().any(|p| p == files[i].path()))
@@ -1318,8 +1419,10 @@ fn read(at: &Location, scope: Scope, open: &[String]) -> Result<Report, String> 
         scope,
         top,
         git_dir,
+        branch: status.branch,
         files,
         others,
+        conflicts,
         ignored: status.ignored,
         texts,
     })
@@ -1485,6 +1588,11 @@ pub mod tests {
         let untracked = (Other::Untracked, "추적 안 함.txt".to_owned());
         let conflict = (Other::Conflict, "충돌.txt".to_owned());
         assert_eq!(all.others, std::slice::from_ref(&untracked));
+        assert_eq!(all.conflicts, HashSet::from(["충돌.txt".to_owned()]));
+        assert_eq!(
+            (all.top.name(), all.branch.as_str()),
+            (at(&dir.0).name(), "main")
+        );
 
         // Check that the displayed diff reproduces the Git output except for the hashes.
         let shown: String = all.files.iter().map(FileDiff::patch).collect();
@@ -1503,6 +1611,7 @@ pub mod tests {
             ]
         );
         assert_eq!(staged.others, std::slice::from_ref(&conflict));
+        assert!(staged.conflicts.is_empty());
 
         let unstaged = read(&at(&dir.0), Scope::Unstaged, &[]).unwrap();
         assert_eq!(
@@ -1525,6 +1634,32 @@ pub mod tests {
         let others = report.others.into_iter().map(|(_, p)| p).collect();
         let text = whole_text(at, Scope::All, report.files.last().unwrap());
         (files, others, text)
+    }
+
+    /// The contrast of body text in WCAG 2.1 is 4.5:1.
+    #[test]
+    fn states_are_readable_in_both_themes() {
+        let patch = "diff --git a/m b/m\nindex 1..2 100644\nBinary files a/m and b/m differ\n\
+             diff --git a/a b/a\nnew file mode 100644\nindex 0..1\n\
+             diff --git a/d b/d\ndeleted file mode 100644\nindex 1..0\n\
+             diff --git a/x b/r\nsimilarity index 100%\nrename from x\nrename to r\n\
+             diff --git a/x b/c\nsimilarity index 100%\ncopy from x\ncopy to c\n";
+        let files = parse(patch);
+        let compared = files.iter().map(|f| Item::File(f, false));
+        let others = [Other::Untracked, Other::Conflict].map(|o| Item::Other(o, ""));
+        let items: Vec<Item> = compared.chain(others).collect();
+        for dark in [false, true] {
+            let k = Kit::neutral(dark);
+            let letters: String = items.iter().map(|i| i.state(&k).0).collect();
+            assert_eq!(letters, "MADRCU!");
+            assert_eq!(Item::File(&files[0], true).state(&k).1, "Conflict");
+            for item in &items {
+                let (letter, _, color) = item.state(&k);
+                let (a, b) = (color.luminance() + 0.05, k.c.page.luminance() + 0.05);
+                let contrast = a.max(b) / a.min(b);
+                assert!(contrast >= 4.5, "dark: {dark}, {letter}: {contrast:.2}");
+            }
+        }
     }
 
     #[test]
