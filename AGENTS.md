@@ -1,4 +1,44 @@
-# Nunjari 문서 작성 지침
+# Nunjari 개발 및 문서 작성 지침
+
+## 개발 절차
+
+`junetech/nunjari`의 `main`에는 소유자도 직접 푸시할 수 없습니다.
+문서만 고칠 때도 작업 브랜치에서 풀 리퀘스트(PR)를 만들어 병합합니다.
+필수 승인 수는 0명이므로 작성자가 직접 검토하고 병합할 수 있습니다.
+에이전트는 사용자가 요청한 범위에서만 커밋, 푸시, PR 생성과 병합을 합니다.
+
+1. `git status -sb`로 현재 브랜치와 변경 사항을 확인합니다. 진행 중인
+   작업을 마치거나 보관합니다.
+2. 새 작업은 최신 `origin/main`에서 시작합니다. 두 PC에서 서로 다른 작업을
+   할 때는 브랜치도 따로 만듭니다. 아래 예시의 `docs/example`은 작업에
+   맞는 이름으로 바꿉니다.
+
+   ```powershell
+   git fetch origin
+   git switch --no-track -c docs/example origin/main
+   ```
+
+3. 변경에 맞는 검사를 실행하고 관련 변경끼리 묶어 커밋합니다. 작업 브랜치를
+   처음 푸시할 때는 `git push -u origin HEAD`를 사용합니다.
+4. `main`을 대상으로 PR을 만듭니다. 변경 목적과 검사 결과를 적고, 전체
+   변경 사항을 검토한 뒤 GitHub에서 병합합니다.
+5. 병합 후 각 PC에서 진행 중인 작업을 마치거나 보관한 뒤 `main`을 갱신합니다.
+
+   ```powershell
+   git switch main
+   git pull --ff-only origin main
+   ```
+
+### 병합 전에 다른 PC에서 이어서 작업할 때
+
+- 작업 브랜치 이름과 마지막으로 푸시한 커밋 해시를 전달합니다.
+- 다른 PC에서는 `git fetch origin`으로 원격 브랜치 정보를 갱신합니다.
+  위 예시의 브랜치를 처음 받는다면 `git switch --track origin/docs/example`을
+  실행합니다. 로컬에 이미 있다면 `git switch docs/example`로 전환한 뒤
+  `git pull --ff-only origin docs/example`로 갱신합니다.
+- 작업을 시작하기 전에 `git rev-parse HEAD`로 커밋을 대조합니다.
+- 이미 푸시한 이력은 다시 쓰지 않습니다. 갱신에 실패하면 강제 푸시나
+  초기화 대신 양쪽의 커밋부터 확인합니다.
 
 ## 메모리 단위
 
