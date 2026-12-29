@@ -160,6 +160,13 @@ impl Shared {
 impl App {
     /// Build the Rune app for this window.
     pub fn build(self) -> rune::App<App> {
+        self.build_with_view(super::view)
+    }
+
+    pub(super) fn build_with_view(
+        self,
+        view: fn(&App, &mut rune::Cx<App>) -> rune::El,
+    ) -> rune::App<App> {
         let scheme = self.settings.theme.scheme();
         // Rune requires font family names that remain valid for the lifetime of the app.
         let (text, code) = self.settings.families();
@@ -169,7 +176,7 @@ impl App {
             setup: Some(super::setup),
             poll: Some(super::poll),
             on_key: Some(super::on_key),
-            ..AppSpec::without_init("Nunjari", SIZE, super::view)
+            ..AppSpec::without_init("Nunjari", SIZE, view)
         }
         .with_state(self)
         .on_key_capture(super::on_key_capture)
