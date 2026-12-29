@@ -3462,6 +3462,42 @@ pub mod tests {
         rt.frame(0.1);
     }
 
+    #[test]
+    fn a_pdf_keeps_its_thread_while_hidden_and_ends_it_when_closed() {
+        let dir = TempDir::new("pdf tabs");
+        let [pdf, note] = ["a.pdf", "b.txt"].map(|n| dir.0.join(n));
+        std::fs::write(&pdf, crate::render::tests::pdf(3)).unwrap();
+        std::fs::write(&note, "b").unwrap();
+        let [pdf, note] = [pdf, note].map(Location::Local);
+        let (mut rt, rx) = begin(&dir.0.join("session.json"), vec![note]);
+        let drawn = |s: &App| matches!(s.viewer(), Some(Viewer::Pdf(p)) if p.drawn_pages() > 0);
+        let mut closed: Vec<Box<dyn Fn() -> usize>> = Vec::new();
+        for _ in 0..5 {
+            rt.update(|s, tx| s.open(vec![pdf.clone()], tx));
+            until(&mut rt, &rx, drawn);
+            let Some(Viewer::Pdf(p)) = rt.state.viewer() else {
+                panic!("not a PDF")
+            };
+            let owners = p.renderer().owners();
+            rt.update(|s, tx| s.activate(0, 0, tx));
+            rt.frame(0.1);
+            assert_eq!(owners(), 2, "hidden");
+            // The page is drawn again by the same thread.
+            rt.update(|s, tx| s.activate(0, 1, tx));
+            rt.frame(0.1);
+            until(&mut rt, &rx, drawn);
+            assert_eq!(owners(), 2, "shown again");
+            press(&mut rt, Key::Command('w'));
+            assert_eq!(names(&rt.state), ["b.txt"]);
+            closed.push(Box::new(owners));
+        }
+        let start = std::time::Instant::now();
+        while closed.iter().any(|owners| owners() > 0) {
+            assert!(start.elapsed() < Duration::from_secs(20), "still running");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
     pub(super) fn copy_samples(dir: &TempDir, names: &[&str]) {
         for name in names {
             let from = crate::synctex::tests::sample(name);

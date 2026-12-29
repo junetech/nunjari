@@ -205,6 +205,17 @@ impl Pdf {
         self.layout.pages.len()
     }
 
+    /// Number of pages with an image.
+    #[cfg(test)]
+    pub fn drawn_pages(&self) -> usize {
+        self.images.len()
+    }
+
+    #[cfg(test)]
+    pub fn renderer(&self) -> &Renderer {
+        self.renderer.as_ref().unwrap()
+    }
+
     #[cfg(test)]
     pub fn read_pages(&self) -> usize {
         self.words.iter().flatten().count()

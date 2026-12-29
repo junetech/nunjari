@@ -60,6 +60,8 @@ pub enum Event {
 
 #[derive(Default)]
 struct Queue {
+    /// Stop the thread when the tab closes.
+    closed: bool,
     reload: bool,
     jobs: Vec<Job>,
     running: Option<Job>,
@@ -138,6 +140,20 @@ impl Renderer {
     pub fn next_event(&self) -> Option<Event> {
         self.events.try_recv().ok()
     }
+
+    /// Count the owners of the queue: the renderer and its thread.
+    #[cfg(test)]
+    pub fn owners(&self) -> impl Fn() -> usize + use<> {
+        let shared = Arc::downgrade(&self.shared);
+        move || shared.strong_count()
+    }
+}
+
+impl Drop for Renderer {
+    fn drop(&mut self) {
+        self.shared.lock().closed = true;
+        self.shared.changed.notify_one();
+    }
 }
 
 struct Output {
@@ -200,7 +216,7 @@ impl Worker {
     /// Renders pages of `document` until a newer version of the file is loaded.
     fn serve<'a>(&mut self, document: Option<(&'a Pdf, &RenderCache<'a>)>) -> ControlFlow<(), Pdf> {
         loop {
-            match self.wait() {
+            match self.wait()? {
                 Work::Load => {
                     if let Some(pdf) = self.load(document.is_some())? {
                         return ControlFlow::Continue(pdf);
@@ -240,7 +256,11 @@ impl Worker {
         while start.elapsed() < SHARE {
             let page = {
                 let mut queue = self.shared.lock();
-                if queue.reload || !queue.jobs.is_empty() || queue.texts.0 != self.documents {
+                if queue.closed
+                    || queue.reload
+                    || !queue.jobs.is_empty()
+                    || queue.texts.0 != self.documents
+                {
                     break;
                 }
                 queue.texts.1.pop()
@@ -253,25 +273,28 @@ impl Worker {
         pages
     }
 
-    fn wait(&mut self) -> Work {
+    fn wait(&mut self) -> ControlFlow<(), Work> {
         let mut queue = self.shared.lock();
         loop {
+            if queue.closed {
+                return ControlFlow::Break(());
+            }
             if std::mem::take(&mut queue.reload) {
                 self.retry = None;
-                return Work::Load;
+                return ControlFlow::Continue(Work::Load);
             }
             if let Some((at, _)) = self.retry
                 && Instant::now() >= at
             {
-                return Work::Load;
+                return ControlFlow::Continue(Work::Load);
             }
             if !queue.jobs.is_empty() {
                 let job = queue.jobs.remove(0);
                 queue.running = Some(job);
-                return Work::Render(job);
+                return ControlFlow::Continue(Work::Render(job));
             }
             if queue.texts.0 == self.documents && !queue.texts.1.is_empty() {
-                return Work::Read;
+                return ControlFlow::Continue(Work::Read);
             }
             queue = match self.retry {
                 Some((at, _)) => {
@@ -295,7 +318,11 @@ impl Worker {
     fn load(&mut self, has_document: bool) -> ControlFlow<(), Option<Pdf>> {
         if self.settle && self.retry.is_none() {
             std::thread::sleep(SETTLE);
-            self.shared.lock().reload = false;
+            let mut queue = self.shared.lock();
+            if queue.closed {
+                return ControlFlow::Break(());
+            }
+            queue.reload = false;
         }
         self.settle = true;
         let failed = self.retry.map_or(0, |(_, n)| n);
@@ -384,8 +411,9 @@ fn render<'a>(pdf: &'a Pdf, cache: &RenderCache<'a>, job: Job) -> Option<Page> {
 
 #[cfg(test)]
 pub mod tests {
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::mpsc::RecvTimeoutError;
 
     use super::*;
 
@@ -466,6 +494,152 @@ pub mod tests {
         r.events
             .recv_timeout(Duration::from_secs(20))
             .expect("an event")
+    }
+
+    /// Start a renderer. The channel closes when its thread ends and drops `wake`.
+    fn start(path: PathBuf) -> (Renderer, Receiver<()>) {
+        let (tx, ended) = channel();
+        let wake = move || tx.send(()).unwrap_or_default();
+        (Renderer::start(Location::Local(path), wake).unwrap(), ended)
+    }
+
+    /// Whether the thread ends within `limit`.
+    fn ends(ended: &Receiver<()>, limit: Duration) -> bool {
+        let start = Instant::now();
+        loop {
+            match ended.recv_timeout(limit.saturating_sub(start.elapsed())) {
+                Ok(()) => {}
+                Err(e) => return e == RecvTimeoutError::Disconnected,
+            }
+        }
+    }
+
+    const LIMIT: Duration = Duration::from_secs(20);
+
+    /// Start a renderer for three pages and return the requests for all of them.
+    fn start_with_work(path: &Path) -> (Renderer, Receiver<()>, Vec<Job>, u64) {
+        let (r, ended) = start(path.to_owned());
+        let Event::Loaded { document, .. } = event(&r) else {
+            panic!("not loaded")
+        };
+        let job = |page| Job {
+            document,
+            page,
+            width: 50,
+        };
+        (r, ended, (0..3).map(job).collect(), document)
+    }
+
+    #[test]
+    fn an_idle_thread_ends_with_the_tab() {
+        let dir = TempDir::new("idle");
+        let path = dir.0.join("a.pdf");
+        std::fs::write(&path, pdf(3)).unwrap();
+        for (renders, reads) in [(false, false), (true, false), (true, true)] {
+            let (r, ended, jobs, document) = start_with_work(&path);
+            let owners = r.owners();
+            let mut left = 0;
+            if renders {
+                left += jobs.len();
+                r.set_jobs(jobs);
+            }
+            if reads {
+                left += 3;
+                r.set_texts(document, vec![0, 1, 2]);
+            }
+            while left > 0 {
+                left -= match event(&r) {
+                    Event::Rendered(_) => 1,
+                    Event::Read { pages, .. } => pages.len(),
+                    _ => panic!("another event"),
+                };
+            }
+            // Give the thread time to start waiting. It must end in either case.
+            std::thread::sleep(Duration::from_millis(50));
+            assert_eq!(owners(), 2);
+            drop(r);
+            assert!(ends(&ended, LIMIT), "still running: {renders} {reads}");
+            assert_eq!(owners(), 0);
+        }
+    }
+
+    #[test]
+    fn a_busy_thread_ends_with_the_tab() {
+        let dir = TempDir::new("busy");
+        let path = dir.0.join("a.pdf");
+        // Enough work to find the thread busy even on a busy computer.
+        const PAGES: usize = 300;
+        let line = "BT /F 3 Tf 9 50 Td (The quick brown fox jumps over the lazy dog) Tj ET\n";
+        std::fs::write(&path, pdf_with(&[line.repeat(10).as_str(); PAGES])).unwrap();
+        for renders in [true, false] {
+            let (r, ended, jobs, document) = start_with_work(&path);
+            let jobs: Vec<_> = jobs.iter().map(|j| Job { width: 4000, ..*j }).collect();
+            let shared = r.shared.clone();
+            let start = Instant::now();
+            let left = loop {
+                let mut queue = shared.lock();
+                let (is_busy, left) = match renders {
+                    true => (queue.running.is_some(), queue.jobs.len()),
+                    false => (queue.texts.0 == document, queue.texts.1.len()),
+                };
+                if is_busy && (1..PAGES).contains(&left) {
+                    // Close the tab before the thread can finish this work and take more.
+                    queue.closed = true;
+                    break left;
+                }
+                if !is_busy || left == 0 {
+                    match renders {
+                        true => queue.jobs = jobs.clone(),
+                        false => queue.texts = (document, (0..PAGES).collect()),
+                    }
+                    shared.changed.notify_one();
+                }
+                drop(queue);
+                assert!(start.elapsed() < LIMIT, "never busy: {renders}");
+                std::thread::yield_now();
+            };
+            drop(r);
+            assert!(ends(&ended, LIMIT), "still running: {renders}");
+            // It took nothing else.
+            let queue = shared.lock();
+            let now = match renders {
+                true => queue.jobs.len(),
+                false => queue.texts.1.len(),
+            };
+            assert_eq!(now, left);
+        }
+    }
+
+    #[test]
+    fn a_closed_tab_starts_no_more_work() {
+        let dir = TempDir::new("closed work");
+        let path = dir.0.join("a.pdf");
+        std::fs::write(&path, pdf(3)).unwrap();
+        let (r, ended, jobs, document) = start_with_work(&path);
+        let shared = r.shared.clone();
+        {
+            let mut queue = shared.lock();
+            queue.closed = true;
+            queue.reload = true;
+            queue.jobs = jobs;
+            queue.texts = (document, vec![0, 1, 2]);
+        }
+        drop(r);
+        assert!(ends(&ended, LIMIT), "still running");
+        let queue = shared.lock();
+        assert!(queue.reload);
+        assert_eq!((queue.jobs.len(), queue.texts.1.len()), (3, 3));
+    }
+
+    #[test]
+    fn a_thread_that_waits_for_the_file_ends_with_the_tab() {
+        let dir = TempDir::new("retry");
+        let (r, ended) = start(dir.0.join("a.pdf"));
+        assert!(matches!(event(&r), Event::Failed(_)));
+        drop(r);
+        // The thread must not go through the remaining attempts first.
+        let all: Duration = RETRY.iter().sum();
+        assert!(ends(&ended, all / 2), "still running");
     }
 
     #[test]
