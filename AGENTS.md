@@ -40,6 +40,67 @@
 - 이미 푸시한 이력은 다시 쓰지 않습니다. 갱신에 실패하면 강제 푸시나
   초기화 대신 양쪽의 커밋부터 확인합니다.
 
+## 창을 띄우지 않고 화면 캡처하기
+
+UI를 바꾼 뒤에는 가상 창에서 화면을 캡처해 확인할 수 있습니다.
+테스트는 임시 저장소와 설정 파일, 세션을 사용합니다.
+마우스와 키보드 입력은 가상 창에만 보냅니다.
+
+### 모든 장면 캡처하기
+
+Git이 설치돼 있어야 하며 Rune에서 GPU를 쓸 수 있어야 합니다.
+저장소 루트에서 PowerShell로 아래 명령을 실행합니다.
+
+```powershell
+cargo test --locked --features capture-ui app::capture::capture_ui -- --exact --ignored --nocapture --test-threads=1
+node tools/capture-gallery.mjs
+```
+
+- 첫 번째 명령은 `target/captures/dark`와 `target/captures/light`에
+  PNG 파일을 36개씩 저장합니다. 캡처 테스트 1개가 통과했는지 확인합니다.
+  `capture-ui`는 캡처할 때만 켜고 릴리스 빌드에서는 끕니다.
+- 두 번째 명령은 파일 목록 비교 그림과 프롬프트 복사 안내 그림을 만듭니다.
+  이 단계는 선택 사항이며 Node.js와 ImageMagick 7의 `magick`이 필요합니다.
+  `target/captures/index.html`에서 두 테마를 나란히 볼 수 있습니다.
+  그림을 클릭하면 원본이 열립니다.
+- 이름이 같은 파일은 덮어씁니다. 이전 결과와 구분하려면 아래 예시처럼
+  새 폴더를 지정합니다. README의 그림은 자동으로 바뀌지 않습니다.
+
+### 원하는 장면만 캡처하기
+
+```powershell
+$env:NUNJARI_SHOTS = "target/captures-review"
+$env:NUNJARI_SCENES = "git,tex,visibility,include,prompt"
+try {
+    cargo test --locked --features capture-ui app::capture::capture_ui -- --exact --ignored --nocapture --test-threads=1
+    if ($LASTEXITCODE -eq 0) { node tools/capture-gallery.mjs }
+} finally {
+    Remove-Item Env:NUNJARI_SCENES, Env:NUNJARI_SHOTS
+}
+```
+
+위 예시는 README에 쓸 장면만 캡처합니다. `NUNJARI_SCENES`에 원하는
+장면 이름을 쉼표로 구분해 적습니다. 예를 들어 `git-list`는 변경 목록과
+나눠 보기, `markdown`은 원문과 미리보기, `server`는 서버 목록과 폴더
+탐색 화면을 캡처합니다.
+
+[`capture-scenes.txt`](src/app/capture-scenes.txt)의 각 줄은 장면 이름으로
+시작합니다. 장면마다 새 가상 창을 엽니다. 동작은 세미콜론으로 구분하고
+`save 이름`으로 현재 화면을 저장합니다. 나머지 동작은
+[`capture.rs`](src/app/capture.rs)의 `act` 함수를 참고합니다.
+
+### 결과 검토
+
+- 가상 창의 크기는 1,220 × 736이고 화면 배율은 150%입니다. D2Coding이
+  없거나 UI가 바뀌면 줄바꿈 위치나 클릭 좌표가 달라질 수 있습니다.
+  선택 범위와 메뉴 위치, 수식과 PDF가 제대로 보이는지 확인합니다.
+  비교 그림에서 필요한 부분이 잘리지 않았는지도 살펴봅니다.
+- 제목 표시줄과 창 테두리가 없으므로 `tools/screenshot.mjs`로 테두리를
+  다듬을 필요가 없습니다. 팝업 메뉴는 Rune이 창 안에 그립니다. 메뉴
+  항목은 Windows 기본 메뉴와 같습니다.
+- SSH 화면의 호스트 이름과 경로는 예시입니다. 실제 SSH 연결과 한글 입력기,
+  Windows 대화 상자, 창 포커스는 따로 확인합니다.
+
 ## 메모리 단위
 
 - 코드, 측정 스크립트, 문서에서 메모리 사용량과 한도는 바이트로 계산하고

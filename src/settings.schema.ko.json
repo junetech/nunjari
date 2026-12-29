@@ -36,6 +36,11 @@
       "enum": ["word", "letter"],
       "default": "letter"
     },
+    "splitDiff": {
+      "description": "Git 변경 내용을 나눠 보려면 true, 합쳐 보려면 false로 설정하세요. 두 열이 들어갈 공간이 부족하면 설정을 바꾸지 않고 합쳐 보기로 전환합니다.",
+      "type": "boolean",
+      "default": false
+    },
     "document": {
       "description": "렌더링한 Markdown의 글꼴 크기입니다.",
       "$ref": "#/definitions/size",

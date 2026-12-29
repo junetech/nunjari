@@ -88,6 +88,14 @@ impl Location {
         }
     }
 
+    /// Return the local path or `host:path` for a remote file or folder.
+    pub fn full(&self) -> String {
+        match self {
+            Location::Local(_) => self.path(),
+            Location::Remote { host, path } => format!("{host}:{path}"),
+        }
+    }
+
     /// The last part of the path.
     pub fn name(&self) -> String {
         let name = match self {

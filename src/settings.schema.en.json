@@ -36,6 +36,11 @@
       "enum": ["word", "letter"],
       "default": "letter"
     },
+    "splitDiff": {
+      "description": "Use true for side-by-side Git diffs or false for unified diffs. In narrow panes, Nunjari uses the unified view without changing this setting.",
+      "type": "boolean",
+      "default": false
+    },
     "document": {
       "description": "Font size for rendered Markdown.",
       "$ref": "#/definitions/size",

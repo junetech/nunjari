@@ -27,7 +27,7 @@ pub struct Server {
 }
 
 impl Server {
-    fn new() -> Self {
+    pub fn new() -> Self {
         Self::with(Box::new(TURN.read().unwrap_or_else(|e| e.into_inner())))
     }
 

@@ -1,5 +1,9 @@
 //! A window contains a file list and one or two tabbed panes.
 
+#[cfg(all(test, feature = "capture-ui"))]
+mod capture;
+#[cfg(test)]
+mod changes_tests;
 #[cfg(test)]
 mod drag_tests;
 #[cfg(test)]
@@ -21,15 +25,15 @@ use std::sync::Arc;
 use std::sync::mpsc::Receiver;
 
 use rune::{
-    Color, Cx, El, FileDialogOptions, GrowthSpec, Key, KeyEvent, PointerPress, PopupItem,
+    Color, Cx, El, FileDialogOptions, GrowthSpec, Icon, Key, KeyEvent, PointerPress, PopupItem,
     PopupMenu, ScrollSpec, SelectionMenuContext, TextEdit, TextSelection, Tx, Waker, WheelEvent,
-    col, el, row, text, text_input,
+    col, el, icon, row, text, text_input,
 };
 use rune_kit::diff::DiffState;
 use rune_kit::{Kit, math};
 
 use crate::about;
-use crate::changes::{Changes, Item, Other};
+use crate::changes::{Changes, Item};
 use crate::choice::{self, Choice};
 use crate::editor;
 use crate::files::{Files, filter_button};
@@ -58,6 +62,20 @@ const SIZE: (f32, f32) = (900.0, 1000.0);
 pub const BAR: f32 = 40.0;
 const SIDE: f32 = 260.0;
 pub const ROW: f32 = 26.0;
+/// Width of the icon and status column in the list of changed files.
+pub const MARK: f32 = 16.0;
+
+/// Rune has no split or join icons. Align strokes with pixel centers for sharp edges at 100% scale.
+static SPLIT: Icon = Icon {
+    name: "split",
+    view: 19.0,
+    body: r#"<path d="M1.5 3.5H17.5V15.5H1.5V3.5ZM9.5 3.5V15.5M6.5 7.5L4.5 9.5L6.5 11.5M12.5 7.5L14.5 9.5L12.5 11.5" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"/>"#,
+};
+static JOIN: Icon = Icon {
+    name: "join",
+    view: 19.0,
+    body: r#"<path d="M1.5 3.5H17.5V15.5H1.5V3.5ZM5.5 7.5L7.5 9.5L5.5 11.5M13.5 7.5L11.5 9.5L13.5 11.5" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"/>"#,
+};
 
 /// The list of files on the left.
 const TREE: &str = "side";
@@ -202,6 +220,8 @@ pub struct App {
     half: usize,
     /// Fraction of the available width assigned to the left pane.
     ratio: f32,
+    /// Bounds of the toolbar in window coordinates.
+    commands: [f32; 4],
     /// Target pane for the current tab drag.
     over: Option<usize>,
     /// Current window title.
@@ -284,6 +304,7 @@ impl App {
             halves: vec![Half::default()],
             half: 0,
             ratio: 0.5,
+            commands: [0.0; 4],
             over: None,
             title: String::new(),
             next_id: 0,
@@ -359,6 +380,11 @@ impl App {
             }
             other = true;
         }
+        if new.split_diff != old.split_diff
+            && let Some(changes) = self.changes_mut()
+        {
+            changes.set_split(new.split_diff, tx);
+        }
         for viewer in self.viewers() {
             let Some(document) = viewer.is_document() else {
                 continue;
@@ -378,6 +404,11 @@ impl App {
         if self.change(change, tx) {
             self.write_settings();
         }
+    }
+
+    /// Apply the diff layout to all windows and save the preference.
+    pub fn split_diff(&mut self, split: bool, tx: &mut Tx) {
+        self.change_and_write(|s| s.split_diff = split, tx);
     }
 
     fn look_menu(&self) -> PopupMenu {
@@ -1028,9 +1059,7 @@ impl App {
         }
         let (id, path, wake) = (tab.id, tab.path.clone(), wake.clone());
         tab.viewer = Some(match tab.kind {
-            Kind::Changes => {
-                Viewer::Changes(Box::new(Changes::open(path, wake, self.settings.word_wrap)))
-            }
+            Kind::Changes => Viewer::Changes(Box::new(Changes::open(path, wake, &self.settings))),
             Kind::Servers => Viewer::Servers(Box::new(Servers::open(self.server.clone(), wake))),
             Kind::File if path.has_extension(&["pdf"]) => {
                 Viewer::Pdf(Box::new(Pdf::open(path, id, wake, &tab.place)))
@@ -1615,13 +1644,17 @@ pub fn note(k: &Kit, message: String) -> El {
 }
 
 pub fn button(k: &Kit, help: &'static str, label: impl Into<String>) -> El {
+    control(help, text(label.into()).color(k.c.text_base))
+}
+
+fn control(help: &'static str, shown: El) -> El {
     col()
         .key(help)
         .role("button")
         .label(help)
         .focusable(true)
         .padding(6.0)
-        .child(text(label.into()).color(k.c.text_base))
+        .child(shown)
 }
 
 /// A field for one line of text, on `fill`. `submit` runs when the user presses Enter.
@@ -1746,7 +1779,17 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     .on_drop_files(|s: &mut App, paths, tx| {
         s.open(paths.iter().cloned().map(Location::Local).collect(), tx);
     })
-    .child(col().grow(1.0).min_w(0.0).h_full().child(main))
+    .child(
+        // Keep the scroll position and selection when the file list appears or disappears.
+        // Without a key, Rune treats the document area as a new element.
+        col()
+            .key("main")
+            .grow(1.0)
+            .min_w(0.0)
+            .h_full()
+            .child(main)
+            .child(commands(s, &k)),
+    )
     .children(s.panel.as_ref().map(|p| {
         match p {
             Panel::Files(files) => files.view(s.folder.as_ref(), &k, dark),
@@ -1799,7 +1842,10 @@ fn half(s: &App, half: usize, k: &Kit, dark: bool) -> El {
     }
     let all = all
         .on_any_press(move |s: &mut App, _, at, _| {
-            if (0.0..at.w).contains(&at.x) && (0.0..at.h).contains(&at.y) {
+            // Clicking the toolbar must not activate the pane beneath it.
+            let [x, y, w, h] = s.commands;
+            let command = (x..x + w).contains(&at.window_x) && (y..y + h).contains(&at.window_y);
+            if (0.0..at.w).contains(&at.x) && (0.0..at.h).contains(&at.y) && !command {
                 s.go_to_half(half);
             }
         })
@@ -1883,51 +1929,78 @@ fn tabs(s: &App, half: usize, k: &Kit) -> El {
         }
         strip = strip.child(tab);
     }
-    // Anchor the menu to this pane's Add button.
-    let key = format!("add{half}");
-    let add = button(k, language::add_tab(), "+")
-        .key(key.as_str())
-        .on_press(move |_: &mut App, tx: &mut Tx| {
-            let item = |what: &str| PopupItem::new(what, action(what));
-            let menu = PopupMenu::new().items([FILES, FOLDER, SERVER].map(item));
-            tx.popup_menu(menu, &key, |s: &mut App, what, tx| {
-                if let Some(what) = what {
-                    s.choose(what, tx);
-                }
-            });
-        });
-    // Keep the Add button visible even when the tab strip overflows.
     let bar = row()
         .w_full()
         .h(BAR)
         .items_center()
         .fill(k.c.page)
         .child(strip)
-        .child(add)
         .child(el().grow(1.0));
-    if half + 1 < s.halves.len() {
-        return bar;
-    }
-    let split = match s.halves.len() {
-        2 => Some(button(k, language::join_panes(), language::join())),
-        _ => here
-            .shown()
-            .map(|_| button(k, language::split_panes(), language::split())),
+    // Reserve space for the toolbar in the last tab strip.
+    let last = half + 1 == s.halves.len();
+    bar.children(last.then(|| el().w(s.commands[2])))
+}
+
+/// Each window has one toolbar in the upper-right corner.
+/// Keep it outside the panes so that it can take focus without switching panes.
+fn commands(s: &App, k: &Kit) -> El {
+    let (name, sign) = match s.halves.len() {
+        2 => (language::join_panes(), &JOIN),
+        _ => (language::split_panes(), &SPLIT),
     };
-    // Opens the menu below itself.
-    const LOOK: &str = "look";
-    let name = language::view();
-    let look = button(k, name, name)
-        .key(LOOK)
-        .on_press(|s: &mut App, tx: &mut Tx| {
-            tx.popup_menu(s.look_menu(), LOOK, |s: &mut App, chosen, tx| {
-                if let Some(chosen) = chosen {
-                    s.change_look(chosen, tx);
-                }
-            });
+    // Splitting a pane requires a tab to move or copy.
+    let works = s.can_split();
+    let color = if works { k.c.text_base } else { k.c.text_faint };
+    let split = control(name, icon(sign, 19.0).color(color))
+        .key("split")
+        // Match the height of the menu buttons.
+        .py(4.5)
+        .help(name)
+        .help_keys(["Ctrl", "\\"]);
+    let split = match works {
+        true => split.on_press(|s: &mut App, tx: &mut Tx| s.split(tx)),
+        false => split.disabled(true),
+    };
+    // Use unique keys. Rune opens each menu below the first element with a matching key.
+    const OPEN: &str = "open menu";
+    const LOOK: &str = "view menu";
+    let menu = |key: &str, name: &'static str| button(k, name, format!("{name} ▾")).key(key);
+    let open = menu(OPEN, language::open()).on_press(|_: &mut App, tx: &mut Tx| {
+        let item = |what: &str| PopupItem::new(what, action(what));
+        let menu = PopupMenu::new()
+            .item(item(FILES).shortcut_hint("Ctrl+O"))
+            .items([FOLDER, SERVER].map(item));
+        tx.popup_menu(menu, OPEN, |s: &mut App, what, tx| {
+            if let Some(what) = what {
+                s.choose(what, tx);
+            }
         });
-    bar.children(split.map(|b| b.on_press(|s: &mut App, tx: &mut Tx| s.split(tx))))
-        .child(look)
+    });
+    let look = menu(LOOK, language::view()).on_press(|s: &mut App, tx: &mut Tx| {
+        tx.popup_menu(s.look_menu(), LOOK, |s: &mut App, chosen, tx| {
+            if let Some(chosen) = chosen {
+                s.change_look(chosen, tx);
+            }
+        });
+    });
+    let all = row()
+        .key("commands")
+        .pin(None, Some(0.0), Some(0.0), None)
+        .h(BAR)
+        .pl(6.0)
+        .gap(6.0)
+        .items_center()
+        .fill(k.c.page)
+        .on_layout(|s: &mut App, at| s.commands = at)
+        .child(split)
+        .child(el().w(1.0).h(16.0).fill(k.c.border_muted))
+        .child(open)
+        .child(look);
+    match s.halves.len() {
+        // Dropping a tab on the toolbar moves it to the right pane.
+        2 => takes_tabs(all, Some(1), None, k),
+        _ => all,
+    }
 }
 
 /// Overlay the message at the bottom of the document without shifting the text. Click to dismiss
@@ -1976,13 +2049,13 @@ fn side(s: &App, folder: &Folder, k: &Kit, dark: bool) -> El {
                 c.len(),
                 ROW,
                 |s: &App, i| match s.changes().and_then(|c| c.item(i)) {
-                    Some(Item::File(f)) => format!("change:{}", f.path()).into(),
+                    Some(Item::File(f, _)) => format!("change:{}", f.path()).into(),
                     Some(Item::Other(_, path)) => format!("change:{path}").into(),
                     None => "".into(),
                 },
                 move |s: &App, i| changed_file(s, i, &Kit::neutral(dark)),
             )
-            .virtual_rows_version(("changed", c.revision(), dark, language::is_korean())),
+            .virtual_rows_version(("changed", c.revision(), dark)),
         None => rows
             .key("files")
             .virtual_rows(
@@ -2032,7 +2105,8 @@ fn side(s: &App, folder: &Folder, k: &Kit, dark: bool) -> El {
                 .child(text(message.to_owned()).color(k.c.text_muted)),
         );
     }
-    side.child(scroll_bar(viewport, k))
+    side.children(changes.and_then(|c| c.heading(k)))
+        .child(scroll_bar(viewport, k))
 }
 
 fn file(s: &App, i: usize, k: &Kit) -> El {
@@ -2085,10 +2159,10 @@ fn changed_file(s: &App, i: usize, k: &Kit) -> El {
     let Some(item) = s.changes().and_then(|c| c.item(i)) else {
         return el();
     };
-    let (mark, path, compared) = match item {
-        Item::File(f) => (language::status(f.status), f.path(), true),
-        Item::Other(Other::Untracked, path) => (language::untracked(), path, false),
-        Item::Other(Other::Conflict, path) => (language::conflict(), path, false),
+    let (mark, state, color) = item.state(k);
+    let (path, compared) = match item {
+        Item::File(f, _) => (f.path(), true),
+        Item::Other(_, path) => (path, false),
     };
     let (folder, name) = path.rsplit_once('/').unwrap_or(("", path));
     let target = path.to_owned();
@@ -2099,7 +2173,7 @@ fn changed_file(s: &App, i: usize, k: &Kit) -> El {
         .gap(8.0)
         .items_center()
         .role("button")
-        .label(format!("{mark} {path}"))
+        .label(format!("{state} {path}"))
         .focusable(true)
         .on_press(move |s: &mut App, tx: &mut Tx| {
             if compared {
@@ -2114,10 +2188,11 @@ fn changed_file(s: &App, i: usize, k: &Kit) -> El {
         })
         .child(
             col()
-                .w(64.0)
-                .child(text(mark).nowrap().color(k.c.text_muted)),
+                .w(MARK)
+                .items_center()
+                .child(text(mark).nowrap().color(color)),
         )
-        .child(text(name.to_owned()).nowrap().color(k.c.text_base))
+        .child(text(name.to_owned()).nowrap().color(color))
         .child(text(folder.to_owned()).nowrap().color(k.c.text_muted))
 }
 
@@ -2579,7 +2654,7 @@ pub mod tests {
             Location::Local(folder)
         );
         // Select two files in the Windows file dialog.
-        rt.click_by_role("button", language::add_tab());
+        rt.click_by_role("button", language::open());
         rt.frame(0.1);
         rt.resolve_popup(Some(FILES)).unwrap();
         rt.frame(0.1);
@@ -3873,6 +3948,97 @@ pub mod tests {
         }
     }
 
+    /// The file list changes the position of the document area in the layout tree.
+    #[test]
+    fn a_document_stays_in_place_when_a_folder_opens_or_closes() {
+        type Test = (Runtime<App>, Receiver<()>);
+        let dir = TempDir::new("folder-place");
+        let folder = dir.0.join("folder");
+        std::fs::create_dir(&folder).unwrap();
+        let rest = |rt: &mut Runtime<App>| {
+            for _ in 0..20 {
+                rt.frame(0.1);
+            }
+        };
+        let mut lost = Vec::new();
+        // Scroll before each step so a reset to the top is visible.
+        let mut check = |what: &str,
+                         (mut rt, rx): Test,
+                         scroll: &dyn Fn(&mut Runtime<App>),
+                         place: &dyn Fn(&Runtime<App>) -> String| {
+            for step in ["open", "close"] {
+                let start = place(&rt);
+                scroll(&mut rt);
+                rest(&mut rt);
+                let before = place(&rt);
+                assert_ne!(before, start, "{what} has scrolled");
+                rt.update(|s, tx| match step {
+                    "open" => s.open_folder(Location::Local(folder.clone()), tx),
+                    _ => s.close_folder(tx),
+                });
+                until(&mut rt, &rx, |s| s.folder().is_none_or(|f| !f.is_busy()));
+                rest(&mut rt);
+                let after = place(&rt);
+                if after != before {
+                    lost.push(format!("{what}, {step}: {before} -> {after}"));
+                }
+            }
+        };
+        let down = |rt: &mut Runtime<App>| {
+            // In split view, scroll both panes.
+            for x in [300.0, 700.0] {
+                rt.wheel(x, 300.0, -600.0);
+            }
+        };
+
+        // Compare the top two visible lines and their vertical positions.
+        let lines = |rt: &Runtime<App>| {
+            let below = rt.elements().into_iter().filter(|e| e.rect[1] >= TOP);
+            let texts = below.filter_map(|e| Some((e.rect[1], e.text?)));
+            let mut lines: Vec<_> = texts.filter(|(_, t)| t.starts_with("line ")).collect();
+            lines.sort_by(|a, b| a.0.total_cmp(&b.0));
+            lines.truncate(2);
+            format!("{lines:.0?}")
+        };
+        let text: String = (0..2000).map(|i| format!("line {i}\n\n")).collect();
+        for (name, two) in [("a.txt", false), ("b.txt", true), ("a.md", false)] {
+            let path = dir.0.join(name);
+            std::fs::write(&path, &text).unwrap();
+            let store = dir.0.join(name).with_extension("json");
+            let (mut rt, rx) = begin(&store, vec![Location::Local(path)]);
+            until(&mut rt, &rx, loaded);
+            if two {
+                rt.update(|s, tx| s.split(tx));
+                until(&mut rt, &rx, loaded);
+            }
+            check(name, (rt, rx), &down, &lines);
+        }
+
+        let page = |rt: &Runtime<App>| match rt.state.viewer() {
+            Some(Viewer::Pdf(pdf)) => match pdf.place() {
+                Place::Page { page, fraction, .. } => format!("{page} {fraction:.2}"),
+                _ => String::new(),
+            },
+            _ => panic!("a PDF"),
+        };
+        check("PDF", open_pages(&dir, &[PAGE; 12]), &down, &page);
+
+        let path = dir.0.join("wide.txt");
+        std::fs::write(&path, "wide ".repeat(400)).unwrap();
+        let (mut rt, rx) = begin(&dir.0.join("wide.json"), vec![Location::Local(path)]);
+        until(&mut rt, &rx, loaded);
+        rt.update(|s, tx| s.change_and_write(|s| s.word_wrap = false, tx));
+        rest(&mut rt);
+        let key = document_key(rt.state.here().shown().unwrap().id);
+        let across = |rt: &Runtime<App>| rt.scroll_offset_f64(&key).unwrap().0;
+        let right = |rt: &mut Runtime<App>| {
+            let to = across(rt) as f32 + 200.0;
+            rt.update(|_, tx| tx.scroll_to_x(key.as_str(), to));
+        };
+        check("sideways", (rt, rx), &right, &|rt| across(rt).to_string());
+        assert!(lost.is_empty(), "{lost:#?}");
+    }
+
     #[test]
     fn text_changes_its_size_and_keeps_its_place() {
         let dir = TempDir::new("text-size");
@@ -4085,7 +4251,7 @@ pub mod tests {
         rt.update(|s, _| count = s.changes().unwrap().len());
         assert_eq!(count, 3);
 
-        rt.click_by_role("button", "수정 b.txt");
+        rt.click_by_role("button", "Modified b.txt");
         for _ in 0..3 {
             rt.frame(0.1);
         }
@@ -4124,7 +4290,7 @@ pub mod tests {
         }
 
         // A file without a diff opens in a tab, and the list stays.
-        rt.click_by_role("button", "미추적 추가.txt");
+        rt.click_by_role("button", "Untracked 추가.txt");
         rt.frame(0.1);
         rt.update(|s, _| {
             assert_eq!(

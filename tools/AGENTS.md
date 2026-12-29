@@ -60,6 +60,18 @@ directories of the user, Cargo, and rustup. If set, `CARGO_TARGET_DIR` is
 also on the list. The script tests only these paths, in UTF-8 and UTF-16LE,
 with both forward slashes and backslashes. Any match fails the check.
 
+## `capture-gallery.mjs` — Compare headless screenshots
+
+[Capture the screenshots](../AGENTS.md#창을-띄우지-않고-화면-캡처하기).
+Then run `node tools/capture-gallery.mjs`. The script uses the folder you
+pass as the first argument. If you omit it, the script uses `NUNJARI_SHOTS`
+or defaults to `target/captures`.
+
+Open `index.html` in that folder to compare matching PNGs from `dark` and
+`light`. If the source PNGs are available, the script uses ImageMagick 7 and
+Segoe UI to recreate both comparison images for the README. After a layout
+change, make sure that each crop still shows the intended area.
+
 ## `screenshot.mjs` — Clean up window borders in README screenshots
 
 Use Node.js and ImageMagick 7 with `magick` on your `PATH`. Replace `diff.png`

@@ -170,6 +170,12 @@ impl App {
         }
     }
 
+    /// Whether [`App::split`] can split or join the panes.
+    pub(super) fn can_split(&self) -> bool {
+        let one = |t: &Tab| t.kind == Kind::File || self.can_move(t.id, 1);
+        self.halves.len() == 2 || self.here().shown().is_some_and(one)
+    }
+
     /// Merge two panes or open the active tab in a second pane.
     pub(super) fn split(&mut self, tx: &mut Tx) {
         if self.halves.len() == 2 {
@@ -573,6 +579,19 @@ mod tests {
         rt.click_by_role("tab", "b.txt");
         until(&mut rt, &rx, loaded);
         assert_eq!(tabs(&rt.state), ["*[b.txt] a.txt"]);
+
+        // Drop a tab on the View button above the right pane.
+        let from = tab(&rt, "a.txt");
+        drag(&mut rt, from, (700.0, 300.0));
+        rt.pointer_up(700.0, 300.0);
+        until(&mut rt, &rx, loaded);
+        let look = rt.find_by_role("button", language::view()).unwrap().rect;
+        let (from, to) = (tab(&rt, "b.txt"), (look[0] + 5.0, look[1] + 5.0));
+        drag(&mut rt, from, to);
+        assert_eq!(rt.state.over, Some(1));
+        rt.pointer_up(to.0, to.1);
+        until(&mut rt, &rx, loaded);
+        assert_eq!(tabs(&rt.state), ["*a.txt [b.txt]"]);
     }
 
     #[test]
