@@ -18,6 +18,7 @@ use rune::{
 };
 use rune_kit::markdown::{Block, Dialect, MarkdownStyle, Rendered as Shown, parse_cached_with};
 use rune_kit::{Kit, Markdown};
+use rune_unicode::{GeneralCategory, general_category};
 
 use crate::app::{App, Wake, document_key};
 use crate::document::Text;
@@ -28,6 +29,8 @@ use crate::source::{self, Loaded, Location};
 
 /// Rune key for the block list. Short documents have no list.
 const BLOCKS: &str = "vblocks";
+/// Rune renders a document as a block list only if it has more blocks than this.
+const MOST_WITHOUT_LIST: usize = 32;
 /// Maximum number of candidate matches to compare per text element.
 const MOST_PLACES: usize = 100;
 
@@ -66,6 +69,8 @@ struct Held {
 pub enum Target {
     Web,
     File(Location),
+    /// The ID of a heading in the same document.
+    Heading(String),
     /// Ignore other targets because opening them could launch another program.
     Refused,
 }
@@ -177,6 +182,24 @@ impl Rendered {
         tx.scroll_to_anchor(ScrollAnchor::new(key, block.local_offset));
     }
 
+    /// Put the heading with this ID at the top of the view, or as near to it as the end of the
+    /// document allows. Do nothing if there is no such heading.
+    pub fn go_to_heading(&mut self, text: &Text, id: &str, tx: &mut Tx) {
+        let blocks = parse_cached_with(self.preview.body(&text.body), dialect());
+        let mut leaves = Vec::new();
+        add_leaves(&blocks, "", &mut leaves);
+        let Some(heading) = find_heading(&leaves, id) else {
+            return;
+        };
+        // Do not go back to the restored position on the next scroll.
+        self.returning = false;
+        let blocks = match blocks.len() > MOST_WITHOUT_LIST {
+            true => self.blocks(),
+            false => self.key.clone(),
+        };
+        tx.scroll_key_to(format!("{blocks}/{}", heading.at), 0.0);
+    }
+
     /// The key of the scrolled element.
     pub fn key(&self) -> &str {
         &self.key
@@ -184,13 +207,11 @@ impl Rendered {
 
     /// Format the source line numbers that follow the path. Return an empty string if unknown.
     pub fn lines(&self, text: &Text, selected: &TextSelection) -> String {
-        // As in `view`, so that Rune parses the document once.
-        let dialect = Dialect::new().html_as_text(true);
         let body = self.preview.body(&text.body);
-        let blocks = parse_cached_with(body, dialect);
+        let blocks = parse_cached_with(body, dialect());
         let mut leaves = Vec::new();
         add_leaves(&blocks, "", &mut leaves);
-        let shown = Shown::new_with(body, dialect);
+        let shown = Shown::new_with(body, dialect());
         let map = Map {
             preview: &self.preview,
             text,
@@ -275,6 +296,8 @@ impl Rendered {
             .scroll(ScrollSpec {
                 stick_bottom: false,
             })
+            // Short documents have no list that keeps the text in place while images above load.
+            .scroll_anchor()
             .on_scroll_offset_state(move |s: &mut App, at, tx: &mut Tx| {
                 if let Some(r) = s.text_in(id).and_then(|t| t.rendered()) {
                     r.scrolled(at.offset[1], tx);
@@ -302,6 +325,7 @@ struct Leaf<'a> {
     at: String,
     text: &'a str,
     shape: Shape,
+    is_heading: bool,
 }
 
 /// Zero-based first and last line numbers.
@@ -458,7 +482,15 @@ fn add_leaves<'a>(blocks: &'a [Block], above: &str, leaves: &mut Vec<Leaf<'a>>) 
             "" => format!("b{n}"),
             above => format!("{above}/b{n}"),
         };
-        let mut add = |at, text, shape| leaves.push(Leaf { at, text, shape });
+        let is_heading = matches!(block, Block::Heading(..));
+        let mut add = |at, text, shape| {
+            leaves.push(Leaf {
+                at,
+                text,
+                shape,
+                is_heading,
+            });
+        };
         match block {
             Block::Para(t) | Block::Heading(_, t) => add(at, &t.text, Shape::Whole),
             Block::Code(t) | Block::Mermaid(t) => add(at, t, Shape::Whole),
@@ -483,6 +515,51 @@ fn add_leaves<'a>(blocks: &'a [Block], above: &str, leaves: &mut Vec<Leaf<'a>>) 
             Block::Rule => {}
         }
     }
+}
+
+/// The dialect used in `view`, so that Rune parses the document once.
+fn dialect() -> Dialect {
+    Dialect::new().html_as_text(true)
+}
+
+/// Find the heading that a link with this ID leads to on GitHub.
+fn find_heading<'a, 'b>(leaves: &'a [Leaf<'b>], id: &str) -> Option<&'a Leaf<'b>> {
+    // GitHub also accepts capital letters in a link.
+    let id = id.to_lowercase();
+    // The number added to the last repetition of each ID.
+    let mut used: HashMap<String, usize> = HashMap::new();
+    leaves.iter().filter(|l| l.is_heading).find(|heading| {
+        let first = heading_id(heading.text);
+        let mut own = first.clone();
+        while used.contains_key(&own) {
+            let number = used.entry(first.clone()).or_default();
+            *number += 1;
+            own = format!("{first}-{number}");
+        }
+        let is_found = own == id;
+        used.insert(own, 0);
+        is_found
+    })
+}
+
+/// Create the ID of a heading by GitHub's rules, without the number for a repeated heading.
+fn heading_id(text: &str) -> String {
+    // Joiners are neither letters nor marks, but GitHub keeps them.
+    let is_joiner = |c| matches!(c, '\u{200c}' | '\u{200d}');
+    let is_word = |c: char| {
+        let category = general_category(c);
+        let is_other = matches!(
+            category,
+            GeneralCategory::DecimalNumber | GeneralCategory::ConnectorPunctuation
+        );
+        c.is_alphabetic() || category.is_mark() || is_other || is_joiner(c)
+    };
+    let kept = |c: &char| matches!(c, ' ' | '-') || is_word(*c);
+    let id = text.to_lowercase();
+    id.chars()
+        .filter(kept)
+        .collect::<String>()
+        .replace(' ', "-")
 }
 
 /// Decode images on the cache worker thread. Local cache keys include the file stamp. Remote cache
@@ -527,6 +604,12 @@ fn load(
 }
 
 fn target(folder: &Location, link: &str) -> Target {
+    if let Some(id) = link.strip_prefix('#') {
+        return match id {
+            "" => Target::Refused,
+            _ => Target::Heading(decode(id)),
+        };
+    }
     let lower = link.to_ascii_lowercase();
     if lower.starts_with("https://") || lower.starts_with("http://") {
         return Target::Web;
@@ -583,7 +666,8 @@ mod tests {
         assert_eq!(target(folder, "HTTPS://example.com"), Target::Web);
         for link in [
             "",
-            "#절",
+            "#",
+            "?a#절",
             "file:///C:/a.exe",
             "mailto:a@b.c",
             r"\\server\share\a.md",
@@ -594,6 +678,80 @@ mod tests {
             "a.md:stream",
         ] {
             assert_eq!(target(folder, link), Target::Refused, "{link}");
+        }
+    }
+
+    #[test]
+    fn a_link_that_starts_with_a_number_sign_names_a_heading() {
+        for folder in [r"C:\논문", "server:/논문"] {
+            let folder = &Location::parse(folder.as_ref(), None);
+            for (link, id) in [
+                ("#절", "절"),
+                ("#%EC%A0%88", "절"),
+                // Decode once.
+                ("#%2541", "%41"),
+                ("#a#b?c", "a#b?c"),
+                // Nothing after the sign is a file or a web page.
+                ("#a.md", "a.md"),
+                ("#https://example.com", "https://example.com"),
+                ("#file:///C:/a.exe", "file:///C:/a.exe"),
+            ] {
+                assert_eq!(target(folder, link), Target::Heading(id.to_owned()));
+            }
+        }
+    }
+
+    /// The key of the heading that a link leads to.
+    fn key_of(body: &str, id: &str) -> Option<String> {
+        let blocks = parse_cached_with(body, dialect());
+        let mut leaves = Vec::new();
+        add_leaves(&blocks, "", &mut leaves);
+        find_heading(&leaves, id).map(|l| l.at.clone())
+    }
+
+    #[test]
+    fn headings_have_the_same_ids_as_on_github() {
+        for (heading, id) in [
+            (
+                "예제 1. API를 *어떻게* `쓰는가`?",
+                "예제-1-api를-어떻게-쓰는가",
+            ),
+            (
+                "예제 4. 한 번에 할까, 나눠서 할까?",
+                "예제-4-한-번에-할까-나눠서-할까",
+            ),
+            ("`a b`와 **_c_** ~~d~~ [e](f.md)", "a-b와-c-d-e"),
+            ("snake_case - `--long-option`", "snake_case-----long-option"),
+            (r"\*별\* &amp; 가·나 ① 2²", "별--가나--2"),
+            // GitHub gave these IDs to headings in public files on 2026-12-29.
+            ("구직 & 취업하기", "구직--취업하기"),
+            ("트리 - 배경 지식", "트리---배경-지식"),
+            ("Для кого это?", "для-кого-это"),
+            ("यह क्या है?", "यह-क्या-है"),
+            ("🧑🏼\u{200d}🏭 Static", "\u{200d}-static"),
+        ] {
+            let found = key_of(&format!("# {heading}\n"), id);
+            assert_eq!(found.as_deref(), Some("b0"), "{heading}");
+        }
+        assert_eq!(key_of("# API\n", "API").as_deref(), Some("b0"));
+        assert_eq!(key_of("# 가\n", "나"), None);
+    }
+
+    #[test]
+    fn repeated_headings_have_numbers_in_document_order() {
+        let body =
+            "# 가\n\n가-1\n===\n\n## 가\n\n```\n# 코드\n```\n\n- 글\n\n  ## 가\n\n> # 가-1\n";
+        for (id, key) in [
+            ("가", Some("b0")),
+            ("가-1", Some("b1")),
+            // The second heading already has the first number.
+            ("가-2", Some("b2")),
+            ("가-3", Some("b4/i0/b1")),
+            ("가-1-1", Some("b5/b0")),
+            ("가-4", None),
+            ("코드", None),
+        ] {
+            assert_eq!(key_of(body, id).as_deref(), key, "{id}");
         }
     }
 
