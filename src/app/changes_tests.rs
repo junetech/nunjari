@@ -188,6 +188,23 @@ fn another_branch_with_the_same_files_is_noticed() {
     assert!((2..=3).contains(&reads), "{reads}");
 }
 
+/// The folder becomes a repository of its own, on a branch of the same name and without changes.
+#[test]
+fn another_repository_with_the_same_branch_is_noticed() {
+    let dir = TempDir::new("same branch");
+    let (outer, inner) = (dir.0.join("outer"), dir.0.join("outer/inner"));
+    std::fs::create_dir_all(&inner).unwrap();
+    git(&outer, &["init", "-q", "-b", "main"]);
+    let (mut rt, rx) = open_changes(&inner);
+    let shown = |rt: &Runtime<App>| heading(rt).map(|(name, _)| name);
+    assert_eq!(shown(&rt), ["outer", "main"]);
+    assert!(!read_again(&mut rt, &rx));
+    git(&inner, &["init", "-q", "-b", "main"]);
+    assert!(read_again(&mut rt, &rx));
+    assert_eq!(shown(&rt), ["inner", "main"]);
+    assert!(!read_again(&mut rt, &rx));
+}
+
 #[test]
 #[ignore = "needs a server"]
 fn a_server_repository_has_its_name_branch_and_host() {

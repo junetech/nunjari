@@ -537,13 +537,13 @@ impl Changes {
                 return changed;
             }
         };
+        // Another repository or branch can have the same files.
+        let switched = (&self.top, &self.branch) != (&report.top, &report.branch);
         if (&self.top, &self.git_dir) != (&report.top, &report.git_dir) {
             self.tree = None;
             self.top = report.top.clone();
             self.git_dir = report.git_dir.clone();
         }
-        // Another branch can have the same files.
-        let switched = self.branch != report.branch;
         self.branch = std::mem::take(&mut report.branch);
         self.ignored = std::mem::take(&mut report.ignored);
         if let Some(tree) = &self.tree {
