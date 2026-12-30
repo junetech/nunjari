@@ -95,7 +95,7 @@ fn heading(rt: &Runtime<App>, half: usize, name: &str) -> Option<f32> {
     (y > -1.0 && y + found[3] < height + 1.0).then_some(y)
 }
 
-fn document_in(rt: &mut Runtime<App>, id: u64) -> &mut Rendered {
+pub(super) fn document_in(rt: &mut Runtime<App>, id: u64) -> &mut Rendered {
     rt.state.text_in(id).unwrap().rendered().unwrap()
 }
 
@@ -368,6 +368,29 @@ fn a_heading_stays_in_place_while_images_above_load() {
         let last = heading(&rt, 0, "제목");
         let is_same = last.is_some_and(|y| (y - first).abs() < 1.0);
         assert!(is_same, "{paragraphs}: {first} -> {last:?}");
+        let heights = |rt: &Runtime<App>| {
+            rt.elements()
+                .into_iter()
+                .filter(|e| e.role == "image" && e.label.as_deref() == Some("그림"))
+                .map(|e| e.rect[3])
+                .collect::<Vec<_>>()
+        };
+        let mounted = heights(&rt);
+        assert!(!mounted.is_empty());
+        assert!(mounted.iter().all(|&h| h == HEIGHT as f32), "{mounted:?}");
+
+        // In a long document, a lower image can push the first one out of the virtual list's
+        // mounted rows before it loads. Visit the top so Rune measures all three images.
+        let top = key(&rt, 0);
+        rt.update(|_, tx| tx.scroll_to_y(top, 0.0));
+        rest(&mut rt);
+        assert_eq!(heights(&rt), [HEIGHT as f32; 3], "{paragraphs}");
+        follow(&mut rt, "제목", "제목");
+        let again = heading(&rt, 0, "제목").unwrap();
+        assert!(
+            (again - first).abs() < 1.0,
+            "{paragraphs}: {first} -> {again}"
+        );
         // Each image takes the place of a line of text, which is less than 30 points high.
         let grown = offset(&rt, 0) - above;
         assert!(grown > 3.0 * (HEIGHT - 30.0), "{paragraphs}: {grown}");

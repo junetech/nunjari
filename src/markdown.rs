@@ -321,7 +321,6 @@ impl Rendered {
         let (images, held) = (self.images.clone(), self.held.clone());
         let connection = self.connection;
         let folder = self.folder.clone();
-        let pictures = self.preview.images.clone();
         let dark = k.dark;
         #[cfg(test)]
         let gate = self.gate.clone();
@@ -334,7 +333,7 @@ impl Rendered {
             .wrap_anywhere(true)
             .word_break(word_break)
             .images(move |source| {
-                match target(&folder, html::Picture::source(&pictures, source, dark)) {
+                match target(&folder, &html::image_source(source, dark)) {
                     Target::File(at) => Some(load(
                         &images,
                         &mut held.borrow_mut(),
@@ -639,6 +638,7 @@ fn dialect() -> Dialect {
         .footnote_links(true)
         .details(true)
         .hide_html_comments(true)
+        .html_images(true)
         .single_tilde(true)
         .commonmark_list_interrupts(true)
 }
@@ -1043,10 +1043,11 @@ mod tests {
 
     /// Fragments of unfinished Markdown. Use `¦` for a literal `|` within a fragment.
     const PIECES: &str = "<details>|<details>|<details open>|</details>|</details>|<summary>|\
-        </summary>|<details\n>|<details/>|<!--|-->|<img src=a alt=\"b\">|<img src='|'>|<p>|</p>|\
-        <picture>|</picture>|<source srcset=b>|<pre>|</pre>|<br>|<b>|</b>|[^a]|[^a]|[^b]|![^a]|\
-        [^a-2]|\\[^a]|[^a]: |\n[^a]: |\n[^a]:|\n[^b]: |\n[^a-2]: |\n    |\n    |\n\n    |\n\n    |\n|\
-        \n\n|> |\n> |- |\n- |\n  |1. |\n14. |\n   14. |```|\n```\n|\n    ```\n|~~~|~|~~|$|$$|$`|`$|`|``|\
+        </summary>|<details\n>|<details/>|<!--|-->|<img src=a alt=\"b\">|<img src='|\
+        <img src=a alt='\n|'>|<p>|</p>|<picture>|</picture>|<source srcset=b>|<pre>|</pre>|<br>|\
+        <b>|</b>|[^a]|[^a]|[^b]|![^a]|[^a-2]|\\[^a]|[^a]: |\n[^a]: |\n[^a]:|\n[^b]: |\n[^a-2]: |\
+        \n    |\n    |\n\n    |\n\n    |\n|\n\n|> |\n> |- |\n- |\n  |1. |\n14. |\n   14. |\
+        ```|\n```\n|\n    ```\n|~~~|~|~~|$|$$|$`|`$|`|``|\
         \n\n¦ a ¦ b[^a] ¦\n¦ --- ¦ --- ¦\n|# |\n\n## |\n---\n|가|나 다|é|\t|\r\n|*|**|[|]|\
         (|)|](#a)|\\|\\[|\\]|!|&amp;|<|>|\"|'|https://a.example|\u{feff}|\0";
 

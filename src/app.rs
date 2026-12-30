@@ -15,6 +15,8 @@ mod halves;
 #[cfg(test)]
 mod heading_tests;
 #[cfg(test)]
+mod html_image_tests;
+#[cfg(test)]
 mod image_tests;
 #[cfg(test)]
 mod reference_tests;
