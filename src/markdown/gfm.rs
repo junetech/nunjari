@@ -60,6 +60,17 @@ pub(super) fn without_marks(line: &str) -> &str {
     line.trim_start_matches([' ', '\t', '>'])
 }
 
+/// The text without the empty lines at its end. They can have the marks of the quotes around it.
+pub(super) fn without_empty_lines(text: &str) -> &str {
+    let mut text = text.trim_end();
+    while let Some((rest, last)) = text.rsplit_once('\n')
+        && without_marks(last).is_empty()
+    {
+        text = rest.trim_end();
+    }
+    text
+}
+
 /// The length of the number in front of a list item such as `14. text`.
 fn number(line: &str) -> Option<usize> {
     let length = line.bytes().take_while(u8::is_ascii_digit).count();
@@ -203,7 +214,7 @@ impl<'a> Reader<'a> {
     /// Find the place for the links back in the footnote at `span`: behind the last paragraph, or
     /// in a paragraph of their own. `None` if Rune would not read them as links there.
     fn place_back(&self, last: &Last, span: &Range<usize>) -> Option<(usize, String, String)> {
-        let end = span.start + self.source[span.clone()].trim_end().len();
+        let end = span.start + without_empty_lines(&self.source[span.clone()]).len();
         let line = self.source[..span.start].rfind('\n').map_or(0, |i| i + 1);
         let marks = &self.source[line..span.start];
         // Repeat the marks of the quotes around the footnote, and stay in the lists around it.
@@ -300,10 +311,7 @@ impl Note {
             Event::Start(Tag::FootnoteDefinition(_)) | Event::End(TagEnd::FootnoteDefinition) => {}
             // Only the start arrives here for some of these blocks.
             Event::Start(Tag::HtmlBlock) => {
-                // The last lines can have only the marks of the quotes around the footnote.
-                let mut lines = text.lines().rev().map(without_marks);
-                let last = lines.find(|line| !line.is_empty());
-                self.last = match last.is_some_and(|line| line.trim_end().ends_with('>')) {
+                self.last = match without_empty_lines(text).ends_with('>') {
                     true => Last::Other,
                     false => Last::Html,
                 };
@@ -608,6 +616,37 @@ mod tests {
             (
                 "가[^a]\n\n[^a]: 하나\n\n[^a]: <img src=a alt=\"나\">\n14. 다",
                 "가<#note-0|¹> / list(다) / --- / list(하나 <#ref-0|↩>)",
+            ),
+            // A comment ends a footnote too.
+            (
+                "가[^a]\n\n[^a]: 하나\n<!-- -->\n    나\n\n다",
+                "가<#note-0|¹> / code(나) / 다 / --- / list(하나 <#ref-0|↩>)",
+            ),
+            (
+                "가[^a]\n\n[^a]: 하나\n\n[^a]: 둘\n<!-- -->\n    나\n\n다",
+                "가<#note-0|¹> / code(나) / 다 / --- / list(하나 <#ref-0|↩>)",
+            ),
+            (
+                "가[^a]\n\n[^a]: 하나\n- <!-- -->\n\n  나",
+                "가<#note-0|¹> / list(나) / --- / list(하나 <#ref-0|↩>)",
+            ),
+            (
+                "가[^a]\n\n[^a]: 하나\n\n- 나\n<!-- -->\n    [^a]: 다",
+                "가<#note-0|¹> / list(나) / code([^a]: 다) / --- / list(하나 <#ref-0|↩>)",
+            ),
+            // The end of `<details>` is not text.
+            (
+                "가[^a]\n\n[^a]: <details>\n\n    나\n\n    </details>\n\n다",
+                "가<#note-0|¹> / 다 / --- / list(quote(나) / <#ref-0|↩>)",
+            ),
+            (
+                "가[^a]\n\n> [^a]: <details>\n>\n>     나\n>\n>     </details>\n>\n\n다",
+                "가<#note-0|¹> / quote() / 다 / --- / list(quote(나) / <#ref-0|↩>)",
+            ),
+            // The next line is another list, and not the next item.
+            (
+                "가[^a]\n\n[^a]: 하나\n\n[^a]: - <img src=a alt=\"나\">\n2. 다\n\n라",
+                "가<#note-0|¹> / list(다) / 라 / --- / list(하나 <#ref-0|↩>)",
             ),
             // No footnotes.
             ("가[^없음] 나", "가[^없음] 나"),

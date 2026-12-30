@@ -72,6 +72,7 @@ impl Preview {
             from: 0,
             preview: Self::default(),
             images: Vec::new(),
+            has_notes: source.contains("[^"),
         };
         let mut changes = hidden(source, &tags);
         changes.extend(edits.into_iter().map(|(span, t)| (span, Change::Text(t))));
@@ -82,10 +83,12 @@ impl Preview {
                 writer.copy(span.start);
                 writer.change(span.end, change);
             }
-            // The last picture can end in this block.
+            // The last picture can end in this block. The links of a footnote can follow it.
+            let end = gfm::without_empty_lines(&source[block.span.clone()]).len();
+            let end = block.span.start + end;
             if writer.from < block.span.end
                 && (writer.from > block.span.start
-                    || changes.peek().is_some_and(|c| c.0.start < block.span.end))
+                    || changes.peek().is_some_and(|c| c.0.start < end))
             {
                 writer.block(block, &mut changes);
             }
@@ -124,6 +127,9 @@ impl Preview {
     }
 }
 
+/// Rune reads this as an HTML block and shows nothing, because no `<summary>` is open.
+const NOTHING: &str = "</summary>";
+
 /// What the rendered view shows instead of a part of the source.
 enum Change<'a> {
     Nothing,
@@ -138,6 +144,8 @@ struct Writer<'a> {
     from: usize,
     preview: Preview,
     images: Vec<Picture>,
+    /// The document can have footnotes.
+    has_notes: bool,
 }
 
 /// In an unfinished document, a change can start in a part that is already written. It follows
@@ -195,6 +203,7 @@ impl Writer<'_> {
         }
         let mut before = Before::Nothing;
         let mut at = self.from;
+        let start = self.from;
         for line in &block.lines {
             // A comment or picture can end in a later line.
             at = at.max(line.start);
@@ -244,27 +253,38 @@ impl Writer<'_> {
         let end = source[..block.span.end]
             .trim_end_matches(['\r', '\n'])
             .len();
+        // Without a block here, the next line could go into a footnote, and Rune leaves out some
+        // of them.
+        let is_mark = self.has_notes && before == Before::Nothing && self.from == start;
         if self.from < end {
-            self.replace(end, "");
+            self.replace(end, if is_mark { NOTHING } else { "" });
         }
-        if before != Before::Nothing {
-            self.end_paragraph(block, changes);
+        if is_mark || before != Before::Nothing {
+            self.end_block(block, changes);
         }
     }
 
-    /// An HTML block ends with its quote, list, or footnote. The paragraph that replaces it would
-    /// go on in the next line, so it needs an empty line.
-    fn end_paragraph<'a>(
+    /// An HTML block ends with its quote, list, or footnote. The block that replaces it would go
+    /// on in the next line, so it needs an empty line.
+    fn end_block<'a>(
         &mut self,
         block: &Block,
         changes: &mut Peekable<impl Iterator<Item = (Range<usize>, Change<'a>)>>,
     ) {
         let next = block.span.end;
         let line = self.source[next..].lines().next().unwrap_or_default();
-        let text = gfm::without_marks(line);
-        // An empty line in front of the next item would change the list.
-        let is_item = block.is_in_list && starts_item(text);
-        if text.is_empty() || is_item || !self.source[..next].ends_with('\n') {
+        // The next line can have other marks than those of the quotes around both lines.
+        let marks = match &block.next {
+            Some(part) if part.start < next + line.len() => {
+                // An empty line in front of the next item would change the list.
+                if part.is_next_item {
+                    return;
+                }
+                &line[..part.start.saturating_sub(next)]
+            }
+            _ => &line[..line.len() - gfm::without_marks(line).len()],
+        };
+        if marks == line || !self.source[..next].ends_with('\n') {
             return;
         }
         while let Some((span, change)) = changes.next_if(|c| c.0.start < next) {
@@ -273,8 +293,6 @@ impl Writer<'_> {
         }
         self.copy(next);
         if self.from == next {
-            // Stay in the quotes around both lines.
-            let marks = &line[..line.len() - text.len()];
             self.replace(next, &format!("{marks}\n"));
         }
     }
@@ -301,17 +319,6 @@ impl Writer<'_> {
             _ => String::new(),
         }
     }
-}
-
-/// Whether a line starts a list item.
-fn starts_item(line: &str) -> bool {
-    let rest = line.trim_start_matches(|c: char| c.is_ascii_digit());
-    let marks: &[char] = match rest.len() < line.len() {
-        true => &['.', ')'],
-        false => &['-', '+', '*'],
-    };
-    let rest = rest.strip_prefix(marks);
-    rest.is_some_and(|r| r.is_empty() || r.starts_with([' ', '\t']))
 }
 
 /// What a block has in front of the next text or image.
@@ -365,7 +372,14 @@ struct Block {
     span: Range<usize>,
     /// The text of the block without the marks of the quotes and lists around it.
     lines: Vec<Range<usize>>,
-    is_in_list: bool,
+    next: Option<Next>,
+}
+
+/// What follows an HTML block.
+struct Next {
+    start: usize,
+    /// It is the next item of a list around the block, and not the first one of another list.
+    is_next_item: bool,
 }
 
 struct Parts {
@@ -383,16 +397,23 @@ struct Parts {
 fn read(source: &str) -> Parts {
     let mut reader = gfm::Reader::new(source);
     let mut tags = Vec::new();
-    let mut blocks = Vec::new();
-    // The number of list items around the current event.
-    let mut items = 0;
+    let mut blocks: Vec<Block> = Vec::new();
+    let mut is_behind_block = false;
     let mut events = Parser::new_ext(source, gfm::options()).into_offset_iter();
     while let Some((event, span)) = events.next() {
         reader.read(&event, &span);
+        if is_behind_block && !matches!(event, Event::End(_)) {
+            is_behind_block = false;
+            if let Some(block) = blocks.last_mut() {
+                block.next = Some(Next {
+                    start: span.start,
+                    // Another list has a start of its own in front of its first item.
+                    is_next_item: matches!(event, Event::Start(Tag::Item)),
+                });
+            }
+        }
         match event {
             Event::InlineHtml(_) => tags.push(span),
-            Event::Start(Tag::Item) => items += 1,
-            Event::End(TagEnd::Item) => items -= 1,
             Event::Start(Tag::HtmlBlock) => {
                 let block = &source[span.clone()];
                 let name = block
@@ -420,8 +441,9 @@ fn read(source: &str) -> Parts {
                 blocks.push(Block {
                     span,
                     lines,
-                    is_in_list: items > 0,
+                    next: None,
                 });
+                is_behind_block = true;
             }
             _ => {}
         }

@@ -1063,22 +1063,35 @@ mod tests {
         }
     }
 
-    /// The letters of the text, each with the quotes, list items, and footnotes around it.
+    /// The letters of the text, each with the quotes, list items, and footnotes around it. Lists
+    /// and items have numbers, so that two lists are not the same one.
     fn letters(text: &str) -> Vec<(char, String)> {
-        let events = Parser::new_ext(text, gfm::options()).into_offset_iter();
-        let mut around = String::new();
+        let mut around = Vec::new();
         let mut letters = Vec::new();
-        for (event, _) in events {
+        let (mut lists, mut items) = (0, 0);
+        for (event, _) in Parser::new_ext(text, gfm::options()).into_offset_iter() {
             match event {
-                Event::Start(Tag::BlockQuote(_)) => around.push('>'),
-                Event::Start(Tag::Item) => around.push('-'),
-                Event::Start(Tag::FootnoteDefinition(_)) => around.push('^'),
-                Event::End(TagEnd::BlockQuote(_) | TagEnd::Item | TagEnd::FootnoteDefinition) => {
+                Event::Start(Tag::BlockQuote(_)) => around.push(">".to_owned()),
+                Event::Start(Tag::FootnoteDefinition(_)) => around.push("^".to_owned()),
+                Event::Start(Tag::List(first)) => {
+                    lists += 1;
+                    around.push(format!("list {lists} from {first:?}"));
+                }
+                Event::Start(Tag::Item) => {
+                    items += 1;
+                    around.push(format!("item {items}"));
+                }
+                Event::End(
+                    TagEnd::BlockQuote(_)
+                    | TagEnd::FootnoteDefinition
+                    | TagEnd::List(_)
+                    | TagEnd::Item,
+                ) => {
                     around.pop();
                 }
                 Event::Text(t) | Event::Code(t) => {
                     let found = t.chars().filter(|c| "가나다라é".contains(*c));
-                    letters.extend(found.map(|c| (c, around.clone())));
+                    letters.extend(found.map(|c| (c, around.join(" "))));
                 }
                 _ => {}
             }
@@ -1093,6 +1106,72 @@ mod tests {
         letters(doc)
             .into_iter()
             .all(|letter| shown.any(|s| s == letter))
+    }
+
+    /// Each group of quotes, lists, and footnotes around an image, with each start of the next
+    /// line.
+    #[test]
+    fn the_line_behind_an_image_stays_where_it_is() {
+        let marks = ["> ", "- ", "1. ", "[^a]: "];
+        let mut around = vec![String::new()];
+        let mut from = 0;
+        for _ in 0..3 {
+            let last = from..around.len();
+            from = last.end;
+            for n in last {
+                around.extend(marks.map(|mark| format!("{}{mark}", around[n])));
+            }
+        }
+        let next = [
+            "",
+            "> ",
+            "> > ",
+            "- ",
+            "* ",
+            "1. ",
+            "2. ",
+            "2) ",
+            "  ",
+            "   ",
+            "    ",
+            "  - ",
+            "   2. ",
+            "> - ",
+            "> 2. ",
+            ">   - ",
+            ">    2. ",
+            "    > ",
+            "     > 2. ",
+            "[^b]: ",
+            "# ",
+        ];
+        let images = [
+            "<img src=a>",
+            "<p>가<img src=a></p>",
+            "<!-- c --> 가",
+            "<!-- c -->",
+        ];
+        for front in [
+            "",
+            "나\n",
+            "> 나\n",
+            "é[^a]\n\n[^a]: 나\n",
+            "é[^a]\n\n[^a]: 나\n\n",
+        ] {
+            for (around, next) in around.iter().flat_map(|a| next.map(|n| (a, n))) {
+                for image in images {
+                    let doc = format!("{front}{around}{image}\n{next}다\n\n라");
+                    // Without footnotes, two lists around a comment are one list in the view.
+                    if image == "<!-- c -->" && !doc.contains("[^") {
+                        continue;
+                    }
+                    let preview = html::Preview::new(&doc);
+                    let body = preview.body(&doc);
+                    check_edits(&doc, body);
+                    assert!(keeps_containers(&doc, body), "{doc:?}: {body:?}");
+                }
+            }
+        }
     }
 
     fn check_view(doc: &str, body: &str, blocks: &[Block], quotes: &[Option<usize>]) {

@@ -636,12 +636,12 @@ fn a_markdown_reference_keeps_source_lines_after_html() {
 }
 
 #[test]
-fn a_markdown_reference_keeps_source_lines_behind_an_image_in_a_quote() {
+fn a_markdown_reference_keeps_source_lines_behind_an_image_or_comment() {
     let dir = TempDir::new("reference image");
     let path = dir.0.join("a.md");
     let image = "<img src='base.png'>";
     let doc = format!(
-        "가[^a]\n\n> {image}\n나 하나\n나 둘\n\n> > {image}\n> 다\n\n- {image}\n- 라\n\n1. {image}\n\n   {image}\n마\n\n[^a]: 각주\n\n[^a]: {image}\n바 하나\n바 둘\n\n끝\n"
+        "가[^a]\n\n> {image}\n나 하나\n나 둘\n\n> > {image}\n> 다\n\n- {image}\n- 라\n\n1. {image}\n\n   {image}\n마\n\n[^a]: 각주\n\n[^a]: {image}\n바 하나\n바 둘\n\n끝\n\n> - {image}\n2. 사\n\n[^a]: 둘\n<!-- -->\n    아\n"
     );
     std::fs::write(&path, &doc).unwrap();
     let (mut rt, _rx) = open(&[&path], &dir.0.join("session.json"));
@@ -656,6 +656,8 @@ fn a_markdown_reference_keeps_source_lines_behind_an_image_in_a_quote() {
         ("바 하나", 0..10, "21", "바 하나"),
         ("바 하나", 0..99, "21-22", "바 하나 바 둘"),
         ("끝", 0..3, "24", "끝"),
+        ("사", 0..3, "27", "사"),
+        ("아", 0..3, "31", "아"),
         ("각주", 0..6, "18", "각주"),
     ] {
         let at = path_of(&rt, text, 0);
