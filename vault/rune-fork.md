@@ -11,20 +11,34 @@ Nunjari는 [Rune 원본](https://github.com/anomalyco/rune)의 `dev`를 수정�
 | 구분 | 커밋 또는 태그 |
 | --- | --- |
 | 원본 기준 커밋 | [`0c0db417a7116d16287d5206efd3328509090cb4`](https://github.com/anomalyco/rune/commit/0c0db417a7116d16287d5206efd3328509090cb4) |
-| Nunjari에서 사용하는 커밋 | [`fc4f42d7c53a08f51d609e6325749438389eb9cd`](https://github.com/junetech/rune/commit/fc4f42d7c53a08f51d609e6325749438389eb9cd) |
-| 포크의 브랜치 | `refresh/nunjari-0c0db417a` |
-| 보존 태그 | [`nunjari-fc4f42d7c`](https://github.com/junetech/rune/tree/nunjari-fc4f42d7c) |
-| 이전 보존 태그 | [`nunjari-314f9991f`](https://github.com/junetech/rune/tree/nunjari-314f9991f), [`nunjari-206b7f8c2`](https://github.com/junetech/rune/tree/nunjari-206b7f8c2) |
+| Nunjari에서 사용하는 커밋 | [`0b0737ab1cd52c5a7fcde6d9dc4f9b4e104b08be`](https://github.com/junetech/rune/commit/0b0737ab1cd52c5a7fcde6d9dc4f9b4e104b08be) |
+| 포크의 브랜치 | `feat/markdown-dialect-options` |
+| 보존 태그 | [`nunjari-0b0737ab1`](https://github.com/junetech/rune/tree/nunjari-0b0737ab1) |
+| 이전 보존 태그 | [`nunjari-fc4f42d7c`](https://github.com/junetech/rune/tree/nunjari-fc4f42d7c), [`nunjari-314f9991f`](https://github.com/junetech/rune/tree/nunjari-314f9991f), [`nunjari-206b7f8c2`](https://github.com/junetech/rune/tree/nunjari-206b7f8c2) |
 
 ## 포크에 남겨 둔 변경
 
-이전 포크에서 가져온 세 커밋을 수정 없이 아래 순서로 적용했습니다.
+이전 포크의 세 커밋을 유지하고 Markdown 옵션을 추가했습니다.
 
 | 커밋 | 변경한 이유 | 원본으로 대체하기 전에 확인할 사항 |
 | --- | --- | --- |
 | [`1d7cd954a`](https://github.com/junetech/rune/commit/1d7cd954a025cbfcb0e53a53b5a521195b89ad9c) | Windows에서 수식 이미지를 CPU 메모리에도 보관해 [반복 요청](https://github.com/anomalyco/rune/issues/12023)을 막습니다. | 서로 다른 수식이 20개인 Markdown 문서와 250개인 문서를 각각 엽니다. 수식을 모두 표시한 뒤 이미지 요청이 멈추고 화면에 빈칸이 없는지 확인합니다. |
 | [`17babedb7`](https://github.com/junetech/rune/commit/17babedb7d7f5e33431e9083a15bdd9acf4a6a73) | Windows 보조 창이 받은 닫기 요청을 앱 창에 전달합니다. | 최소화한 창을 다른 프로그램에서 닫았을 때 앱이 종료되고 다시 열면 탭과 읽던 위치가 복원되는지 확인합니다. |
 | [`fc4f42d7c`](https://github.com/junetech/rune/commit/fc4f42d7c53a08f51d609e6325749438389eb9cd) | Markdown 표의 열 너비를 계산할 때 줄 나눔 기준을 적용하는지 확인합니다. 테스트만 추가했습니다. | 원본에서도 표의 열 너비를 테스트하면 이 커밋을 뺍니다. |
+| [`0b0737ab1`](https://github.com/junetech/rune/commit/0b0737ab1cd52c5a7fcde6d9dc4f9b4e104b08be) | 문서 구조를 유지하면서 HTML 주석을 숨기고 취소선과 번호 목록을 처리합니다. | 아래 세 옵션의 동작과 참조 복사의 줄 번호를 확인합니다. |
+
+### Markdown 옵션
+
+세 옵션은 기본으로 꺼져 있습니다. 눈자리에서는 모두 켭니다.
+
+- `hide_html_comments`는 블록의 경계를 정한 뒤 주석을 숨깁니다. 주석으로 나뉜
+  두 목록이 합쳐지거나 각주 뒤의 코드가 각주에 들어가면 안 됩니다.
+  접이식 구역을 찾을 때도 `markdown::html_comments`가 반환한 범위를 건너뜁니다.
+  이 범위는 인용 기호와 목록 기호를 뺀 HTML 블록의 UTF-8 바이트 기준입니다.
+- `single_tilde`는 `~글~`과 `~~글~~`에 모두 취소선을 긋습니다. 할 일의
+  `[~]` 안에 있는 물결표는 취소선의 시작이나 끝으로 해석하지 않습니다.
+- `commonmark_list_interrupts`는 문단 중간에서 1로 시작하는 번호 목록만
+  허용합니다. 빈 줄 다음에는 다른 번호로도 목록을 시작할 수 있습니다.
 
 ## 원본에서 가져온 변경
 
@@ -81,6 +95,16 @@ cargo tree --locked -e normal --target x86_64-pc-windows-msvc `
 
 ## 포크와 원본의 테스트 결과
 
+### Markdown 옵션 추가 전후
+
+같은 Windows 11 PC에서 `rune-kit-core`의 Markdown 테스트를 실행했습니다.
+옵션을 추가하기 전(`fc4f42d7c`)에는 589개, 추가한 뒤(`0b0737ab1`)에는
+607개가 통과했습니다. 두 버전 모두 표에서 줄을 바꿀 때 글자의 위치를 검사하는
+`streamed_value_appended_during_a_wrap_keeps_the_prefix_on_its_arc`만
+실패했습니다. 새로 추가한 테스트 18개는 모두 통과했습니다.
+
+### 원본 갱신 직후
+
 2026-12-30에 Windows 11 x64에서 포크 `fc4f42d7c`를 테스트했습니다. 실패한
 테스트는 같은 PC에서 원본 `0c0db417a`로 다시 실행하거나 원본 저장소의
 [Windows CI](https://github.com/anomalyco/rune/actions/runs/52624455647)
@@ -125,9 +149,9 @@ cargo tree --locked -e normal --target x86_64-pc-windows-msvc `
    ```powershell
    git fetch upstream dev:refs/remotes/upstream/dev
    git fetch origin dev:refs/remotes/origin/dev nunjari:refs/remotes/origin/nunjari
-   git fetch origin tag nunjari-fc4f42d7c
+   git fetch origin tag nunjari-0b0737ab1
    git log --oneline 0c0db417a..upstream/dev
-   git log --reverse --oneline 0c0db417a..nunjari-fc4f42d7c
+   git log --reverse --oneline 0c0db417a..nunjari-0b0737ab1
    ```
 
 2. `upstream/dev`에서 임시 브랜치를 만듭니다. 원본에서 해결된 변경은 위 표의
@@ -141,6 +165,7 @@ cargo tree --locked -e normal --target x86_64-pc-windows-msvc `
    cargo test --locked -p rune-unicode --test ucd_conformance
    cargo test --locked -p rune-window --features windows --lib wm_close_on_helper_window
    cargo test --locked -p rune-el --lib text_spec::storage
+   cargo test --locked -p rune-kit-core --features syntax,markdown,mermaid,math --lib markdown::dialect_tests
    cargo test --locked -p rune-kit-core --features math,code-editor --lib -- `
      diff:: math:: inline_code_and_hanja syntax_session_for_path_highlights_bib `
      cached_digest_populates_clones_and_invalidates_on_builders code_editor::source_tests `

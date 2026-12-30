@@ -1,4 +1,4 @@
-//! Hide HTML comments, convert images, and apply [`super::gfm`] edits to the preview.
+//! Convert HTML images and apply [`super::gfm`] edits to the preview. Rune hides HTML comments.
 //! Source view and search use the original file.
 use std::fmt::Write;
 use std::iter::Peekable;
@@ -47,7 +47,7 @@ impl Preview {
         // Escape these tags in table cells even when the opening tag is missing.
         let has_tag = has_details || has(&["/details", "summary", "/summary"]);
         // Most documents need neither a second parse nor a copy of the source.
-        let mut preview = match has_tag || has(&["!--", "img"]) || gfm::is_needed(source) {
+        let mut preview = match has_tag || has(&["img"]) || gfm::is_needed(source) {
             true => Self::changed(source),
             false => Self::default(),
         };
@@ -71,9 +71,8 @@ impl Preview {
             from: 0,
             preview: Self::default(),
             images: Vec::new(),
-            has_notes: source.contains("[^"),
         };
-        let mut changes = hidden(source, &tags);
+        let mut changes = hidden(source, &tags, blocks.len());
         changes.extend(edits.into_iter().map(|(span, t)| (span, Change::Text(t))));
         changes.sort_by_key(|(span, _)| (span.start, span.end));
         let mut changes = changes.into_iter().peekable();
@@ -126,8 +125,8 @@ impl Preview {
     }
 }
 
-/// Preserve the block boundary. Rune hides this tag when no `<summary>` is open.
-const NOTHING: &str = "</summary>";
+/// Replace an empty wrapper with a comment so Rune preserves the block boundary.
+const EMPTY_BLOCK: &str = "<!-- -->";
 
 /// Replacement for a source range in the preview.
 enum Change<'a> {
@@ -143,8 +142,6 @@ struct Writer<'a> {
     from: usize,
     preview: Preview,
     images: Vec<Picture>,
-    /// The source contains a possible footnote marker.
-    has_notes: bool,
 }
 
 /// Edits can overlap in unfinished documents. Apply each edit after the text already written.
@@ -251,13 +248,13 @@ impl Writer<'_> {
         let end = source[..block.span.end]
             .trim_end_matches(['\r', '\n'])
             .len();
-        // Removing the entire block can move the next line into a duplicate footnote,
-        // which Rune omits from the preview.
-        let is_mark = self.has_notes && before == Before::Nothing && self.from == start;
+        // Dropping the block can merge lists or extend a footnote into the next line.
+        let has_picture_end = start > block.span.start;
+        let is_empty = before == Before::Nothing && self.from == start && !has_picture_end;
         if self.from < end {
-            self.replace(end, if is_mark { NOTHING } else { "" });
+            self.replace(end, if is_empty { EMPTY_BLOCK } else { "" });
         }
-        if is_mark || before != Before::Nothing {
+        if has_picture_end || before != Before::Nothing {
             self.end_block(block, changes);
         }
     }
@@ -329,24 +326,35 @@ enum Before {
     Break,
 }
 
-/// Find comments, images, and the tags that wrap images.
-fn hidden<'a>(source: &'a str, tags: &[Range<usize>]) -> Vec<(Range<usize>, Change<'a>)> {
+/// Find images and their enclosing tags. If we convert an HTML block to a paragraph,
+/// remove its comments too. Otherwise their contents can start new Markdown blocks.
+fn hidden<'a>(source: &'a str, tags: &[Tagged], blocks: usize) -> Vec<(Range<usize>, Change<'a>)> {
     let mut found = Vec::new();
+    let mut comments = Vec::new();
+    let mut is_paragraph = vec![false; blocks];
+    let mut change = |tags: &[Tagged]| {
+        for block in tags.iter().filter_map(|tag| tag.block) {
+            is_paragraph[block] = true;
+        }
+    };
     // For each element, its open tags and the number of pictures before them.
-    let mut open: [Vec<(Range<usize>, usize)>; AROUND.len()] = Default::default();
+    let mut open: [Vec<(usize, usize)>; AROUND.len()] = Default::default();
     let mut pictures = 0;
     let mut from = 0;
-    for (i, span) in tags.iter().enumerate() {
-        if span.start < from {
+    for (i, tag) in tags.iter().enumerate() {
+        if i < from {
             continue;
         }
+        let span = &tag.span;
         let raw = &source[span.clone()];
         if raw.starts_with("<!--") {
-            found.push((span.clone(), Change::Nothing));
-        } else if let Some((pic, alt, end)) = picture(source, &tags[i..]) {
+            comments.push(tag);
+        } else if let Some((pic, alt, count)) = picture(source, &tags[i..]) {
+            from = i + count;
+            change(&tags[i..from]);
+            let end = tags[from - 1].span.end;
             found.push((span.start..end, Change::Image(pic, alt)));
             pictures += 1;
-            from = end;
         } else {
             let name = raw.trim_matches(['<', '/', '>']).split_ascii_whitespace();
             let name = name.into_iter().next().unwrap_or_default();
@@ -354,16 +362,28 @@ fn hidden<'a>(source: &'a str, tags: &[Range<usize>]) -> Vec<(Range<usize>, Chan
                 continue;
             };
             if !raw.starts_with("</") {
-                open[n].push((span.clone(), pictures));
+                open[n].push((i, pictures));
             } else if let Some((start, before)) = open[n].pop()
                 && before < pictures
             {
-                found.push((start, Change::Nothing));
-                found.push((span.clone(), Change::Nothing));
+                for i in [start, i] {
+                    change(&tags[i..=i]);
+                    found.push((tags[i].span.clone(), Change::Nothing));
+                }
             }
         }
     }
+    let comments = comments.into_iter();
+    let comments = comments.filter(|tag| tag.block.is_some_and(|n| is_paragraph[n]));
+    found.extend(comments.map(|tag| (tag.span.clone(), Change::Nothing)));
     found
+}
+
+/// A comment or tag.
+struct Tagged {
+    span: Range<usize>,
+    /// Index of the enclosing HTML block, or `None` for inline HTML.
+    block: Option<usize>,
 }
 
 struct Block {
@@ -381,8 +401,7 @@ struct Next {
 }
 
 struct Parts {
-    /// Comments and tags.
-    tags: Vec<Range<usize>>,
+    tags: Vec<Tagged>,
     /// HTML blocks that can contain comments and tags.
     blocks: Vec<Block>,
     /// Edits from the Markdown parser.
@@ -411,7 +430,7 @@ fn read(source: &str) -> Parts {
             }
         }
         match event {
-            Event::InlineHtml(_) => tags.push(span),
+            Event::InlineHtml(_) => tags.push(Tagged { span, block: None }),
             Event::Start(Tag::HtmlBlock) => {
                 let block = &source[span.clone()];
                 let name = block
@@ -428,7 +447,10 @@ fn read(source: &str) -> Parts {
                 for (part, local) in Parser::new_inline(block, Options::empty()).into_offset_iter()
                 {
                     if let Event::InlineHtml(_) = part {
-                        tags.push(span.start + local.start..span.start + local.end);
+                        tags.push(Tagged {
+                            span: span.start + local.start..span.start + local.end,
+                            block: Some(blocks.len()),
+                        });
                     }
                 }
                 let lines = events
@@ -453,23 +475,24 @@ fn read(source: &str) -> Parts {
     }
 }
 
-/// Accept a standalone img, or a complete picture containing sources and one img.
+/// Accept a standalone img, or a complete picture containing sources and one img. Return the
+/// picture, its alternative text, and the number of its tags.
 /// Never consume intervening prose or code on a missing or misplaced closing tag.
-fn picture<'a>(source: &'a str, tags: &[Range<usize>]) -> Option<(Picture, &'a str, usize)> {
-    let first = &tags[0];
+fn picture<'a>(source: &'a str, tags: &[Tagged]) -> Option<(Picture, &'a str, usize)> {
+    let first = &tags[0].span;
     let tag = TagRef::read(&source[first.clone()])?;
     let mut pic = Picture::default();
     match tag.name.as_str() {
         "img" => {
             pic.fallback = tag.src?.to_owned();
-            return Some((pic, tag.alt, first.end));
+            return Some((pic, tag.alt, 1));
         }
         "picture" => {}
         _ => return None,
     }
     let mut end = first.end;
     let mut alt = None;
-    for span in &tags[1..] {
+    for (i, Tagged { span, .. }) in tags.iter().enumerate().skip(1) {
         if !source[end..span.start].trim().is_empty() {
             return None;
         }
@@ -485,7 +508,7 @@ fn picture<'a>(source: &'a str, tags: &[Range<usize>]) -> Option<(Picture, &'a s
                 pic.fallback = child.src?.to_owned();
                 alt = Some(child.alt);
             }
-            "/picture" => return Some((pic, alt?, end)),
+            "/picture" => return Some((pic, alt?, i + 1)),
             _ => return None,
         }
     }
@@ -588,6 +611,9 @@ impl<'a> TagRef<'a> {
 
 #[cfg(test)]
 mod tests {
+    use rune_kit::markdown::parse_with;
+
+    use super::super::dialect;
     use super::*;
 
     #[test]
@@ -595,8 +621,14 @@ mod tests {
         let doc = "<!-- remove\n\nthis -->\n\n그림 <IMG ALT='a ](x)' src=\"a b.png\">\n\n앞<!--감춤-->뒤\n\n`<!-- stay -->`\n\n```html\n<img src=x>\n<!-- keep -->\n```\n";
         let preview = Preview::new(doc);
         let body = preview.body(doc);
-        assert!(!body.contains("remove"), "{body}");
-        assert!(body.contains("앞뒤"), "{body}");
+        // The preview keeps the comments until Rune renders it.
+        assert!(body.contains("<!-- remove\n\nthis -->\n"), "{body}");
+        assert!(body.contains("앞<!--감춤-->뒤"), "{body}");
+        let shown = format!("{:?}", parse_with(body, dialect()));
+        assert!(!shown.contains("remove"), "{shown}");
+        assert!(shown.contains("앞뒤"), "{shown}");
+        assert!(shown.contains("<!-- stay -->"), "{shown}");
+        assert!(shown.contains("<!-- keep -->"), "{shown}");
         assert!(body.contains("`<!-- stay -->`"));
         assert!(body.contains("<img src=x>\n<!-- keep -->"));
         assert_eq!(preview.images.len(), 1);
@@ -647,7 +679,7 @@ mod tests {
             ),
             (
                 "<div>\n\n<img src=a alt=logo>\n\n# Title\n\n</div>",
-                "\n\nIMAGE\n\n# Title\n\n",
+                "<!-- -->\n\nIMAGE\n\n# Title\n\n<!-- -->",
             ),
             // The image does not join the paragraph above it or leave the quote or list.
             ("text\n<p><img src=a alt=logo></p>", "text\n\nIMAGE"),
@@ -662,7 +694,11 @@ mod tests {
             // End the quote before the next line. Keep adjacent list items together.
             ("> <img src=a alt=logo>\nnext", "> IMAGE\n\nnext"),
             ("> > <img src=a alt=logo>\n> next", "> > IMAGE\n> \n> next"),
-            ("> <p>text<!-- c -->\nnext", "> <p>text\n\nnext"),
+            (
+                "> <p>text<!-- c --><img src=a alt=logo>\nnext",
+                "> <p>textIMAGE\n\nnext",
+            ),
+            ("> <p>text<!-- c -->\nnext", "> <p>text<!-- c -->\nnext"),
             ("- <img src=a alt=logo>\n- next", "- IMAGE\n- next"),
             ("1. <img src=a alt=logo>\n2. next", "1. IMAGE\n2. next"),
             // Other tags, and tags that are not a pair around the image.
@@ -694,22 +730,29 @@ mod tests {
     #[test]
     fn does_not_read_the_rest_of_an_html_block_as_markdown() {
         for (doc, expected) in [
-            ("<!-- c --># Title", "# Title"),
-            ("<!-- c -->    text", "text"),
-            ("<!-- a\n\n`b` [c](d)\n\ne --> f\n\ng", "f\n\ng"),
+            ("<!-- c --><img src=a># Title", "IMAGE# Title"),
+            ("<!-- c -->    text<img src=a>", "textIMAGE"),
             (
-                "<div>\n<!-- c\nd -->\n    *a*  <b>b</b>\n1. [e](f)\n</div>\n\n*g*",
-                "<div>\\\n*a*  <b>b</b>\\\n1. [e](f)\\\n</div>\n\n*g*",
+                "<!-- a\n\n`b` [c](d)\n\ne --> f <img src=a>\n\ng",
+                "fIMAGE\n\ng",
+            ),
+            (
+                "<section>\n<!-- c\nd -->\n    *a*  <b>b</b>\n1. [e](f)\n<img src=a></section>\n\n*g*",
+                "<section>\\\n*a*  <b>b</b>\\\n1. [e](f)IMAGE</section>\n\n*g*",
             ),
         ] {
+            let image = "![](nunjari-image:0)";
             let preview = Preview::new(doc);
             let body = preview.body(doc);
-            assert_eq!(decoded(body), expected, "{doc}");
+            assert_eq!(decoded(body), expected.replace("IMAGE", image), "{doc}");
             // HTML text contains no Markdown formatting.
-            let html = body.split("\n\n").next().unwrap();
+            let html = body.split("\n\n").next().unwrap().replace(image, "");
             assert!(!html.contains(['*', '[', '<', '`']), "{body}");
             // Every letter leads back to itself in the file.
-            for (i, c) in body.char_indices().filter(|c| c.1.is_alphabetic()) {
+            let link = body.find(image).unwrap();
+            let link = link..link + image.len();
+            let letters = body.char_indices().filter(|c| c.1.is_alphabetic());
+            for (i, c) in letters.filter(|c| !link.contains(&c.0)) {
                 assert!(doc[preview.original(i)..].starts_with(c), "{doc}: {i}");
             }
         }
@@ -724,6 +767,8 @@ mod tests {
             "    <img src=image.png>\n    <!-- not a comment -->",
             "<!-- no closing delimiter",
             "<details>text</details>",
+            // Rune hides these comments and preserves block boundaries.
+            "- a\n<!-- -->\n- b\n\n<div>\n<!-- c\nd -->\n    *a*\n</div>",
         ] {
             assert_eq!(Preview::new(doc).body(doc), doc);
         }

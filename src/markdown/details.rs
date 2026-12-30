@@ -1,9 +1,11 @@
 //! Number `<details>` sections in Rune's display order and match them across file revisions.
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::Range;
 
-use rune_markdown::{Event, Options, Parser, Tag};
+use rune_kit::markdown::html_comments;
+use rune_markdown::{Event, Options, Parser, Tag, TagEnd};
 
 use super::gfm;
 
@@ -24,6 +26,17 @@ struct Section {
     text: Option<u64>,
 }
 
+/// Track open sections separately for the body and each footnote.
+#[derive(Default)]
+struct Scan {
+    /// Section number and start offset for each open tag.
+    open: Vec<(usize, usize)>,
+    /// Section whose `<summary>` we are reading.
+    named: Option<usize>,
+    /// End offset of the last event.
+    end: usize,
+}
+
 impl Details {
     /// Parse the same text as Rune. `source` maps a range in the preview to the original text.
     pub fn new<'a>(body: &str, source: impl Fn(Range<usize>) -> Option<&'a str>) -> Self {
@@ -39,54 +52,81 @@ impl Details {
         // Parse the body and each footnote separately, as Rune does. A closing tag in one
         // part cannot close a section in another.
         for part in gfm::parts_in_shown_order(events) {
-            // Section number and start offset for each open tag.
-            let mut open: Vec<(usize, usize)> = Vec::new();
-            let mut end = 0;
-            // Section whose `<summary>` we are reading.
-            let mut named = None;
+            let mut scan = Scan::default();
+            // Collect the lines of the current HTML block.
+            let mut block: Vec<(Cow<str>, Range<usize>)> = Vec::new();
             for (event, span) in part {
-                end = span.end;
                 match event {
                     Event::Start(Tag::BlockQuote(_)) => details.quotes.push(None),
-                    Event::Text(text) | Event::Code(text) => details.add_name(named, &text),
-                    Event::Html(html) | Event::InlineHtml(html) => {
-                        let mut from = 0;
-                        for tag in tags(&html) {
-                            details.add_name(named, &html[from..tag.start]);
-                            from = tag.end;
-                            let tag = html[tag.start + 1..tag.end - 1].trim();
-                            let name = tag.split_ascii_whitespace().next().unwrap_or_default();
-                            match name.to_ascii_lowercase().as_str() {
-                                // Rune ignores self-closing tags.
-                                _ if tag.ends_with('/') => {}
-                                "details" => {
-                                    let n = details.sections.len();
-                                    details.quotes.push(Some(n));
-                                    details.sections.push(Section::default());
-                                    open.push((n, span.start));
-                                    named = None;
-                                }
-                                "summary" => named = open.last().map(|(n, _)| *n),
-                                "/summary" => named = None,
-                                "/details" => {
-                                    if let Some((n, start)) = open.pop() {
-                                        details.sections[n].text = hash(start..end);
-                                    }
-                                    named = None;
-                                }
-                                _ => {}
-                            }
-                        }
-                        details.add_name(named, &html[from..]);
+                    Event::Text(text) | Event::Code(text) => details.add_name(scan.named, &text),
+                    // Scan the whole block for comments that span lines.
+                    Event::Html(html) => {
+                        block.push((html, span));
+                        continue;
                     }
+                    Event::End(TagEnd::HtmlBlock) => {
+                        let html: String = block.iter().map(|(line, _)| &**line).collect();
+                        let hidden = html_comments(&html);
+                        let mut from = 0;
+                        for (line, span) in block.drain(..) {
+                            let to = from + line.len();
+                            for shown in outside(&hidden, from..to) {
+                                details.read_html(&mut scan, &html[shown], &span, &hash);
+                            }
+                            scan.end = span.end;
+                            from = to;
+                        }
+                    }
+                    // Rune hides these before it looks for tags.
+                    Event::InlineHtml(html) if html.starts_with("<!--") => {}
+                    Event::InlineHtml(html) => details.read_html(&mut scan, &html, &span, &hash),
                     _ => {}
                 }
+                scan.end = span.end;
             }
-            for (n, start) in open {
-                details.sections[n].text = hash(start..end);
+            for (n, start) in scan.open {
+                details.sections[n].text = hash(start..scan.end);
             }
         }
         details
+    }
+
+    /// Read the tags in a fragment of HTML at `span`.
+    fn read_html(
+        &mut self,
+        scan: &mut Scan,
+        html: &str,
+        span: &Range<usize>,
+        hash: &impl Fn(Range<usize>) -> Option<u64>,
+    ) {
+        let mut from = 0;
+        for tag in tags(html) {
+            self.add_name(scan.named, &html[from..tag.start]);
+            from = tag.end;
+            let tag = html[tag.start + 1..tag.end - 1].trim();
+            let name = tag.split_ascii_whitespace().next().unwrap_or_default();
+            match name.to_ascii_lowercase().as_str() {
+                // Rune ignores self-closing tags.
+                _ if tag.ends_with('/') => {}
+                "details" => {
+                    let n = self.sections.len();
+                    self.quotes.push(Some(n));
+                    self.sections.push(Section::default());
+                    scan.open.push((n, span.start));
+                    scan.named = None;
+                }
+                "summary" => scan.named = scan.open.last().map(|(n, _)| *n),
+                "/summary" => scan.named = None,
+                "/details" => {
+                    if let Some((n, start)) = scan.open.pop() {
+                        self.sections[n].text = hash(start..span.end);
+                    }
+                    scan.named = None;
+                }
+                _ => {}
+            }
+        }
+        self.add_name(scan.named, &html[from..]);
     }
 
     fn add_name(&mut self, section: Option<usize>, text: &str) {
@@ -150,6 +190,27 @@ impl Details {
     }
 }
 
+/// Yield the parts of `line` outside the hidden ranges.
+fn outside(hidden: &[Range<usize>], line: Range<usize>) -> impl Iterator<Item = Range<usize>> {
+    let first = hidden.partition_point(|h| h.end <= line.start);
+    let mut hidden = hidden[first..].iter();
+    let mut from = line.start;
+    std::iter::from_fn(move || {
+        while from < line.end {
+            let (start, next) = match hidden.next() {
+                Some(h) => (h.start.min(line.end), h.end.min(line.end)),
+                None => (line.end, line.end),
+            };
+            let shown = from..start;
+            from = next;
+            if !shown.is_empty() {
+                return Some(shown);
+            }
+        }
+        None
+    })
+}
+
 /// Like Rune, recognize only tags that start and end in the same HTML fragment.
 fn tags(html: &str) -> impl Iterator<Item = Range<usize>> {
     let mut from = 0;
@@ -185,6 +246,14 @@ mod tests {
                 vec![None, Some(0), None, Some(1), None],
             ),
             ("`<details>`\n\n    <details>\n\n> a", vec![None]),
+            // Rune hides comments before it looks for tags.
+            (
+                "<!-- a > <details> -->\n\n<!--\n<details>\n\n-->b\n\nc <!-- > <details> -->\n\n\
+                 <!-- it's --><details>\n\n> <!-- d\n> --><details>",
+                vec![Some(0), None, Some(1)],
+            ),
+            ("<!-- never closed\n<details>", vec![Some(0)]),
+            ("<pre>\n<!-- a > <details> -->\n</pre>", vec![Some(0)]),
             // Only the final tag opens a section.
             (
                 "<details/>\n\n<details\nopen>\n\n<b a='<details>'>\n\n<details a='>'>",
@@ -275,6 +344,10 @@ mod tests {
             ),
             ("a <details><summary>*b* `c`</summary> d", vec!["bc"]),
             ("<summary>a</summary>", vec![]),
+            (
+                "<details>\n<summary>a<!-- b\n<i> --></summary>\n<!-- c -->",
+                vec!["a"],
+            ),
         ] {
             let details = read(doc);
             let names: Vec<_> = details.sections.iter().map(|s| s.name.as_str()).collect();

@@ -577,6 +577,9 @@ fn dialect() -> Dialect {
         .alerts(true)
         .footnotes(true)
         .details(true)
+        .hide_html_comments(true)
+        .single_tilde(true)
+        .commonmark_list_interrupts(true)
 }
 
 /// The target of a link within the document.
@@ -839,6 +842,7 @@ fn decode(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use rune_kit::markdown::parse_with;
     use rune_markdown::{Event, Parser, Tag, TagEnd};
 
     use super::*;
@@ -1164,14 +1168,116 @@ mod tests {
             for (around, next) in around.iter().flat_map(|a| next.map(|n| (a, n))) {
                 for image in images {
                     let doc = format!("{front}{around}{image}\n{next}다\n\n라");
-                    // Without footnotes, removing a comment can still merge two lists.
-                    if image == "<!-- c -->" && !doc.contains("[^") {
-                        continue;
-                    }
                     let preview = html::Preview::new(&doc);
                     let body = preview.body(&doc);
                     check_edits(&doc, body);
                     assert!(keeps_containers(&doc, body), "{doc:?}: {body:?}");
+                    let blocks = parse_with(body, dialect());
+                    let mut shown = shown_letters(&blocks, doc.contains("[^")).into_iter();
+                    let mut written = written_letters(&doc).into_iter();
+                    let is_kept = written.all(|letter| shown.any(|s| s == letter));
+                    assert!(is_kept, "{doc:?}: {blocks:?}");
+                }
+            }
+        }
+    }
+
+    /// Track the source characters in display order. Rune lists footnotes at the end.
+    fn written_letters(doc: &str) -> Vec<(String, String)> {
+        let events = Parser::new_ext(doc, gfm::options()).into_offset_iter();
+        let mut places = Places::default();
+        for (n, part) in gfm::parts_in_shown_order(events).enumerate() {
+            places.around = if n == 0 { vec![] } else { vec!["^".to_owned()] };
+            let mut code: Option<String> = None;
+            for (event, _) in part {
+                match event {
+                    Event::Start(Tag::BlockQuote(_)) => places.around.push(">".to_owned()),
+                    Event::Start(Tag::List(first)) => places.open_list(first),
+                    Event::Start(Tag::Item) => places.open_item(),
+                    Event::End(TagEnd::BlockQuote(_) | TagEnd::List(_) | TagEnd::Item) => {
+                        places.around.pop();
+                    }
+                    Event::Start(Tag::CodeBlock(_)) => code = Some(String::new()),
+                    Event::End(TagEnd::CodeBlock) => {
+                        places.add_code(&code.take().unwrap_or_default());
+                    }
+                    Event::Text(t) if let Some(code) = &mut code => code.push_str(&t),
+                    Event::Text(t) | Event::Code(t) => places.add(&t),
+                    _ => {}
+                }
+            }
+        }
+        places.found
+    }
+
+    /// Track the same characters and their enclosing blocks in the rendered document.
+    fn shown_letters(blocks: &[Block], can_have_notes: bool) -> Vec<(String, String)> {
+        let mut places = Places::default();
+        match blocks {
+            [body @ .., Block::Rule, Block::List { items, .. }] if can_have_notes => {
+                places.read(body);
+                for note in items {
+                    places.around = vec!["^".to_owned()];
+                    places.read(note);
+                }
+            }
+            _ => places.read(blocks),
+        }
+        places.found
+    }
+
+    #[derive(Default)]
+    struct Places {
+        around: Vec<String>,
+        lists: usize,
+        items: usize,
+        found: Vec<(String, String)>,
+    }
+
+    impl Places {
+        fn open_list(&mut self, first: Option<u64>) {
+            self.lists += 1;
+            self.around
+                .push(format!("list {} from {first:?}", self.lists));
+        }
+
+        fn open_item(&mut self) {
+            self.items += 1;
+            self.around.push(format!("item {}", self.items));
+        }
+
+        fn add(&mut self, text: &str) {
+            let found = text.chars().filter(|c| "가나다라é".contains(*c));
+            let around = self.around.join(" ");
+            self.found
+                .extend(found.map(|c| (c.to_string(), around.clone())));
+        }
+
+        fn add_code(&mut self, code: &str) {
+            let code = format!("code {}", code.trim_end());
+            self.found.push((code, self.around.join(" ")));
+        }
+
+        fn read(&mut self, blocks: &[Block]) {
+            for block in blocks {
+                match block {
+                    Block::Para(t) | Block::Heading(_, t) => self.add(&t.text),
+                    Block::Code(t) => self.add_code(t),
+                    Block::Quote(inner) => {
+                        self.around.push(">".to_owned());
+                        self.read(inner);
+                        self.around.pop();
+                    }
+                    Block::List { start, items } => {
+                        self.open_list(*start);
+                        for item in items {
+                            self.open_item();
+                            self.read(item);
+                            self.around.pop();
+                        }
+                        self.around.pop();
+                    }
+                    _ => {}
                 }
             }
         }
