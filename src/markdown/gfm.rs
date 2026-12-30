@@ -29,11 +29,6 @@ pub(super) fn is_needed(source: &str) -> bool {
     source.contains("$`")
 }
 
-/// Strip indentation and block quote markers from the start of a line.
-pub(super) fn without_marks(line: &str) -> &str {
-    line.trim_start_matches([' ', '\t', '>'])
-}
-
 /// Collect preview edits for math and HTML tags in table cells. Rune handles footnote links.
 #[derive(Default)]
 pub(super) struct Reader {

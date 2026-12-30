@@ -95,7 +95,7 @@ fn heading(rt: &Runtime<App>, half: usize, name: &str) -> Option<f32> {
     (y > -1.0 && y + found[3] < height + 1.0).then_some(y)
 }
 
-fn document_in(rt: &mut Runtime<App>, id: u64) -> &mut Rendered {
+pub(super) fn document_in(rt: &mut Runtime<App>, id: u64) -> &mut Rendered {
     rt.state.text_in(id).unwrap().rendered().unwrap()
 }
 

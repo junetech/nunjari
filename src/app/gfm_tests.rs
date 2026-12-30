@@ -12,7 +12,7 @@ use crate::render::tests::TempDir;
 const TOP: f32 = 80.0;
 
 /// Return all fully or partially visible document elements with this role.
-fn shown(rt: &Runtime<App>, role: &str) -> Vec<ElementInfo> {
+pub(super) fn shown(rt: &Runtime<App>, role: &str) -> Vec<ElementInfo> {
     let is_shown = |e: &ElementInfo| {
         let [_, y, _, h] = e.rect;
         e.path.contains("-rendered/") && y + h > TOP && y < 600.0
@@ -21,13 +21,13 @@ fn shown(rt: &Runtime<App>, role: &str) -> Vec<ElementInfo> {
     elements.filter(|e| e.role == role && is_shown(e)).collect()
 }
 
-fn texts(rt: &Runtime<App>, role: &str) -> Vec<String> {
+pub(super) fn texts(rt: &Runtime<App>, role: &str) -> Vec<String> {
     let texts = shown(rt, role).into_iter().filter_map(|e| e.text);
     texts.collect()
 }
 
 #[track_caller]
-fn find(rt: &Runtime<App>, role: &str, text: &str) -> ElementInfo {
+pub(super) fn find(rt: &Runtime<App>, role: &str, text: &str) -> ElementInfo {
     let is_it = |e: &ElementInfo| [&e.text, &e.label].into_iter().flatten().any(|t| t == text);
     let found = shown(rt, role).into_iter().find(is_it);
     found.unwrap_or_else(|| panic!("No {role} matched {text:?} in {:?}", texts(rt, role)))
@@ -35,7 +35,7 @@ fn find(rt: &Runtime<App>, role: &str, text: &str) -> ElementInfo {
 
 /// Click the middle of the first visible element with this text.
 #[track_caller]
-fn click(rt: &mut Runtime<App>, role: &str, text: &str) {
+pub(super) fn click(rt: &mut Runtime<App>, role: &str, text: &str) {
     let place = find(rt, role, text).rect;
     click_on(rt, place);
 }
@@ -56,9 +56,9 @@ fn is_at_top(rt: &Runtime<App>, role: &str, text: &str) {
 }
 
 /// Test both sides of Rune's 32-block threshold for virtual lists.
-const FILLERS: [usize; 2] = [8, 60];
+pub(super) const FILLERS: [usize; 2] = [8, 60];
 
-fn filler(paragraphs: usize) -> String {
+pub(super) fn filler(paragraphs: usize) -> String {
     format!("{}\n\n", prose(300)).repeat(paragraphs)
 }
 
