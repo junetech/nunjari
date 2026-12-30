@@ -44,8 +44,10 @@ impl Preview {
             })
         };
         let has_details = has(&["details"]);
+        // In a table, each of these tags needs a change.
+        let has_tag = has_details || has(&["/details", "summary", "/summary"]);
         // Most documents need neither a second parse nor a copy of the source.
-        let mut preview = match has_details || has(&["!--", "img"]) || gfm::is_needed(source) {
+        let mut preview = match has_tag || has(&["!--", "img"]) || gfm::is_needed(source) {
             true => Self::changed(source),
             false => Self::default(),
         };
@@ -57,7 +59,9 @@ impl Preview {
         preview
     }
 
-    fn changed(source: &str) -> Self {
+    /// Read the whole document for the changes. The result has the text of the file if it needs
+    /// none.
+    pub(super) fn changed(source: &str) -> Self {
         let Parts {
             tags,
             blocks,
@@ -136,13 +140,18 @@ struct Writer<'a> {
     images: Vec<Picture>,
 }
 
+/// In an unfinished document, a change can start in a part that is already written. It follows
+/// that part then.
 impl Writer<'_> {
     fn copy(&mut self, to: usize) {
-        self.preview.body.push_str(&self.source[self.from..to]);
-        self.from = to;
+        if self.from < to {
+            self.preview.body.push_str(&self.source[self.from..to]);
+            self.from = to;
+        }
     }
 
     fn replace(&mut self, to: usize, text: &str) {
+        let to = to.max(self.from);
         if self.from == to && text.is_empty() {
             return;
         }
@@ -238,6 +247,36 @@ impl Writer<'_> {
         if self.from < end {
             self.replace(end, "");
         }
+        if before != Before::Nothing {
+            self.end_paragraph(block, changes);
+        }
+    }
+
+    /// An HTML block ends with its quote, list, or footnote. The paragraph that replaces it would
+    /// go on in the next line, so it needs an empty line.
+    fn end_paragraph<'a>(
+        &mut self,
+        block: &Block,
+        changes: &mut Peekable<impl Iterator<Item = (Range<usize>, Change<'a>)>>,
+    ) {
+        let next = block.span.end;
+        let line = self.source[next..].lines().next().unwrap_or_default();
+        let text = gfm::without_marks(line);
+        // An empty line in front of the next item would change the list.
+        let is_item = block.is_in_list && starts_item(text);
+        if text.is_empty() || is_item || !self.source[..next].ends_with('\n') {
+            return;
+        }
+        while let Some((span, change)) = changes.next_if(|c| c.0.start < next) {
+            self.copy(span.start);
+            self.change(span.end, change);
+        }
+        self.copy(next);
+        if self.from == next {
+            // Stay in the quotes around both lines.
+            let marks = &line[..line.len() - text.len()];
+            self.replace(next, &format!("{marks}\n"));
+        }
     }
 
     fn gap(&self, block: &Block, before: Before, is_image: bool) -> String {
@@ -262,6 +301,17 @@ impl Writer<'_> {
             _ => String::new(),
         }
     }
+}
+
+/// Whether a line starts a list item.
+fn starts_item(line: &str) -> bool {
+    let rest = line.trim_start_matches(|c: char| c.is_ascii_digit());
+    let marks: &[char] = match rest.len() < line.len() {
+        true => &['.', ')'],
+        false => &['-', '+', '*'],
+    };
+    let rest = rest.strip_prefix(marks);
+    rest.is_some_and(|r| r.is_empty() || r.starts_with([' ', '\t']))
 }
 
 /// What a block has in front of the next text or image.
@@ -315,6 +365,7 @@ struct Block {
     span: Range<usize>,
     /// The text of the block without the marks of the quotes and lists around it.
     lines: Vec<Range<usize>>,
+    is_in_list: bool,
 }
 
 struct Parts {
@@ -333,11 +384,15 @@ fn read(source: &str) -> Parts {
     let mut reader = gfm::Reader::new(source);
     let mut tags = Vec::new();
     let mut blocks = Vec::new();
+    // The number of list items around the current event.
+    let mut items = 0;
     let mut events = Parser::new_ext(source, gfm::options()).into_offset_iter();
     while let Some((event, span)) = events.next() {
         reader.read(&event, &span);
         match event {
             Event::InlineHtml(_) => tags.push(span),
+            Event::Start(Tag::Item) => items += 1,
+            Event::End(TagEnd::Item) => items -= 1,
             Event::Start(Tag::HtmlBlock) => {
                 let block = &source[span.clone()];
                 let name = block
@@ -362,7 +417,11 @@ fn read(source: &str) -> Parts {
                     .take_while(|(e, _)| !matches!(e, Event::End(TagEnd::HtmlBlock)))
                     .map(|(_, range)| range)
                     .collect();
-                blocks.push(Block { span, lines });
+                blocks.push(Block {
+                    span,
+                    lines,
+                    is_in_list: items > 0,
+                });
             }
             _ => {}
         }
@@ -580,6 +639,12 @@ mod tests {
                 "- a\n\n  <p>\n  <img src=a alt=logo>\n  </p>\n- b",
                 "- a\n\n  IMAGE\n- b",
             ),
+            // The next line is not a part of the quote. In a list, it is the next item.
+            ("> <img src=a alt=logo>\nnext", "> IMAGE\n\nnext"),
+            ("> > <img src=a alt=logo>\n> next", "> > IMAGE\n> \n> next"),
+            ("> <p>text<!-- c -->\nnext", "> <p>text\n\nnext"),
+            ("- <img src=a alt=logo>\n- next", "- IMAGE\n- next"),
+            ("1. <img src=a alt=logo>\n2. next", "1. IMAGE\n2. next"),
             // Other tags, and tags that are not a pair around the image.
             (
                 "<details>\n<img src=a alt=logo>\n</details>",

@@ -636,6 +636,41 @@ fn a_markdown_reference_keeps_source_lines_after_html() {
 }
 
 #[test]
+fn a_markdown_reference_keeps_source_lines_behind_an_image_in_a_quote() {
+    let dir = TempDir::new("reference image");
+    let path = dir.0.join("a.md");
+    let image = "<img src='base.png'>";
+    let doc = format!(
+        "가[^a]\n\n> {image}\n나 하나\n나 둘\n\n> > {image}\n> 다\n\n- {image}\n- 라\n\n1. {image}\n\n   {image}\n마\n\n[^a]: 각주\n\n[^a]: {image}\n바 하나\n바 둘\n\n끝\n"
+    );
+    std::fs::write(&path, &doc).unwrap();
+    let (mut rt, _rx) = open(&[&path], &dir.0.join("session.json"));
+    rt.set_viewport((900.0, 1400.0), 1.0);
+    frames(&mut rt);
+    for (text, part, lines, excerpt) in [
+        ("나 하나", 0..10, "4", "나 하나"),
+        ("나 하나", 0..99, "4-5", "나 하나 나 둘"),
+        ("다", 0..3, "8", "다"),
+        ("라", 0..3, "11", "라"),
+        ("마", 0..3, "16", "마"),
+        ("바 하나", 0..10, "21", "바 하나"),
+        ("바 하나", 0..99, "21-22", "바 하나 바 둘"),
+        ("끝", 0..3, "24", "끝"),
+        ("각주", 0..6, "18", "각주"),
+    ] {
+        let at = path_of(&rt, text, 0);
+        select(&mut rt, &at, part);
+        let shown = ctrl_c(&mut rt).unwrap();
+        let shown: Vec<_> = shown.split_whitespace().collect();
+        assert!(shown.join(" ").ends_with(excerpt), "{shown:?}");
+        let point = point(&mut rt, &at, 0);
+        let copy = refer(&mut rt, point).unwrap();
+        let place = format!("{}:{lines}\n", absolute(&path));
+        assert!(copy.starts_with(&place) && copy.contains(excerpt), "{copy}");
+    }
+}
+
+#[test]
 fn a_markdown_reference_keeps_source_lines_after_github_syntax() {
     let dir = TempDir::new("reference gfm");
     let path = dir.0.join("a.md");

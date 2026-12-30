@@ -843,7 +843,7 @@ fn decode(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use rune_markdown::{Event, Parser};
+    use rune_markdown::{Event, Parser, Tag, TagEnd};
 
     use super::*;
 
@@ -987,9 +987,40 @@ mod tests {
         </summary>|<details\n>|<details/>|<!--|-->|<img src=a alt=\"b\">|<img src='|'>|<p>|</p>|\
         <picture>|</picture>|<source srcset=b>|<pre>|</pre>|<br>|<b>|</b>|[^a]|[^a]|[^b]|![^a]|\
         [^a-2]|\\[^a]|[^a]: |\n[^a]: |\n[^a]:|\n[^b]: |\n[^a-2]: |\n    |\n    |\n\n    |\n\n    |\n|\
-        \n\n|> |\n> |- |\n- |\n  |1. |\n14. |```|\n```\n|\n    ```\n|~~~|~|~~|$|$$|$`|`$|`|``|\
+        \n\n|> |\n> |- |\n- |\n  |1. |\n14. |\n   14. |```|\n```\n|\n    ```\n|~~~|~|~~|$|$$|$`|`$|`|``|\
         \n\n¦ a ¦ b[^a] ¦\n¦ --- ¦ --- ¦\n|# |\n\n## |\n---\n|가|나 다|é|\t|\r\n|*|**|[|]|\
         (|)|](#a)|\\|\\[|\\]|!|&amp;|<|>|\"|'|https://a.example|\u{feff}|\0";
+
+    /// Short documents show that each piece is read the same with and without the others.
+    #[test]
+    fn all_pairs_of_pieces_have_a_view_that_shows_all_their_text() {
+        let mut pieces: Vec<_> = PIECES.split('|').map(|p| p.replace('¦', "|")).collect();
+        pieces.sort_unstable();
+        pieces.dedup();
+        for (a, b) in pieces
+            .iter()
+            .flat_map(|a| pieces.iter().map(move |b| (a, b)))
+        {
+            for doc in [
+                format!("가{a}나{b}다\n라"),
+                format!("| é |\n| --- |\n| 가 {a} 나 {b} 다 |\n\n라"),
+                format!("> - {a}가{b}\n나\n> 다"),
+                format!("> 1. 가{a}나{b}다"),
+                format!("é[^a]\n\n[^a]: 가\n\n[^a]: {a}나{b}\n다"),
+                format!("é[^a]\n\n> [^a]: {a}{b}\n> "),
+            ] {
+                let preview = html::Preview::new(&doc);
+                let body = preview.body(&doc);
+                check_edits(&doc, body);
+                assert!(keeps_containers(&doc, body), "{doc:?}: {body:?}");
+            }
+        }
+    }
+
+    /// Most documents are not read for changes. That must not make a difference.
+    fn check_edits(doc: &str, body: &str) {
+        assert_eq!(body, html::Preview::changed(doc).body(doc), "{doc:?}");
+    }
 
     /// An editor can save a document at any time, so each text must have a view.
     #[test]
@@ -1016,6 +1047,8 @@ mod tests {
             let places: Vec<_> = places.map(|at| preview.original(at)).collect();
             assert!(places.is_sorted() && places.iter().all(|&at| doc.is_char_boundary(at)));
 
+            check_edits(&doc, body);
+
             let before = preview.details.before(&old.details);
             let mut olds: Vec<_> = before.iter().flatten().collect();
             olds.sort_unstable();
@@ -1024,13 +1057,45 @@ mod tests {
             let blocks = parse_cached_with(body, dialect());
             // Rune finds the formulas by other rules than the parser.
             if !["$", "\\[", "\\("].iter().any(|mark| doc.contains(mark)) {
-                check_view(body, &blocks, &preview.details.quotes);
+                check_view(&doc, body, &blocks, &preview.details.quotes);
             }
             old = preview;
         }
     }
 
-    fn check_view(body: &str, blocks: &[Block], quotes: &[Option<usize>]) {
+    /// The letters of the text, each with the quotes, list items, and footnotes around it.
+    fn letters(text: &str) -> Vec<(char, String)> {
+        let events = Parser::new_ext(text, gfm::options()).into_offset_iter();
+        let mut around = String::new();
+        let mut letters = Vec::new();
+        for (event, _) in events {
+            match event {
+                Event::Start(Tag::BlockQuote(_)) => around.push('>'),
+                Event::Start(Tag::Item) => around.push('-'),
+                Event::Start(Tag::FootnoteDefinition(_)) => around.push('^'),
+                Event::End(TagEnd::BlockQuote(_) | TagEnd::Item | TagEnd::FootnoteDefinition) => {
+                    around.pop();
+                }
+                Event::Text(t) | Event::Code(t) => {
+                    let found = t.chars().filter(|c| "가나다라é".contains(*c));
+                    letters.extend(found.map(|c| (c, around.clone())));
+                }
+                _ => {}
+            }
+        }
+        letters
+    }
+
+    /// Whether the text of the file is in the same quotes, list items, and footnotes in the view.
+    /// The view can have more text, because it shows HTML as text.
+    fn keeps_containers(doc: &str, body: &str) -> bool {
+        let mut shown = letters(body).into_iter();
+        letters(doc)
+            .into_iter()
+            .all(|letter| shown.any(|s| s == letter))
+    }
+
+    fn check_view(doc: &str, body: &str, blocks: &[Block], quotes: &[Option<usize>]) {
         let mut count = 0;
         let mut links = Vec::new();
         find_block(blocks, &mut std::iter::empty(), &mut |block| {
@@ -1056,17 +1121,19 @@ mod tests {
             }
         }
 
-        let letters = |t: &str| t.chars().filter(|c| "가나다é".contains(*c)).count();
+        let letters = |t: &str| t.chars().filter(|c| "가나다라é".contains(*c)).count();
         let mut leaves = Vec::new();
         add_leaves(blocks, "", &mut leaves);
         let shown: usize = leaves.iter().map(|leaf| letters(leaf.text)).sum();
-        let events = Parser::new_ext(body, gfm::options()).into_offset_iter();
-        let events = gfm::parts_in_shown_order(events).flatten();
-        let written = events.map(|(event, _)| match event {
-            Event::Text(t) | Event::Code(t) => letters(&t),
-            _ => 0,
-        });
-        assert!(shown >= written.sum(), "some text is missing");
+        for text in [doc, body] {
+            let events = Parser::new_ext(text, gfm::options()).into_offset_iter();
+            let events = gfm::parts_in_shown_order(events).flatten();
+            let written = events.map(|(event, _)| match event {
+                Event::Text(t) | Event::Code(t) => letters(&t),
+                _ => 0,
+            });
+            assert!(shown >= written.sum(), "some text is missing");
+        }
     }
 
     #[test]

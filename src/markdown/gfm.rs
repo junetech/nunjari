@@ -31,7 +31,7 @@ pub(super) fn options() -> Options {
 pub(super) type Edit = (Range<usize>, String);
 
 /// Whether a document can need any of the edits. Most documents do not.
-pub(super) fn is_needed(source: &str) -> bool {
+pub(super) fn is_needed<'a>(source: &'a str) -> bool {
     let bytes = source.as_bytes();
     let has_single_tilde = || {
         let mut tildes = source.match_indices('~');
@@ -40,16 +40,23 @@ pub(super) fn is_needed(source: &str) -> bool {
         })
     };
     let has_number = || {
-        let mut lines = source.lines().zip(source.lines().skip(1));
-        lines.any(|(above, line)| {
-            let above = without_marks(above);
-            number(without_marks(line)).is_some() && !above.is_empty() && number(above).is_none()
+        let parts = |line: &'a str| {
+            let text = without_marks(line);
+            (&line[..line.len() - text.len()], text)
+        };
+        let lines = source.lines().map(parts);
+        let mut lines = lines.clone().zip(lines.skip(1));
+        lines.any(|((marks_above, above), (marks, line))| {
+            let is_next_item = number(above).is_some() && marks_above == marks;
+            let is_empty = above.is_empty() && marks_above.trim().is_empty();
+            number(line).is_some() && !is_empty && !is_next_item
         })
     };
     source.contains("[^") || source.contains("$`") || has_single_tilde() || has_number()
 }
 
-fn without_marks(line: &str) -> &str {
+/// The line without the marks of the quotes around it.
+pub(super) fn without_marks(line: &str) -> &str {
     line.trim_start_matches([' ', '\t', '>'])
 }
 
@@ -293,7 +300,10 @@ impl Note {
             Event::Start(Tag::FootnoteDefinition(_)) | Event::End(TagEnd::FootnoteDefinition) => {}
             // Only the start arrives here for some of these blocks.
             Event::Start(Tag::HtmlBlock) => {
-                self.last = match text.trim_end().ends_with('>') {
+                // The last lines can have only the marks of the quotes around the footnote.
+                let mut lines = text.lines().rev().map(without_marks);
+                let last = lines.find(|line| !line.is_empty());
+                self.last = match last.is_some_and(|line| line.trim_end().ends_with('>')) {
                     true => Last::Other,
                     false => Last::Html,
                 };
@@ -529,6 +539,22 @@ mod tests {
                 "table(가; 나 <details><summary>다</summary>라</details> <code><details></code>)",
             ),
             (
+                "| 가 |\n| --- |\n| 나 </details> 다 |\n| 라 <summary> 마 |\n| 바 </SUMMARY> 사 |",
+                "table(가; 나 </details> 다; 라 <summary> 마; 바 </SUMMARY> 사)",
+            ),
+            (
+                "| 가 |\n| --- |\n| 나 </details> 다 |",
+                "table(가; 나 </details> 다)",
+            ),
+            (
+                "| 가 |\n| --- |\n| 나 <summary> 다 |",
+                "table(가; 나 <summary> 다)",
+            ),
+            (
+                "| 가 |\n| --- |\n| 나 </summary> 다 |",
+                "table(가; 나 </summary> 다)",
+            ),
+            (
                 "| 가 |\n| --- |\n| 나[^a]<details>다</details> |\n\n[^a]: 라",
                 "table(가; 나<#note-0|¹><details>다</details>) / --- / list(라 <#ref-0|↩>)",
             ),
@@ -568,6 +594,20 @@ mod tests {
             (
                 "```\n![^a]\n```\n\n가[^a]\n\n[^a]: 하나",
                 "code(![^a]) / 가<#note-0|¹> / --- / list(하나 <#ref-0|↩>)",
+            ),
+            // A comment that is not finished.
+            (
+                "가[^a]\n\n> [^a]: <!--\n> ",
+                "가<#note-0|¹> / quote() / --- / list(<!--)",
+            ),
+            // The text behind a footnote with an image is not a part of it.
+            (
+                "가[^a]\n\n[^a]: 하나\n\n[^a]: <img src=a alt=\"나\">\n다",
+                "가<#note-0|¹> / 다 / --- / list(하나 <#ref-0|↩>)",
+            ),
+            (
+                "가[^a]\n\n[^a]: 하나\n\n[^a]: <img src=a alt=\"나\">\n14. 다",
+                "가<#note-0|¹> / list(다) / --- / list(하나 <#ref-0|↩>)",
             ),
             // No footnotes.
             ("가[^없음] 나", "가[^없음] 나"),
