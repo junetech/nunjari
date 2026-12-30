@@ -11,10 +11,10 @@ Nunjari는 [Rune 원본](https://github.com/anomalyco/rune)의 `dev`를 수정�
 | 구분 | 커밋 또는 태그 |
 | --- | --- |
 | 원본 기준 커밋 | [`0c0db417a7116d16287d5206efd3328509090cb4`](https://github.com/anomalyco/rune/commit/0c0db417a7116d16287d5206efd3328509090cb4) |
-| Nunjari에서 사용하는 커밋 | [`b80d674efd92ffa5fd0eea08bdaac3aa8bdf43d4`](https://github.com/junetech/rune/commit/b80d674efd92ffa5fd0eea08bdaac3aa8bdf43d4) |
-| 포크의 브랜치 | `feat/markdown-footnote-links` |
-| 보존 태그 | [`nunjari-b80d674ef`](https://github.com/junetech/rune/tree/nunjari-b80d674ef) |
-| 이전 보존 태그 | [`nunjari-0b0737ab1`](https://github.com/junetech/rune/tree/nunjari-0b0737ab1), [`nunjari-fc4f42d7c`](https://github.com/junetech/rune/tree/nunjari-fc4f42d7c), [`nunjari-314f9991f`](https://github.com/junetech/rune/tree/nunjari-314f9991f), [`nunjari-206b7f8c2`](https://github.com/junetech/rune/tree/nunjari-206b7f8c2) |
+| Nunjari에서 사용하는 커밋 | [`6a0f400056593edb12737eff4c256d723d1c74bb`](https://github.com/junetech/rune/commit/6a0f400056593edb12737eff4c256d723d1c74bb) |
+| 포크의 브랜치 | `feat/markdown-html-images` |
+| 보존 태그 | [`nunjari-6a0f40005`](https://github.com/junetech/rune/tree/nunjari-6a0f40005) |
+| 이전 보존 태그 | [`nunjari-b80d674ef`](https://github.com/junetech/rune/tree/nunjari-b80d674ef), [`nunjari-0b0737ab1`](https://github.com/junetech/rune/tree/nunjari-0b0737ab1), [`nunjari-fc4f42d7c`](https://github.com/junetech/rune/tree/nunjari-fc4f42d7c), [`nunjari-314f9991f`](https://github.com/junetech/rune/tree/nunjari-314f9991f), [`nunjari-206b7f8c2`](https://github.com/junetech/rune/tree/nunjari-206b7f8c2) |
 
 ## 포크에 남겨 둔 변경
 
@@ -27,10 +27,11 @@ Nunjari는 [Rune 원본](https://github.com/anomalyco/rune)의 `dev`를 수정�
 | [`fc4f42d7c`](https://github.com/junetech/rune/commit/fc4f42d7c53a08f51d609e6325749438389eb9cd) | Markdown 표의 열 너비를 계산할 때 줄 나눔 기준을 적용하는지 확인합니다. 테스트만 추가했습니다. | 원본에서도 표의 열 너비를 테스트하면 이 커밋을 뺍니다. |
 | [`0b0737ab1`](https://github.com/junetech/rune/commit/0b0737ab1cd52c5a7fcde6d9dc4f9b4e104b08be) | 문서 구조를 유지하면서 HTML 주석을 숨기고 취소선과 번호 목록을 처리합니다. | 아래 첫 세 옵션의 동작과 참조 복사의 줄 번호를 확인합니다. |
 | [`b80d674ef`](https://github.com/junetech/rune/commit/b80d674efd92ffa5fd0eea08bdaac3aa8bdf43d4) | 문서를 파싱할 때 각주 번호와 복귀 링크를 연결합니다. | 같은 각주를 여러 번 참조해도 각 링크가 올바른 위치로 돌아가는지 확인합니다. 코드나 표로 끝나는 각주와 작성 중인 표도 검사합니다. |
+| [`6a0f40005`](https://github.com/junetech/rune/commit/6a0f400056593edb12737eff4c256d723d1c74bb) | 문서를 블록으로 나눈 뒤 HTML 이미지를 처리해 앞뒤의 글과 원문 위치를 보존합니다. | 테마를 바꾸며 `<picture>`의 이미지가 바뀌는지 확인합니다. 인용문, 목록, 각주, 접이식 구역에서 이미지 뒤의 글과 참조 복사의 줄 번호도 확인합니다. |
 
 ### Markdown 옵션
 
-네 옵션은 기본으로 꺼져 있습니다. 눈자리에서는 모두 켭니다.
+다섯 옵션은 기본으로 꺼져 있습니다. 눈자리에서는 모두 켭니다.
 
 - `hide_html_comments`는 블록의 경계를 정한 뒤 주석을 숨깁니다. 주석으로 나뉜
   두 목록이 합쳐지거나 각주 뒤의 코드가 각주에 들어가면 안 됩니다.
@@ -43,6 +44,8 @@ Nunjari는 [Rune 원본](https://github.com/anomalyco/rune)의 `dev`를 수정�
 - `footnote_links`는 각주 번호를 해당 각주에 연결합니다. 각주 끝에는 참조한
   곳으로 돌아가는 링크를 하나씩 붙입니다. 각주가 코드나 표, 블록 수식 등으로
   끝나면 복귀 링크를 새 문단에 넣습니다.
+- `html_images`는 블록의 경계를 정한 뒤 `<img>`와 `<picture>`를 이미지로
+  표시합니다. 이미지 뒤의 글이 다른 인용문, 목록, 각주로 옮겨지면 안 됩니다.
 
 ### 각주 링크
 
@@ -58,6 +61,33 @@ Nunjari는 [Rune 원본](https://github.com/anomalyco/rune)의 `dev`를 수정�
 Rune은 문서 마지막 줄이 `| 가 | 나 |`이면 구분행이 없어도 표로 표시합니다.
 이 줄에 각주 링크가 있으면 구분행을 완성할 때까지 문단으로 표시합니다.
 그래야 각주로 이동했다가 같은 참조로 돌아올 수 있습니다.
+
+### HTML 이미지
+
+Rune은 `Markdown::images`에 등록한 함수에 `<img>`의 `src`를 넘깁니다.
+`<picture>` 안에 `srcset`을 지정한 `<source>`가 있으면 그 대신 내부 주소를
+넘깁니다. 눈자리는 `markdown::HtmlPicture::parse`로 이 주소에서 각 후보의
+`media`와 `srcset`, 기본 이미지의 `src`를 읽습니다. 그런 다음 테마에 맞는 첫
+번째 후보를 고르고 경로를 확인한 뒤 파일을 읽습니다. 맞는 후보가 없으면
+기본 이미지를 씁니다.
+
+문서에 직접 쓴 이미지 주소가 내부 주소와 같은 형식이면 Rune은 첫 콜론을
+`%3A`로 바꿉니다. 눈자리는 이를 내부 주소로 해석하지 않습니다. 경로를
+복원하면 콜론이 들어 있으므로 파일로도 열지 않습니다.
+
+`<p>`, `<div>`, `<a>`처럼 위치나 링크를 지정하는 태그가 이미지를 감싸면 여는
+태그와 닫는 태그를 숨깁니다. 두 태그가 서로 다른 인용문, 목록 항목, 표의 칸,
+각주에 있으면 숨기지 않습니다. 이미지나 숨긴 태그가 있는 HTML 블록에서는 줄 앞의
+들여쓰기를 뺍니다.
+
+문서 끝에 `| 가 <img src="a.png"> | 나 |`만 입력한 상태에서는 구분행을
+완성할 때까지 표로 바꾸지 않습니다. 이때 미리 표를 만들면 이미지 앞의 글이
+두 번 나타나기 때문입니다.
+
+`details`와 `html_as_text`만 켜면 구역 밖에서 짝이 없는 `</details>`,
+`<summary>`, `</summary>`와 같은 줄에 있는 글이 사라질 수 있습니다. 구역
+안에서도 태그 옆의 글은 원문 위치를 잃을 수 있습니다. `html_images`를 함께
+켜면 이미지가 없는 HTML 블록에서도 글과 줄바꿈, 원문 위치를 유지합니다.
 
 ## 원본에서 가져온 변경
 
@@ -113,6 +143,33 @@ cargo tree --locked -e normal --target x86_64-pc-windows-msvc `
 ```
 
 ## 포크와 원본의 테스트 결과
+
+### HTML 이미지 추가 전후
+
+2026-12-31에 Windows 11 PC 두 대에서 `rune-kit-core` 라이브러리 테스트를
+실행했습니다. i5-7200U에서는 1,945개가 통과했습니다. 짝이 없는 `</summary>`만
+있는 줄에 빈 줄이 남던 문제를 고친 뒤 i9-12900K에서는 `code-editor` 기능을
+켜고 한 스레드로 실행해 1,962개가 통과했습니다. 두 PC 모두 HTML 이미지 테스트
+14개가 통과했고, 다음 두 테스트는 변경 전후에 모두 실패했습니다.
+
+- `streamed_value_appended_during_a_wrap_keeps_the_prefix_on_its_arc`
+- `rolled_digits_keep_identical_baseline_at_fractional_scales`
+
+i5-7200U에서
+`large_170k_typing_enter_backspace_paste_undo_and_concurrent_editors`는 변경
+전에는 실패했고 이번에는 통과했습니다. i9-12900K의 `rune-kit` Markdown 통합
+테스트에서는 `selection_geometry_and_drag_across_soft_break_lines`만
+실패했습니다. 변경 전과 같은 위치에서 선택이 끝났습니다.
+
+i5-7200U에서 눈자리와 Rune이 각각 HTML 이미지를 처리한 결과를 비교했습니다.
+GFM과 확장 문법 예제 702개(LF와 CRLF), 두 저장소의 Markdown 파일 4,772개에서
+블록 구조, 선택한 이미지 파일, 한글의 원문 줄 번호가 같았습니다. 이 가운데
+이미지가 있는 문서는 예제 22개와 파일 5개였습니다. 이미지와 접이식 태그를
+섞어 무작위로 만든 문서 24,000개에서도 이전에 보이던 한글이 모두 남았습니다.
+
+`html_images`를 끄고 나머지 옵션을 일곱 가지로 조합해 이전 커밋
+`b80d674ef`와 비교했습니다. 무작위 문서 20,012개, 위 예제 702개의 LF와 CRLF
+사본, Markdown 파일 4,764개에서 블록 구조와 각 글자의 원문 위치가 같았습니다.
 
 ### 각주 링크 추가 전후
 
@@ -196,7 +253,7 @@ cargo tree --locked -e normal --target x86_64-pc-windows-msvc `
    cargo test --locked -p rune-window --features windows --lib wm_close_on_helper_window
    cargo test --locked -p rune-el --lib text_spec::storage
    cargo test --locked -p rune-kit-core --features syntax,markdown,mermaid,math --lib -- `
-     markdown::dialect_tests markdown::footnote_links_tests
+     markdown::dialect_tests markdown::footnote_links_tests markdown::html_images_tests
    cargo test --locked -p rune-markdown
    cargo test --locked -p rune-kit-core --features math,code-editor --lib -- `
      diff:: math:: inline_code_and_hanja syntax_session_for_path_highlights_bib `
