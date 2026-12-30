@@ -35,7 +35,11 @@ fn find(rt: &Runtime<App>, role: &str, text: &str) -> ElementInfo {
 /// Click the middle of the first visible element with this text.
 #[track_caller]
 fn click(rt: &mut Runtime<App>, role: &str, text: &str) {
-    let [x, y, w, h] = find(rt, role, text).rect;
+    let place = find(rt, role, text).rect;
+    click_on(rt, place);
+}
+
+fn click_on(rt: &mut Runtime<App>, [x, y, w, h]: [f32; 4]) {
     let (x, y) = (x + w / 2.0, y + h / 2.0);
     rt.pointer_move(x, y);
     rt.pointer_down(x, y);
@@ -78,13 +82,76 @@ fn footnotes_link_to_their_references() {
         // The first one is the link of the first footnote.
         click(&mut rt, "link", "↩");
         find(&rt, "text", "처음¹");
-        rt.update(|s, tx| {
-            let id = s.here().shown().unwrap().id;
-            s.follow(id, "#user-content-fnref-a", tx);
-        });
-        rest(&mut rt);
+        go_back_from(&mut rt, "첫 설명 ↩");
         is_at_top(&rt, "text", "안쪽²");
         assert!(rt.state.notice.is_none());
+    }
+}
+
+/// Go to the end of the document, and click the link that leads back from the footnote with this
+/// text.
+#[track_caller]
+fn go_back_from(rt: &mut Runtime<App>, note: &str) {
+    rt.wheel(400.0, 300.0, -1e6);
+    rest(rt);
+    let top = find(rt, "text", note).rect[1];
+    let links = shown(rt, "link").into_iter();
+    let back = links.filter(|e| e.text.as_deref() == Some("↩") && e.rect[1] > top - 4.0);
+    let back = back.min_by(|a, b| a.rect[1].total_cmp(&b.rect[1]));
+    click_on(rt, back.expect("no link back").rect);
+}
+
+#[test]
+fn footnotes_with_similar_names_lead_to_their_own_references() {
+    let dir = TempDir::new("footnote-names");
+    for paragraphs in FILLERS {
+        let filler = filler(paragraphs);
+        // GitHub gives the same ID to the second reference to `a` and to the reference to `a-2`.
+        let text = format!(
+            "하나[^a]\n\n{filler}둘[^a]\n\n{filler}셋[^a-2]\n\n{filler}[^a]: 첫 설명\n[^a-2]: 둘째 설명\n"
+        );
+        let (mut rt, _rx) = open(&dir, &format!("{paragraphs}.md"), &text);
+        go_back_from(&mut rt, "둘째 설명 ↩");
+        is_at_top(&rt, "text", "셋²");
+        click(&mut rt, "link", "²");
+        find(&rt, "text", "둘째 설명 ↩");
+        go_back_from(&mut rt, "첫 설명 ↩ ↩²");
+        is_at_top(&rt, "text", "하나¹");
+        click(&mut rt, "link", "¹");
+        click(&mut rt, "link", "↩²");
+        is_at_top(&rt, "text", "둘¹");
+    }
+}
+
+#[test]
+fn a_footnote_leads_back_to_the_row_of_a_table() {
+    let dir = TempDir::new("footnote-rows");
+    // Rune creates only the visible rows of a table with more than 32.
+    for (paragraphs, rows) in [(8, 5), (8, 33), (60, 32), (60, 91)] {
+        let filler = filler(paragraphs);
+        let others: String = (1..rows).map(|n| format!("| {n}행 | 값 |\n")).collect();
+        let table = format!("| 이름[^b] | 값 |\n| --- | --- |\n{others}| 끝[^a] | 값 |\n");
+        let quoted: String = table.lines().map(|line| format!("> {line}\n")).collect();
+        let folded = format!("<details>\n<summary>표</summary>\n\n{table}\n</details>\n");
+        // This one is wider than the view.
+        let wide = |line: &str| format!("{line}{}\n", " --- |".repeat(20));
+        let wide: String = table.lines().map(wide).collect();
+        for (name, table) in [
+            ("table", table),
+            ("quote", quoted),
+            ("details", folded),
+            ("wide", wide),
+        ] {
+            let notes = "[^a]: 끝 설명\n[^b]: 머리글 설명\n";
+            let text = format!("{filler}{table}\n{filler}{notes}");
+            let name = format!("{name}-{paragraphs}-{rows}.md");
+            let (mut rt, _rx) = open(&dir, &name, &text);
+            go_back_from(&mut rt, "끝 설명 ↩");
+            assert!(!texts(&rt, "text").iter().any(|t| t == "이름¹"), "{name}");
+            is_at_top(&rt, "text", "끝²");
+            go_back_from(&mut rt, "머리글 설명 ↩");
+            find(&rt, "text", "이름¹");
+        }
     }
 }
 
@@ -183,6 +250,141 @@ fn details_open_and_close() {
         rest(&mut rt);
         is_at_top(&rt, "button", without);
         find(&rt, "heading", "첫 제목");
+    }
+}
+
+/// A `<details>` element with a heading that has the same text as its summary.
+fn section(name: &str) -> String {
+    format!("<details>\n<summary>{name}</summary>\n\n## 제목 {name}\n\n</details>\n\n")
+}
+
+#[test]
+fn a_link_opens_the_details_around_its_heading() {
+    let dir = TempDir::new("details-order");
+    let in_note = |label: &str, section: &str| {
+        let lines = section.lines().map(|line| format!("    {line}\n"));
+        format!(
+            "[^{label}]: 설명 {label}\n\n{}\n",
+            lines.collect::<String>()
+        )
+    };
+    for paragraphs in FILLERS {
+        // Rune moves the footnotes to the end, in the order of the first references. It leaves out
+        // the second footnote with the same name.
+        let text = [
+            "글[^나]\n\n".to_owned(),
+            in_note("다", &section("다")),
+            in_note("가", &section("가")),
+            in_note("나", &format!("더[^가]\n\n{}", section("나"))),
+            in_note("나", &section("버림")),
+            section("본문 1"),
+            "<details\n>\n\n<details/>\n\n".to_owned(),
+            section("본문 2"),
+            filler(paragraphs),
+        ];
+        let names = ["본문 1", "본문 2", "나", "가", "다"];
+        for name in names {
+            let file = format!("{name}-{paragraphs}.md");
+            let (mut rt, rx) = open(&dir, &file, &text.concat());
+            let id = rt.state.here().shown().unwrap().id;
+            rt.update(|s, tx| s.follow(id, &format!("#제목-{}", name.replace(' ', "-")), tx));
+            rest(&mut rt);
+            find(&rt, "heading", &format!("제목 {name}"));
+            // A version with all the elements on one screen shows that no other one is open.
+            std::fs::write(dir.0.join(&file), names.map(section).concat()).unwrap();
+            until(&mut rt, &rx, |s| {
+                s.shown_text(id).unwrap().top_line() == "<details>"
+            });
+            rest(&mut rt);
+            let expected = names.map(|other| (other.to_owned(), other == name));
+            assert_eq!(details(&rt), expected);
+        }
+    }
+}
+
+#[test]
+fn details_stay_open_when_the_file_changes() {
+    let dir = TempDir::new("details-changes");
+    let part = |name: &str, body: &str| {
+        format!("<details>\n<summary>{name}</summary>\n\n{body}\n\n</details>\n\n")
+    };
+    // Each case has the old and the new version. An element that the reader opened has `true`.
+    type Parts<'a> = &'a [(&'a str, &'a str, bool)];
+    let cases: &[(&str, Parts, Parts)] = &[
+        (
+            "a new element in front",
+            &[("가", "글", false), ("나", "글", true)],
+            &[("새", "글", false), ("가", "글", false), ("나", "글", true)],
+        ),
+        (
+            "another order, and new text",
+            &[("가", "글", false), ("나", "글", true)],
+            &[("나", "새 글", true), ("가", "새 글", false)],
+        ),
+        (
+            "a new element with the same name",
+            &[("풀이", "1", false), ("풀이", "2", true)],
+            &[
+                ("풀이", "0", false),
+                ("풀이", "1", false),
+                ("풀이", "2", true),
+            ],
+        ),
+        (
+            "new text between elements with the same name",
+            &[
+                ("풀이", "1", false),
+                ("풀이", "2", true),
+                ("풀이", "3", false),
+            ],
+            &[
+                ("풀이", "1", false),
+                ("풀이", "다시", true),
+                ("풀이", "3", false),
+            ],
+        ),
+        (
+            "it is not clear which element is new",
+            &[("풀이", "1", true), ("끝", "글", true)],
+            &[
+                ("풀이", "가", false),
+                ("풀이", "나", false),
+                ("끝", "글", true),
+            ],
+        ),
+        (
+            "the open element is gone",
+            &[("풀이", "1", false), ("풀이", "2", true)],
+            &[("풀이", "0", false), ("풀이", "1", false)],
+        ),
+    ];
+    for paragraphs in FILLERS {
+        for (n, (what, old, new)) in cases.iter().enumerate() {
+            let document = |parts: Parts| -> String {
+                let parts = parts.iter().map(|(name, body, _)| part(name, body));
+                parts.collect::<String>() + &filler(paragraphs)
+            };
+            let states = |parts: Parts| -> Vec<(String, bool)> {
+                let states = parts.iter();
+                states
+                    .map(|(name, _, is_open)| ((*name).to_owned(), *is_open))
+                    .collect()
+            };
+            let name = format!("{paragraphs}-{n}.md");
+            let (mut rt, rx) = open(&dir, &name, &document(old));
+            for (i, _) in old.iter().enumerate().filter(|(_, part)| part.2) {
+                let place = shown(&rt, "button")[i].rect;
+                click_on(&mut rt, place);
+            }
+            assert_eq!(details(&rt), states(old), "{what}");
+            std::fs::write(dir.0.join(&name), format!("새 판\n\n{}", document(new))).unwrap();
+            let id = rt.state.here().shown().unwrap().id;
+            until(&mut rt, &rx, |s| {
+                s.shown_text(id).unwrap().top_line() == "새 판"
+            });
+            rest(&mut rt);
+            assert_eq!(details(&rt), states(new), "{what}");
+        }
     }
 }
 

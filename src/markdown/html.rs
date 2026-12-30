@@ -7,6 +7,7 @@ use std::rc::Rc;
 
 use rune_markdown::{Event, Options, Parser, Tag, TagEnd};
 
+use super::details::Details;
 use super::gfm;
 
 /// Keep attribute values out of Markdown link syntax. The image callback looks up
@@ -23,9 +24,7 @@ pub(super) struct Preview {
     body: String,
     edits: Vec<Edit>,
     pub images: Rc<[Picture]>,
-    /// Rune also reads `<details>` as a quote. For each quote in document order, the number of
-    /// its `<details>` element, if it is one. Empty if the document has no such elements.
-    pub quotes: Vec<Option<usize>>,
+    pub details: Details,
 }
 
 struct Edit {
@@ -50,7 +49,9 @@ impl Preview {
             false => Self::default(),
         };
         if has(&["details"]) {
-            preview.quotes = quotes(preview.body(source));
+            preview.details = Details::new(preview.body(source), |range| {
+                &source[preview.original(range.start)..preview.original(range.end)]
+            });
         }
         preview
     }
@@ -190,11 +191,16 @@ impl Writer<'_> {
             while at < line.end {
                 if let Some((span, change)) = changes.next_if(|c| c.0.start <= at) {
                     at = span.end;
-                    if let Change::Image(..) = change {
-                        let gap = self.gap(block, before, true);
-                        self.replace(span.start, &gap);
-                        self.change(span.end, change);
-                        before = Before::Image;
+                    match change {
+                        Change::Nothing => {}
+                        Change::Image(..) => {
+                            let gap = self.gap(block, before, true);
+                            self.replace(span.start, &gap);
+                            self.change(span.end, change);
+                            before = Before::Image;
+                        }
+                        // The links of a footnote that ends with this block.
+                        Change::Text(_) => self.change(span.end, change),
                     }
                     continue;
                 }
@@ -310,34 +316,6 @@ struct Block {
     lines: Vec<Range<usize>>,
 }
 
-/// For each quote in the text that Rune reads, the number of its `<details>` element, if it is one.
-fn quotes(body: &str) -> Vec<Option<usize>> {
-    let mut quotes = Vec::new();
-    let mut details = 0;
-    let mut is_in_note = false;
-    for event in Parser::new_ext(body, options()) {
-        match event {
-            Event::Start(Tag::FootnoteDefinition(_)) => is_in_note = true,
-            Event::End(TagEnd::FootnoteDefinition) => is_in_note = false,
-            // Rune moves the footnotes behind the other blocks.
-            Event::Start(Tag::BlockQuote(_)) if !is_in_note => quotes.push(None),
-            Event::Html(html) | Event::InlineHtml(html) => {
-                for tag in html.split('<').skip(1) {
-                    let name = tag.split(['>', ' ', '\t', '\r', '\n']).next();
-                    if name.is_some_and(|n| n.eq_ignore_ascii_case("details")) {
-                        if !is_in_note {
-                            quotes.push(Some(details));
-                        }
-                        details += 1;
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-    quotes
-}
-
 struct Parts {
     /// Comments and tags.
     tags: Vec<Range<usize>>,
@@ -347,11 +325,6 @@ struct Parts {
     edits: Vec<gfm::Edit>,
 }
 
-fn options() -> Options {
-    let options = gfm::OPTIONS.into_iter();
-    options.fold(Options::empty(), |all, option| all | option)
-}
-
 /// Finds the parts of a document that the rendered view changes. Rune distinguishes HTML from
 /// escaped text, code spans and fenced code. It emits whole blocks for raw HTML, so tokenize
 /// their contents separately.
@@ -359,7 +332,7 @@ fn read(source: &str) -> Parts {
     let mut reader = gfm::Reader::new(source);
     let mut tags = Vec::new();
     let mut blocks = Vec::new();
-    let mut events = Parser::new_ext(source, options()).into_offset_iter();
+    let mut events = Parser::new_ext(source, gfm::options()).into_offset_iter();
     while let Some((event, span)) = events.next() {
         reader.read(&event, &span);
         match event {
@@ -670,30 +643,6 @@ mod tests {
         }
         let doc = "<picture>\n\nDo not hide this.\n\n<img src=a>\n</picture>";
         assert!(Preview::new(doc).body(doc).contains("Do not hide this."));
-    }
-
-    #[test]
-    fn numbers_the_details_elements_among_the_quotes() {
-        for (doc, expected) in [
-            ("> a\n\ntext <b>b</b>", vec![]),
-            (
-                "> a\n\n<details>\n\nb\n\n</details>\n\n> c\n>\n> <DETAILS open>\n>\n> > d",
-                vec![None, Some(0), None, Some(1), None],
-            ),
-            ("`<details>`\n\n    <details>\n\n> a", vec![None]),
-            // The rendered view shows the tags of the first block as text.
-            (
-                "<details><img src=a></details>\n\n<details>\n\nb\n\n</details>",
-                vec![Some(0)],
-            ),
-            // The footnote is behind the last quote.
-            (
-                "a[^a]\n\n[^a]: b\n\n    > c\n\n    <details>\n\nd\n\n<details>\n\ne",
-                vec![Some(1)],
-            ),
-        ] {
-            assert_eq!(Preview::new(doc).quotes, expected, "{doc}");
-        }
     }
 
     #[test]
