@@ -313,6 +313,15 @@ impl TextView {
         self.markdown.as_mut().filter(|_| !self.source)
     }
 
+    /// Scroll the rendered document to the heading with this ID.
+    pub fn go_to_heading(&mut self, id: &str, tx: &mut Tx) {
+        if let Some(text) = self.text.clone()
+            && let Some(r) = self.rendered()
+        {
+            r.go_to_heading(&text, id, tx);
+        }
+    }
+
     pub fn is_rendered(&self) -> bool {
         self.markdown.is_some() && !self.source
     }

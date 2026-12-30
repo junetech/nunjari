@@ -11,6 +11,8 @@ mod filter_tests;
 mod forward;
 mod halves;
 #[cfg(test)]
+mod heading_tests;
+#[cfg(test)]
 mod image_tests;
 #[cfg(test)]
 mod reference_tests;
@@ -1136,12 +1138,17 @@ impl App {
         }
     }
 
-    /// Open relative document links in a tab and HTTP or HTTPS links in the default browser.
+    /// Scroll to a heading in the same document. Open relative document links in a tab and HTTP or
+    /// HTTPS links in the default browser.
     pub fn follow(&mut self, id: u64, link: &str, tx: &mut Tx) {
-        let Some(document) = self.text_in(id).and_then(|t| t.rendered()) else {
+        let Some(text) = self.text_in(id) else {
+            return;
+        };
+        let Some(document) = text.rendered() else {
             return;
         };
         match document.target(link) {
+            Target::Heading(heading) => text.go_to_heading(&heading, tx),
             Target::Web => {
                 // A malformed address opens nothing.
                 let _ = tx.open_url(link);
