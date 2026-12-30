@@ -78,7 +78,7 @@ fn choose(rt: &mut Runtime<App>) -> Option<String> {
 }
 
 #[track_caller]
-fn ctrl_c(rt: &mut Runtime<App>) -> Option<String> {
+pub(super) fn ctrl_c(rt: &mut Runtime<App>) -> Option<String> {
     let _ = copied(rt);
     let mut key = KeyEvent::from(Key::Command('c'));
     key.mods = Mods::CTRL;

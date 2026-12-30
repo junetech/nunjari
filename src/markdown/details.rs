@@ -1,141 +1,108 @@
-//! Number `<details>` sections in Rune's display order and match them across file revisions.
-use std::borrow::Cow;
+//! Match the `<details>` sections Rune parsed across revisions of the same file.
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::Range;
 
-use rune_kit::markdown::html_comments;
-use rune_markdown::{Event, Options, Parser, Tag, TagEnd};
+use rune_kit::markdown::{TextStep, details_sections};
 
-use super::gfm;
+use super::{DETAILS, dialect};
 
 #[derive(Default)]
 pub(super) struct Details {
-    /// Rune treats `<details>` sections as block quotes. In display order, store the section
-    /// number for each `<details>` and `None` for each ordinary quote. Empty without a scan.
-    pub quotes: Vec<Option<usize>>,
-    /// Sections indexed by number.
     sections: Vec<Section>,
 }
 
-#[derive(Default)]
 struct Section {
-    /// The text of the `<summary>` element.
+    /// The number that Rune uses for the section in this version of the file.
+    number: usize,
+    /// Steps from the document to the section.
+    place: Vec<TextStep>,
+    has_summary: bool,
+    /// Summary text with whitespace removed.
     name: String,
     /// Hash of the section's source text, or `None` if its source range is unknown.
     text: Option<u64>,
 }
 
-/// Track open sections separately for the body and each footnote.
-#[derive(Default)]
-struct Scan {
-    /// Section number and start offset for each open tag.
-    open: Vec<(usize, usize)>,
-    /// Section whose `<summary>` we are reading.
-    named: Option<usize>,
-    /// End offset of the last event.
-    end: usize,
-}
-
 impl Details {
-    /// Parse the same text as Rune. `source` maps a range in the preview to the original text.
+    /// Read sections from Rune's parsed document. `source` maps preview ranges to the original text.
     pub fn new<'a>(body: &str, source: impl Fn(Range<usize>) -> Option<&'a str>) -> Self {
-        let mut details = Details::default();
-        let hash = |range| {
-            let mut hasher = DefaultHasher::new();
-            source(range)?.hash(&mut hasher);
-            Some(hasher.finish())
-        };
-        // Rune uses different math rules and can recognize tags between dollar signs.
-        let options = gfm::options() - Options::ENABLE_MATH;
-        let events = Parser::new_ext(body, options).into_offset_iter();
-        // Parse the body and each footnote separately, as Rune does. A closing tag in one
-        // part cannot close a section in another.
-        for part in gfm::parts_in_shown_order(events) {
-            let mut scan = Scan::default();
-            // Collect the lines of the current HTML block.
-            let mut block: Vec<(Cow<str>, Range<usize>)> = Vec::new();
-            for (event, span) in part {
-                match event {
-                    Event::Start(Tag::BlockQuote(_)) => details.quotes.push(None),
-                    Event::Text(text) | Event::Code(text) => details.add_name(scan.named, &text),
-                    // Scan the whole block for comments that span lines.
-                    Event::Html(html) => {
-                        block.push((html, span));
-                        continue;
-                    }
-                    Event::End(TagEnd::HtmlBlock) => {
-                        let html: String = block.iter().map(|(line, _)| &**line).collect();
-                        let hidden = html_comments(&html);
-                        let mut from = 0;
-                        for (line, span) in block.drain(..) {
-                            let to = from + line.len();
-                            for shown in outside(&hidden, from..to) {
-                                details.read_html(&mut scan, &html[shown], &span, &hash);
-                            }
-                            scan.end = span.end;
-                            from = to;
-                        }
-                    }
-                    // Rune hides these before it looks for tags.
-                    Event::InlineHtml(html) if html.starts_with("<!--") => {}
-                    Event::InlineHtml(html) => details.read_html(&mut scan, &html, &span, &hash),
-                    _ => {}
-                }
-                scan.end = span.end;
-            }
-            for (n, start) in scan.open {
-                details.sections[n].text = hash(start..scan.end);
-            }
-        }
-        details
-    }
-
-    /// Read the tags in a fragment of HTML at `span`.
-    fn read_html(
-        &mut self,
-        scan: &mut Scan,
-        html: &str,
-        span: &Range<usize>,
-        hash: &impl Fn(Range<usize>) -> Option<u64>,
-    ) {
-        let mut from = 0;
-        for tag in tags(html) {
-            self.add_name(scan.named, &html[from..tag.start]);
-            from = tag.end;
-            let tag = html[tag.start + 1..tag.end - 1].trim();
-            let name = tag.split_ascii_whitespace().next().unwrap_or_default();
-            match name.to_ascii_lowercase().as_str() {
-                // Rune ignores self-closing tags.
-                _ if tag.ends_with('/') => {}
-                "details" => {
-                    let n = self.sections.len();
-                    self.quotes.push(Some(n));
-                    self.sections.push(Section::default());
-                    scan.open.push((n, span.start));
-                    scan.named = None;
-                }
-                "summary" => scan.named = scan.open.last().map(|(n, _)| *n),
-                "/summary" => scan.named = None,
-                "/details" => {
-                    if let Some((n, start)) = scan.open.pop() {
-                        self.sections[n].text = hash(start..span.end);
-                    }
-                    scan.named = None;
-                }
-                _ => {}
-            }
-        }
-        self.add_name(scan.named, &html[from..]);
-    }
-
-    fn add_name(&mut self, section: Option<usize>, text: &str) {
-        if let Some(n) = section {
-            self.sections[n].name.push_str(text.trim());
+        let sections = details_sections(body, dialect()).into_iter();
+        let sections = sections.map(|found| Section {
+            number: found.index,
+            has_summary: found.summary.is_some(),
+            name: found
+                .summary
+                .unwrap_or_default()
+                .split_whitespace()
+                .collect(),
+            text: source(found.source).map(|text| {
+                let mut hasher = DefaultHasher::new();
+                text.hash(&mut hasher);
+                hasher.finish()
+            }),
+            place: found.place,
+        });
+        Details {
+            sections: sections.collect(),
         }
     }
 
-    /// Return each section's previous number, or `None` for new or ambiguous sections.
+    pub fn is_empty(&self) -> bool {
+        self.sections.is_empty()
+    }
+
+    /// Return the path to a block or table row and the sections to open to reveal it.
+    pub fn path(&self, place: &[TextStep], row: &str) -> (String, Vec<usize>) {
+        let mut path = String::new();
+        let mut folds = Vec::new();
+        for (n, step) in place.iter().enumerate() {
+            let key = match step {
+                TextStep::Block(n) => format!("b{n}"),
+                TextStep::Item(n) => format!("i{n}"),
+                // Rows and cells are inside a block.
+                _ => break,
+            };
+            if !path.is_empty() {
+                path.push('/');
+            }
+            path += &key;
+            let (around, inside) = place.split_at(n + 1);
+            let section = self.sections.iter().find(|s| s.place == around);
+            let Some(section) = section.filter(|_| !inside.is_empty()) else {
+                continue;
+            };
+            // A row needs the full path through the table, even when the table is the
+            // first block of a section without a summary.
+            let is_first = row.is_empty() && inside == [TextStep::Block(0)];
+            // A closed section shows its summary.
+            if !(is_first && section.has_summary) {
+                folds.push(section.number);
+            }
+            // Go to the start of the section to show its button too.
+            if is_first {
+                break;
+            }
+            path = format!("{path}/{DETAILS}");
+        }
+        path.push_str(row);
+        (path, folds)
+    }
+
+    /// Transfer each known state to the matching section's new number. Leave new or ambiguous
+    /// sections at the default specified in the file.
+    pub fn keep(&self, previous: &Details, old: &HashMap<usize, bool>) -> HashMap<usize, bool> {
+        let before = self.before(previous).into_iter();
+        let pairs = self.sections.iter().zip(before);
+        let states = pairs.filter_map(|(section, before)| {
+            let state = old.get(&previous.sections[before?].number)?;
+            Some((section.number, *state))
+        });
+        states.collect()
+    }
+
+    /// Return the position of each section in the previous version, or `None` for new or
+    /// ambiguous sections.
     pub fn before<'a>(&'a self, old: &'a Details) -> Vec<Option<usize>> {
         let mut before = vec![None; self.sections.len()];
         let all = (0..old.sections.len(), 0..self.sections.len());
@@ -190,52 +157,46 @@ impl Details {
     }
 }
 
-/// Yield the parts of `line` outside the hidden ranges.
-fn outside(hidden: &[Range<usize>], line: Range<usize>) -> impl Iterator<Item = Range<usize>> {
-    let first = hidden.partition_point(|h| h.end <= line.start);
-    let mut hidden = hidden[first..].iter();
-    let mut from = line.start;
-    std::iter::from_fn(move || {
-        while from < line.end {
-            let (start, next) = match hidden.next() {
-                Some(h) => (h.start.min(line.end), h.end.min(line.end)),
-                None => (line.end, line.end),
-            };
-            let shown = from..start;
-            from = next;
-            if !shown.is_empty() {
-                return Some(shown);
-            }
-        }
-        None
-    })
-}
-
-/// Like Rune, recognize only tags that start and end in the same HTML fragment.
-fn tags(html: &str) -> impl Iterator<Item = Range<usize>> {
-    let mut from = 0;
-    std::iter::from_fn(move || {
-        let start = from + html[from..].find('<')?;
-        let mut quote = None;
-        let end = html[start..].bytes().position(|b| {
-            match quote {
-                Some(q) if q == b => quote = None,
-                None if matches!(b, b'"' | b'\'') => quote = Some(b),
-                _ => {}
-            }
-            b == b'>' && quote.is_none()
-        })?;
-        from = start + end + 1;
-        Some(start..from)
-    })
-}
-
 #[cfg(test)]
 mod tests {
+    use rune_kit::markdown::{Block, parse_cached_with};
+
     use super::*;
 
     fn read(source: &str) -> Details {
         Details::new(source, |range| source.get(range))
+    }
+
+    /// Return the number of the section for each quote on screen, or `None` for other quotes.
+    fn quotes(details: &Details, source: &str) -> Vec<Option<usize>> {
+        fn read(blocks: &[Block], place: &mut Vec<TextStep>, found: &mut Vec<Vec<TextStep>>) {
+            for (n, block) in blocks.iter().enumerate() {
+                place.push(TextStep::Block(n));
+                match block {
+                    Block::Quote(inner) => {
+                        found.push(place.clone());
+                        read(inner, place, found);
+                    }
+                    Block::List { items, .. } => {
+                        for (i, item) in items.iter().enumerate() {
+                            place.push(TextStep::Item(i));
+                            read(item, place, found);
+                            place.pop();
+                        }
+                    }
+                    _ => {}
+                }
+                place.pop();
+            }
+        }
+        let mut found = Vec::new();
+        let blocks = parse_cached_with(source, dialect());
+        read(&blocks, &mut Vec::new(), &mut found);
+        let number = |place| {
+            let mut sections = details.sections.iter();
+            sections.find(|s| s.place == place).map(|s| s.number)
+        };
+        found.into_iter().map(number).collect()
     }
 
     #[test]
@@ -266,7 +227,7 @@ mod tests {
                 vec![Some(0), Some(1), None, Some(2), Some(3), None, None, None],
             ),
         ] {
-            assert_eq!(read(doc).quotes, expected, "{doc}");
+            assert_eq!(quotes(&read(doc), doc), expected, "{doc}");
         }
     }
 
@@ -275,12 +236,12 @@ mod tests {
         // The footnote's closing tag precedes the body's opening tag in the source.
         let unfinished = "a[^a]\n\n[^a]: b\n\n    </details>\n\n<details><summary>c</summary>\n\nd";
         let new = read(unfinished);
-        assert_eq!(new.quotes, [Some(0)]);
+        assert_eq!(quotes(&new, unfinished), [Some(0)]);
         let finished = format!("{unfinished}\n\n</details>");
         assert_eq!(read(&finished).before(&new), [Some(0)]);
         // A section with an unknown source range cannot match in either direction.
         let unknown = Details::new(unfinished, |_| None);
-        assert_eq!(unknown.quotes, [Some(0)]);
+        assert_eq!(quotes(&unknown, unfinished), [Some(0)]);
         assert_eq!(unknown.before(&new), [None]);
         assert_eq!(new.before(&unknown), [None]);
     }
@@ -340,7 +301,7 @@ mod tests {
             ("<details><summary>a</summary>b</details>", vec!["a"]),
             (
                 "<details>\n<summary>\na <b>b</b>\n</summary>\n\nc\n<details>\n\nd",
-                vec!["ab", ""],
+                vec!["a<b>b</b>", ""],
             ),
             ("a <details><summary>*b* `c`</summary> d", vec!["bc"]),
             ("<summary>a</summary>", vec![]),

@@ -21,7 +21,8 @@ use rune::{
     TextSelection, Tx, col,
 };
 use rune_kit::markdown::{
-    Block, Dialect, FootnoteLink, Inline, MarkdownStyle, Rendered as Shown, parse_cached_with,
+    Block, Dialect, FootnoteLink, Inline, MarkdownStyle, Rendered as Shown, TextStep,
+    parse_cached_with,
 };
 use rune_kit::{Kit, Markdown};
 use rune_unicode::{GeneralCategory, general_category};
@@ -69,7 +70,8 @@ pub struct Rendered {
     top: Option<ScrollAnchor>,
     /// Set until the blocks exist again and the view scrolls to `top`.
     returning: bool,
-    /// Open or closed state of sections that the user toggled or a link opened.
+    /// Open or closed state of sections that the user toggled or a link opened. The numbers are
+    /// valid only for the current version of the file.
     folds: HashMap<usize, bool>,
     #[cfg(test)]
     gate: Gate,
@@ -138,11 +140,7 @@ impl Rendered {
     pub fn set_source(&mut self, source: &str) {
         let old = std::mem::replace(&mut self.preview, html::Preview::new(source));
         // New or ambiguous sections keep the open or closed state specified in the file.
-        let before = self.preview.details.before(&old.details);
-        let folds = before.into_iter().enumerate();
-        self.folds = folds
-            .filter_map(|(n, old)| Some((n, *self.folds.get(&old?)?)))
-            .collect();
+        self.folds = self.preview.details.keep(&old.details, &self.folds);
     }
 
     /// Return `true` if an image finished loading since the last poll or needs a retry.
@@ -233,14 +231,14 @@ impl Rendered {
     /// the enclosing block or table row. Ignore unknown IDs.
     pub fn go_to_anchor(&mut self, text: &Text, anchor: &Anchor, tx: &mut Tx) {
         let blocks = parse_cached_with(self.preview.body(&text.body), dialect());
-        let quotes = &self.preview.details.quotes;
         let found = match anchor {
-            Anchor::Heading(id) => find_heading(&blocks, quotes, id),
-            Anchor::Footnote(link) => find_note(&blocks, quotes, *link),
+            Anchor::Heading(id) => find_heading(&blocks, id),
+            Anchor::Footnote(link) => find_note(&blocks, *link),
         };
-        let Some(Found { at, folds }) = found else {
+        let Some(Found { place, row }) = found else {
             return;
         };
+        let (at, folds) = self.preview.details.path(&place, &row);
         self.folds.extend(folds.into_iter().map(|n| (n, true)));
         // Do not go back to the restored position on the next scroll.
         self.returning = false;
@@ -347,7 +345,7 @@ impl Rendered {
                 }
             })
             .on_link_tx(move |s: &mut App, link, tx| s.follow(id, link, tx));
-        if !self.preview.details.quotes.is_empty() {
+        if !self.preview.details.is_empty() {
             let folds = self.folds.clone();
             document = document.details(
                 move |n, is_open| folds.get(&n).copied().unwrap_or(is_open),
@@ -560,8 +558,15 @@ fn address(path: &str, key: &str) -> String {
         *part == "th" || number.is_some_and(|n| n.parse::<usize>().is_ok())
     };
     let inside = path.split('/').skip_while(|part| *part != key).skip(1);
-    let others = [BLOCKS, SUMMARY, DETAILS];
-    let named = inside.filter(|part| !part.starts_with('#') && !others.contains(part));
+    // Rune wraps the blocks and rows of virtual lists, as in `vblocks/b2` and `vrows/vr1/r1`.
+    let is_other = |part: &str| {
+        part.starts_with('#')
+            || [BLOCKS, "vrows", SUMMARY, DETAILS].contains(&part)
+            || part
+                .strip_prefix("vr")
+                .is_some_and(|n| n.parse::<usize>().is_ok())
+    };
+    let named = inside.filter(|part| !is_other(part));
     named.take_while(is_block).collect::<Vec<_>>().join("/")
 }
 
@@ -646,47 +651,38 @@ fn dialect() -> Dialect {
 /// The target of a link within the document.
 #[derive(Debug, PartialEq)]
 struct Found {
-    /// Rune key path to the target, such as `b2/i1/b0`.
-    at: String,
-    /// Indices of the enclosing `<details>` sections that must open to reveal the target.
-    folds: Vec<usize>,
+    /// Steps from the document to the target.
+    place: Vec<TextStep>,
+    /// The key of a table body row in the target, such as `/r1`. Empty for the block itself.
+    row: String,
 }
 
-/// Visit blocks in document order. Stop when `find` returns a key suffix or an empty string
-/// for the block itself. Use `quotes` to distinguish `<details>` sections from block quotes.
-fn find_block(
+/// Visit blocks in document order. Stop when `find` returns the key of a row or an empty string
+/// for the block itself.
+fn find_block(blocks: &[Block], find: &mut impl FnMut(&Block) -> Option<String>) -> Option<Found> {
+    let mut place = Vec::new();
+    let row = find_inside(blocks, &mut place, find)?;
+    Some(Found { place, row })
+}
+
+/// Leave the steps to the block in `place` if `find` accepts it.
+fn find_inside(
     blocks: &[Block],
-    quotes: &mut impl Iterator<Item = Option<usize>>,
+    place: &mut Vec<TextStep>,
     find: &mut impl FnMut(&Block) -> Option<String>,
-) -> Option<Found> {
-    let mut blocks = blocks.iter().enumerate();
-    blocks.find_map(|(n, block)| {
-        if let Some(inside) = find(block) {
-            return Some(Found {
-                at: format!("b{n}{inside}"),
-                folds: Vec::new(),
-            });
-        }
-        let mut found = match block {
+) -> Option<String> {
+    for (n, block) in blocks.iter().enumerate() {
+        place.push(TextStep::Block(n));
+        let found = find(block).or_else(|| match block {
             Block::List { items, .. } => items.iter().enumerate().find_map(|(i, item)| {
-                let mut found = find_block(item, quotes, find)?;
-                found.at = format!("i{i}/{}", found.at);
-                Some(found)
-            }),
-            Block::Quote(inner) => {
-                let fold = quotes.next().flatten();
-                let mut found = find_block(inner, quotes, find)?;
-                if let Some(fold) = fold {
-                    found.folds.push(fold);
-                    // The summary has its own key. The section starts at the same position.
-                    if found.at == "b0" {
-                        found.at = format!("b{n}");
-                        return Some(found);
-                    }
-                    found.at = format!("{DETAILS}/{}", found.at);
+                place.push(TextStep::Item(i));
+                let found = find_inside(item, place, find);
+                if found.is_none() {
+                    place.pop();
                 }
-                Some(found)
-            }
+                found
+            }),
+            Block::Quote(inner) => find_inside(inner, place, find),
             // These blocks contain no other blocks.
             Block::Para(_)
             | Block::Heading(..)
@@ -696,19 +692,22 @@ fn find_block(
             | Block::Image { .. }
             | Block::Table(_)
             | Block::Rule => None,
-        }?;
-        found.at = format!("b{n}/{}", found.at);
-        Some(found)
-    })
+        });
+        if found.is_some() {
+            return found;
+        }
+        place.pop();
+    }
+    None
 }
 
 /// Find a heading by its GitHub ID.
-fn find_heading(blocks: &[Block], quotes: &[Option<usize>], id: &str) -> Option<Found> {
+fn find_heading(blocks: &[Block], id: &str) -> Option<Found> {
     // GitHub accepts uppercase letters in heading links.
     let id = id.to_lowercase();
     // Last numeric suffix used for each ID.
     let mut used: HashMap<String, usize> = HashMap::new();
-    find_block(blocks, &mut quotes.iter().copied(), &mut |block| {
+    find_block(blocks, &mut |block| {
         let Block::Heading(_, t) = block else {
             return None;
         };
@@ -726,7 +725,7 @@ fn find_heading(blocks: &[Block], quotes: &[Option<usize>], id: &str) -> Option<
 }
 
 /// Find a footnote or the block or table row that contains its reference.
-fn find_note(blocks: &[Block], quotes: &[Option<usize>], link: FootnoteLink) -> Option<Found> {
+fn find_note(blocks: &[Block], link: FootnoteLink) -> Option<Found> {
     match link {
         // Rune groups all footnotes in a single list at the end of the document.
         FootnoteLink::Note { note, .. } => {
@@ -736,20 +735,18 @@ fn find_note(blocks: &[Block], quotes: &[Option<usize>], link: FootnoteLink) -> 
             };
             let item = note.checked_sub(1).filter(|&n| n < items.len())?;
             Some(Found {
-                at: format!("b{last}/i{item}"),
-                folds: Vec::new(),
+                place: vec![TextStep::Block(last), TextStep::Item(item)],
+                row: String::new(),
             })
         }
         FootnoteLink::Reference { note, reference } => {
             let link = FootnoteLink::Note { note, reference };
-            find_block(blocks, &mut quotes.iter().copied(), &mut |block| {
-                find_link(block, link)
-            })
+            find_block(blocks, &mut |block| find_link(block, link))
         }
     }
 }
 
-/// Return the key suffix of the block with this link. Only table body rows need a suffix.
+/// Return the key of the row with this link in a table body, or an empty string for the block.
 fn find_link(block: &Block, link: FootnoteLink) -> Option<String> {
     let has_link = |t: &Inline| {
         let mut links = t.links.iter();
@@ -760,12 +757,11 @@ fn find_link(block: &Block, link: FootnoteLink) -> Option<String> {
         // A link in the header targets the table itself.
         Block::Table(table) if table.head.iter().any(has_link) => Some(String::new()),
         Block::Table(table) => {
-            let row = match table.rows.len() > MOST_ROWS_WITHOUT_LIST {
-                true => "vrows/vr",
-                false => "r",
-            };
             let n = table.rows.iter().position(|row| row.iter().any(has_link))?;
-            Some(format!("/{row}{n}"))
+            Some(match table.rows.len() > MOST_ROWS_WITHOUT_LIST {
+                true => format!("/vrows/vr{n}"),
+                false => format!("/r{n}"),
+            })
         }
         _ => None,
     }
@@ -900,8 +896,8 @@ fn decode(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use rune_kit::markdown::parse_with;
-    use rune_markdown::{Event, Parser, Tag, TagEnd};
+    use rune_kit::markdown::{details_sections, parse_with};
+    use rune_markdown::{Event, Parser, Tag, TagEnd, normalize_label};
 
     use super::*;
 
@@ -959,7 +955,8 @@ mod tests {
     /// The key of the heading that a link leads to.
     fn key_of(body: &str, id: &str) -> Option<String> {
         let blocks = parse_cached_with(body, dialect());
-        let Found { at, .. } = find_heading(&blocks, &[], id)?;
+        let Found { place, row } = find_heading(&blocks, id)?;
+        let (at, _) = details::Details::default().path(&place, &row);
         // Copied references use the same keys.
         let mut leaves = Vec::new();
         add_leaves(&blocks, "", &mut leaves);
@@ -1117,9 +1114,10 @@ mod tests {
             assert!(olds.windows(2).all(|pair| pair[0] < pair[1]));
 
             let blocks = parse_cached_with(body, dialect());
+            check_sections(&preview, &doc, &blocks);
             // Rune and the parser can disagree on where a formula starts or ends.
             if !["$", "\\[", "\\("].iter().any(|mark| doc.contains(mark)) {
-                check_view(&doc, body, &blocks, &preview.details.quotes);
+                check_view(&doc, body, &blocks);
             }
             old = preview;
         }
@@ -1242,11 +1240,54 @@ mod tests {
         }
     }
 
+    /// Yield the body first, then footnotes in order of first reference, as Rune displays them.
+    /// Read the parser's events so that the tests do not depend on Rune's result.
+    /// Unreferenced footnotes follow in source order. Keep only the first definition of each label.
+    fn parts_in_shown_order<'a>(
+        events: impl Iterator<Item = (Event<'a>, Range<usize>)>,
+    ) -> impl Iterator<Item = Vec<(Event<'a>, Range<usize>)>> {
+        let mut parts = vec![Vec::new()];
+        let mut notes: HashMap<String, usize> = HashMap::new();
+        let mut open = vec![0];
+        for (event, span) in events {
+            match event {
+                Event::Start(Tag::FootnoteDefinition(label)) => {
+                    let label = normalize_label(&label).unwrap_or_default();
+                    notes.entry(label).or_insert(parts.len());
+                    open.push(parts.len());
+                    parts.push(Vec::new());
+                }
+                Event::End(TagEnd::FootnoteDefinition) => {
+                    open.pop();
+                }
+                event => parts[open[open.len() - 1]].push((event, span)),
+            }
+        }
+        let mut order = vec![0];
+        let mut at = 0;
+        while at < order.len() {
+            for (event, _) in &parts[order[at]] {
+                if let Event::FootnoteReference(label) = event
+                    && let Some(label) = normalize_label(label)
+                    && let Some(note) = notes.remove(&label)
+                {
+                    order.push(note);
+                }
+            }
+            at += 1;
+        }
+        let mut others: Vec<usize> = notes.into_values().collect();
+        others.sort_unstable();
+        order.append(&mut others);
+        let shown = order.into_iter();
+        shown.map(move |part| std::mem::take(&mut parts[part]))
+    }
+
     /// Track the source characters in display order. Rune lists footnotes at the end.
     fn written_letters(doc: &str) -> Vec<(String, String)> {
         let events = Parser::new_ext(doc, gfm::options()).into_offset_iter();
         let mut places = Places::default();
-        for (n, part) in gfm::parts_in_shown_order(events).enumerate() {
+        for (n, part) in parts_in_shown_order(events).enumerate() {
             places.around = if n == 0 { vec![] } else { vec!["^".to_owned()] };
             let mut code: Option<String> = None;
             for (event, _) in part {
@@ -1343,10 +1384,48 @@ mod tests {
         }
     }
 
-    fn check_view(doc: &str, body: &str, blocks: &[Block], quotes: &[Option<usize>]) {
+    /// The source of each section must start with its tag and contain the test letters that Rune
+    /// shows in it.
+    fn check_sections(preview: &html::Preview, doc: &str, blocks: &[Block]) {
+        let body = preview.body(doc);
+        let sections = details_sections(body, dialect());
+        assert_eq!(preview.details.is_empty(), sections.is_empty());
+        for section in sections {
+            let Range { start, end } = section.source;
+            let tag = body.get(start..start + "<details".len());
+            // Rune replaces a null character and then reports the range of the whole line.
+            assert!(
+                tag.is_some_and(|tag| tag.eq_ignore_ascii_case("<details")) || body.contains('\0'),
+                "{body:?}"
+            );
+            let source = &doc[preview.original(start)..preview.original(end)];
+            let mut inside = blocks;
+            for step in &section.place {
+                inside = match (step, inside) {
+                    (&TextStep::Block(n), blocks) => match &blocks[n] {
+                        Block::Quote(inner) => inner,
+                        list @ Block::List { .. } => std::slice::from_ref(list),
+                        _ => panic!("{section:?}"),
+                    },
+                    (&TextStep::Item(n), [Block::List { items, .. }]) => &items[n],
+                    _ => panic!("{section:?}"),
+                };
+            }
+            let mut leaves = Vec::new();
+            add_leaves(inside, "", &mut leaves);
+            // Rune shows the summary before any text that precedes it.
+            for letter in "가나다라é".chars() {
+                let count = |text: &str| text.matches(letter).count();
+                let shown: usize = leaves.iter().map(|leaf| count(leaf.text)).sum();
+                assert!(shown <= count(source), "{letter}: {source:?}");
+            }
+        }
+    }
+
+    fn check_view(doc: &str, body: &str, blocks: &[Block]) {
         let mut count = 0;
         let mut links = Vec::new();
-        find_block(blocks, &mut std::iter::empty(), &mut |block| {
+        find_block(blocks, &mut |block| {
             count += usize::from(matches!(block, Block::Quote(_)));
             let texts: Vec<&Inline> = match block {
                 Block::Para(t) | Block::Heading(_, t) => vec![t],
@@ -1361,13 +1440,18 @@ mod tests {
             );
             None
         });
-        assert!(quotes.is_empty() || quotes.len() == count);
+        // Rune also shows each section as a block quote.
+        let events = Parser::new_ext(body, gfm::options()).into_offset_iter();
+        let events = parts_in_shown_order(events).flatten();
+        let quotes = events.filter(|(e, _)| matches!(e, Event::Start(Tag::BlockQuote(_))));
+        let sections = details_sections(body, dialect());
+        assert_eq!(count, quotes.count() + sections.len(), "{doc:?}");
         // Each linked reference needs exactly one return link.
         let mut there = Vec::new();
         let mut back = Vec::new();
         for link in links {
             if let Some(link) = FootnoteLink::parse(&link) {
-                assert!(find_note(blocks, quotes, link).is_some(), "{link}");
+                assert!(find_note(blocks, link).is_some(), "{link}");
                 match link {
                     FootnoteLink::Note { note, reference } => there.push((note, reference)),
                     FootnoteLink::Reference { note, reference } => back.push((note, reference)),
@@ -1384,7 +1468,7 @@ mod tests {
         let shown: usize = leaves.iter().map(|leaf| letters(leaf.text)).sum();
         for text in [doc, body] {
             let events = Parser::new_ext(text, gfm::options()).into_offset_iter();
-            let events = gfm::parts_in_shown_order(events).flatten();
+            let events = parts_in_shown_order(events).flatten();
             let written = events.map(|(event, _)| match event {
                 Event::Text(t) | Event::Code(t) => letters(&t),
                 _ => 0,

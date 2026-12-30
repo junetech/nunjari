@@ -40,6 +40,7 @@ impl Preview {
             true => Self::changed(source),
             false => Self::default(),
         };
+        // Skip the metadata lookup unless the source contains a possible opening tag.
         if has_details {
             preview.details = Details::new(preview.body(source), |range| {
                 source.get(preview.original(range.start)..preview.original(range.end))
