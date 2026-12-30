@@ -615,23 +615,28 @@ fn a_reference_to_rendered_markdown_has_the_lines_of_the_file() {
 #[test]
 fn a_markdown_reference_keeps_source_lines_after_html() {
     let dir = TempDir::new("reference html");
-    let path = dir.0.join("a.md");
     let doc = "<!-- first\nhidden -->\n\n<picture>\n<source srcset='icon.png'>\n<img src='base.png'>\n</picture>\n\n# 여기\n\n가<!-- hidden -->나\n\n<div align='center'>\n  <img src='base.png'>\n  <b>*다* \\[라\\] (마)</b>\n  바\n</div>\n";
-    std::fs::write(&path, doc).unwrap();
-    let (mut rt, _rx) = open(&[&path], &dir.0.join("session.json"));
-    frames(&mut rt);
-    for (text, line) in [("여기", 9), ("가나", 11), ("<b>*다* \\[라\\] (마)</b>", 15)] {
-        let path_on_screen = path_of(&rt, text, 0);
-        select(&mut rt, &path_on_screen, 0..text.len());
-        assert_eq!(ctrl_c(&mut rt).as_deref(), Some(text));
-        let at = point(&mut rt, &path_on_screen, 0);
-        assert_eq!(
-            refer(&mut rt, at),
-            Some(format!(
-                "{}:{line}\nRendered text: \"{text}\"",
-                absolute(&path)
-            ))
-        );
+    for (name, doc) in [
+        ("lf.md", doc.to_owned()),
+        ("crlf.md", doc.replace('\n', "\r\n")),
+    ] {
+        let path = dir.0.join(name);
+        std::fs::write(&path, doc).unwrap();
+        let (mut rt, _rx) = open(&[&path], &dir.0.join("session.json"));
+        frames(&mut rt);
+        for (text, line) in [("여기", 9), ("가나", 11), ("<b>*다* \\[라\\] (마)</b>", 15)] {
+            let path_on_screen = path_of(&rt, text, 0);
+            select(&mut rt, &path_on_screen, 0..text.len());
+            assert_eq!(ctrl_c(&mut rt).as_deref(), Some(text));
+            let at = point(&mut rt, &path_on_screen, 0);
+            assert_eq!(
+                refer(&mut rt, at),
+                Some(format!(
+                    "{}:{line}\nRendered text: \"{text}\"",
+                    absolute(&path)
+                ))
+            );
+        }
     }
 }
 
@@ -672,34 +677,87 @@ fn a_markdown_reference_keeps_source_lines_behind_an_image_or_comment() {
     }
 }
 
+/// Check source lines around multiline comments in the body, quotes, lists and sections.
+/// The comment markers inside the quoted attribute are literal text.
+#[test]
+fn a_markdown_reference_keeps_source_lines_around_hidden_comments() {
+    let dir = TempDir::new("reference comments");
+    let doc = "<div title=\"<!-- 속성 -->\">\n가\n<!-- 여러\n줄 --> 나\n</div>\n\n> <div>\n> 다<!-- 숨김\n> 숨김 -->라\n> 마\n> </div>\n>\n> 바 <!-- 한 줄 --> 사\n\n- 아 <!-- 첫째\n  둘째 -->\n  자\n<!-- -->\n- 차\n\n<details open>\n<summary>요약</summary>\n<!-- a > <details>\n숨김 -->\n\n카 ~타~\n\n</details>\n\n- [~] ~~파~~ 10~20\n- 하\n";
+    for (name, doc) in [
+        ("lf.md", doc.to_owned()),
+        ("crlf.md", doc.replace('\n', "\r\n")),
+    ] {
+        let path = dir.0.join(name);
+        std::fs::write(&path, &doc).unwrap();
+        let (mut rt, _rx) = open(&[&path], &dir.0.join(format!("{name}.json")));
+        rt.set_viewport((900.0, 1400.0), 1.0);
+        frames(&mut rt);
+        for c in "가나다라마바사아자차카타파하".chars() {
+            let mut texts = rt.elements().into_iter().filter(|e| {
+                e.path.contains("/document") && e.text.as_deref().is_some_and(|t| t.contains(c))
+            });
+            let found = texts
+                .next()
+                .unwrap_or_else(|| panic!("{name}: missing character {c}"));
+            let at = found.text.unwrap().find(c).unwrap();
+            select(&mut rt, &found.path, at..at + c.len_utf8());
+            // Selecting a whole item also copies its list marker.
+            let copied = match c {
+                '차' | '하' => format!("- {c}"),
+                _ => c.to_string(),
+            };
+            assert_eq!(ctrl_c(&mut rt).as_ref(), Some(&copied), "{name}");
+            let point = point(&mut rt, &found.path, at);
+            // Each test character occurs only once in the source.
+            let line = doc[..doc.find(c).unwrap()].matches('\n').count() + 1;
+            assert_eq!(
+                refer(&mut rt, point),
+                Some(format!(
+                    "{}:{line}\nRendered text: \"{copied}\"",
+                    absolute(&path)
+                )),
+                "{name}"
+            );
+        }
+        let shown = rt.elements().into_iter().filter_map(|e| e.text);
+        let hidden = |t: &String| t.contains("숨김") || t.contains("여러") || t.contains("둘");
+        assert!(!shown.map(|t| t.to_string()).any(|t| hidden(&t)), "{name}");
+    }
+}
+
 #[test]
 fn a_markdown_reference_keeps_source_lines_after_github_syntax() {
     let dir = TempDir::new("reference gfm");
-    let path = dir.0.join("a.md");
     let doc = "~가~ 나[^a]\n14. 다 라[^a]\n\n> [!NOTE]\n> 알림\n\n<details open>\n<summary>요약</summary>\n\n접힘\n\n> ## 제목\n\n</details>\n\n[^a]: 각주\n\n사이\n\n| 표 |\n| --- |\n| 하나<br>둘 |\n";
-    std::fs::write(&path, doc).unwrap();
-    let (mut rt, _rx) = open(&[&path], &dir.0.join("session.json"));
-    frames(&mut rt);
-    for (text, part, lines, excerpt) in [
-        ("가 나¹ 14. 다 라¹", 0..3, "1", "가"),
-        ("가 나¹ 14. 다 라¹", 0..99, "1-2", "가 나¹ 14. 다 라¹"),
-        ("알림", 0..6, "5", "알림"),
-        ("요약", 0..6, "8", "요약"),
-        ("접힘", 0..6, "10", "접힘"),
-        ("제목", 0..6, "12", "제목"),
-        ("각주", 0..6, "16", "각주"),
-        ("사이", 0..6, "18", "사이"),
-        ("하나\n둘", 0..6, "22", "하나"),
-        ("하나\n둘", 7..10, "22", "둘"),
+    for (name, doc) in [
+        ("lf.md", doc.to_owned()),
+        ("crlf.md", doc.replace('\n', "\r\n")),
     ] {
-        let at = path_of(&rt, text, 0);
-        select(&mut rt, &at, part);
-        let shown = ctrl_c(&mut rt).unwrap();
-        let shown: Vec<_> = shown.split_whitespace().collect();
-        assert_eq!(shown.join(" "), excerpt);
-        let point = point(&mut rt, &at, 0);
-        let expected = format!("{}:{lines}\nRendered text: \"{excerpt}\"", absolute(&path));
-        assert_eq!(refer(&mut rt, point), Some(expected));
+        let path = dir.0.join(name);
+        std::fs::write(&path, doc).unwrap();
+        let (mut rt, _rx) = open(&[&path], &dir.0.join("session.json"));
+        frames(&mut rt);
+        for (text, part, lines, excerpt) in [
+            ("가 나¹ 14. 다 라¹", 0..3, "1", "가"),
+            ("가 나¹ 14. 다 라¹", 0..99, "1-2", "가 나¹ 14. 다 라¹"),
+            ("알림", 0..6, "5", "알림"),
+            ("요약", 0..6, "8", "요약"),
+            ("접힘", 0..6, "10", "접힘"),
+            ("제목", 0..6, "12", "제목"),
+            ("각주", 0..6, "16", "각주"),
+            ("사이", 0..6, "18", "사이"),
+            ("하나\n둘", 0..6, "22", "하나"),
+            ("하나\n둘", 7..10, "22", "둘"),
+        ] {
+            let at = path_of(&rt, text, 0);
+            select(&mut rt, &at, part);
+            let shown = ctrl_c(&mut rt).unwrap();
+            let shown: Vec<_> = shown.split_whitespace().collect();
+            assert_eq!(shown.join(" "), excerpt);
+            let point = point(&mut rt, &at, 0);
+            let expected = format!("{}:{lines}\nRendered text: \"{excerpt}\"", absolute(&path));
+            assert_eq!(refer(&mut rt, point), Some(expected));
+        }
     }
 }
 

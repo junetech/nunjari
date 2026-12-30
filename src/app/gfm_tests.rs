@@ -252,6 +252,108 @@ fn details_open_and_close() {
     }
 }
 
+/// Return the path to the text using only block and item keys, such as `b1/i0/b0`.
+#[track_caller]
+fn place(rt: &Runtime<App>, text: &str) -> String {
+    let path = find(rt, "text", text).path;
+    let is_block = |part: &&str| {
+        let number = part.strip_prefix(['b', 'i']);
+        number.is_some_and(|n| n.parse::<usize>().is_ok())
+    };
+    path.split('/')
+        .filter(is_block)
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+#[test]
+fn a_hidden_comment_still_separates_the_blocks_around_it() {
+    let dir = TempDir::new("comments");
+    for (paragraphs, end) in FILLERS.into_iter().flat_map(|n| [(n, "\n"), (n, "\r\n")]) {
+        let filler = filler(paragraphs);
+        let show = |name: &str, text: &str| {
+            let name = format!("{name}-{paragraphs}-{}.md", end.len());
+            let text = format!("{text}\n\n{filler}").replace('\n', end);
+            let (rt, _rx) = open(&dir, &name, &text);
+            let is_hidden = |t: &String| !t.contains("<!--") && !t.contains("-->");
+            assert!(texts(&rt, "text").iter().all(is_hidden), "{name}");
+            rt
+        };
+
+        // Two lists, with and without a footnote in the document.
+        for (name, front, first) in [
+            ("lists", "", 0),
+            ("lists-note", "글[^x]\n\n[^x]: 주\n\n", 1),
+        ] {
+            let rt = show(name, &format!("{front}- 앞\n<!-- 숨김 -->\n- 뒤"));
+            assert_eq!(place(&rt, "앞"), format!("b{first}/i0/b0"), "{name}");
+            assert_eq!(place(&rt, "뒤"), format!("b{}/i0/b0", first + 1), "{name}");
+        }
+
+        let details =
+            "<details>\n<summary>Hello</summary>\n<!-- comment -->\n\nInside\n\n</details>";
+        let mut rt = show("details", details);
+        let state = |is_open| [("Hello".to_owned(), is_open)];
+        for is_open in [false, true, false] {
+            let is_shown = texts(&rt, "text").iter().any(|t| t == "Inside");
+            assert_eq!(
+                (self::details(&rt), is_shown),
+                (state(is_open).to_vec(), is_open)
+            );
+            click(&mut rt, "button", "Hello");
+        }
+
+        // The code belongs to the document body, not to either footnote.
+        for (name, other) in [("code", ""), ("code-twice", "\n[^x]: two\n")] {
+            let text =
+                format!("Start[^x]\n\n[^x]: one\n{other}<!-- -->\n    Following text\n\nEnd");
+            let rt = show(name, &text);
+            assert_eq!(place(&rt, "Following text"), "b1", "{name}");
+            assert_eq!(place(&rt, "End"), "b2", "{name}");
+        }
+
+        let rt = show("image", "> - <img src=\"a.png\">\n2. Following text");
+        assert_eq!(place(&rt, "Following text"), "b1/i0/b0");
+        assert!(texts(&rt, "list-marker").iter().any(|t| t == "2."));
+    }
+}
+
+#[test]
+fn a_return_link_follows_code_that_ends_in_quote_marks() {
+    let dir = TempDir::new("footnote-code");
+    let text = "Ref[^a]\n\n[^a]:\n        >>> 2 + 2\n        4\n        >>>";
+    for (name, text) in [
+        ("lf.md", text.to_owned()),
+        ("crlf.md", text.replace('\n', "\r\n")),
+    ] {
+        let (mut rt, _rx) = open(&dir, name, &text);
+        let [_, y, _, height] = find(&rt, "text", ">>> 2 + 2\n4\n>>>").rect;
+        assert!(find(&rt, "link", "↩").rect[1] >= y + height, "{name}");
+        click(&mut rt, "link", "↩");
+        find(&rt, "text", "Ref¹");
+    }
+}
+
+#[test]
+fn numbered_lines_and_tildes_look_as_on_github() {
+    let dir = TempDir::new("dialect");
+    for paragraphs in FILLERS {
+        let text = format!(
+            "앞\n14. 뒤\n\n둘\n1. 하나\n2. 다음\n\n글\n\n14. 열넷\n15. 열다섯\n\n~물결~ 10\\~20 `~코드~`\n\n- [~] ~~강조~~ 10~20 ~정상~\n- 가~나\n\n{}",
+            filler(paragraphs)
+        );
+        let (rt, _rx) = open(&dir, &format!("{paragraphs}.md"), &text);
+        find(&rt, "text", "앞 14. 뒤");
+        assert_eq!(texts(&rt, "list-marker"), ["1.", "2.", "14.", "15."]);
+        let shown = texts(&rt, "text");
+        let plain = |t: &String| t.replace(['\u{200b}', '\u{2066}', '\u{2069}', '\u{202f}'], "");
+        // The tilde in the task marker must not start a strikethrough span.
+        for text in ["물결 10~20 ~코드~", "강조 10~20 정상", "가~나"] {
+            assert!(shown.iter().map(plain).any(|t| t == text), "{shown:?}");
+        }
+    }
+}
+
 /// Use the section name in both the summary and the heading.
 fn section(name: &str) -> String {
     format!("<details>\n<summary>{name}</summary>\n\n## 제목 {name}\n\n</details>\n\n")

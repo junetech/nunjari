@@ -30,28 +30,8 @@ pub(super) fn options() -> Options {
 pub(super) type Edit = (Range<usize>, String);
 
 /// Look for signs that the preview needs Markdown edits.
-pub(super) fn is_needed<'a>(source: &'a str) -> bool {
-    let bytes = source.as_bytes();
-    let has_single_tilde = || {
-        let mut tildes = source.match_indices('~');
-        tildes.any(|(i, _)| {
-            bytes.get(i + 1) != Some(&b'~') && (i == 0 || !matches!(bytes[i - 1], b'~' | b'\\'))
-        })
-    };
-    let has_number = || {
-        let parts = |line: &'a str| {
-            let text = without_marks(line);
-            (&line[..line.len() - text.len()], text)
-        };
-        let lines = source.lines().map(parts);
-        let mut lines = lines.clone().zip(lines.skip(1));
-        lines.any(|((marks_above, above), (marks, line))| {
-            let is_next_item = number(above).is_some() && marks_above == marks;
-            let is_empty = above.is_empty() && marks_above.trim().is_empty();
-            number(line).is_some() && !is_empty && !is_next_item
-        })
-    };
-    source.contains("[^") || source.contains("$`") || has_single_tilde() || has_number()
+pub(super) fn is_needed(source: &str) -> bool {
+    source.contains("[^") || source.contains("$`")
 }
 
 /// Strip indentation and block quote markers from the start of a line.
@@ -59,20 +39,10 @@ pub(super) fn without_marks(line: &str) -> &str {
     line.trim_start_matches([' ', '\t', '>'])
 }
 
-/// Count the digits in a list marker such as `14.` followed by a space or tab.
-fn number(line: &str) -> Option<usize> {
-    let length = line.bytes().take_while(u8::is_ascii_digit).count();
-    let rest = line[length..].strip_prefix('.')?;
-    let is_item = (1..=9).contains(&length) && rest.starts_with([' ', '\t']);
-    is_item.then_some(length)
-}
-
 /// Collect preview edits from parser events.
 pub(super) struct Reader<'a> {
     source: &'a str,
     edits: Vec<Edit>,
-    /// The last event was a line break.
-    is_new_line: bool,
     /// Nesting depth of links and images.
     links: usize,
     /// The current event is in a code block.
@@ -120,7 +90,6 @@ impl<'a> Reader<'a> {
         Reader {
             source,
             edits: Vec::new(),
-            is_new_line: false,
             links: 0,
             is_in_code: false,
             is_in_table: false,
@@ -131,19 +100,11 @@ impl<'a> Reader<'a> {
     }
 
     pub fn read(&mut self, event: &Event, span: &Range<usize>) {
-        let is_new_line = std::mem::take(&mut self.is_new_line);
         let text = &self.source[span.clone()];
         if let Some(&note) = self.open.last() {
             self.notes[note].read(event, text, span.start);
         }
         match event {
-            // Rune requires two tildes for strikethrough.
-            Event::Start(Tag::Strikethrough) if !text.starts_with("~~") => {
-                for at in [span.start, span.end - 1] {
-                    self.edits.push((at..at + 1, "~~".to_owned()));
-                }
-            }
-            Event::SoftBreak | Event::HardBreak => self.is_new_line = true,
             Event::Start(Tag::CodeBlock(_)) => self.is_in_code = true,
             Event::End(TagEnd::CodeBlock) => self.is_in_code = false,
             Event::Start(Tag::Table(_)) => self.is_in_table = true,
@@ -160,11 +121,6 @@ impl<'a> Reader<'a> {
                 }
             }
             Event::Text(_) if !self.is_in_code => {
-                // On GitHub, an ordered list can interrupt a paragraph only if it starts at 1.
-                if is_new_line && let Some(length) = number(&self.source[span.start..]) {
-                    let dot = span.start + length;
-                    self.edits.push((dot..dot, "\\".to_owned()));
-                }
                 for (i, mark) in text.match_indices('!') {
                     let at = span.start + i + mark.len();
                     let label = self.source[at..].strip_prefix("[^");
@@ -498,9 +454,14 @@ mod tests {
 
     #[track_caller]
     fn check(cases: &[(&str, &str)]) {
-        for (source, expected) in cases {
-            assert_eq!(simple(source), *expected, "{source}");
-        }
+        // Report all mismatches in one run.
+        let wrong = cases.iter().filter_map(|(source, expected)| {
+            let shown = simple(source);
+            (shown != *expected)
+                .then(|| format!("{source}\n  shown: {shown}\n  expected: {expected}"))
+        });
+        let wrong: Vec<_> = wrong.collect();
+        assert!(wrong.is_empty(), "{}", wrong.join("\n\n"));
     }
 
     #[test]
@@ -758,6 +719,83 @@ mod tests {
         ]);
     }
 
+    /// Rune determines block boundaries before it hides comments.
+    #[test]
+    fn a_hidden_comment_still_separates_the_blocks_around_it() {
+        let notes = "가<#note-0|¹> / code(다) / 라 / --- / list(하나 <#ref-0|↩>)";
+        let cases = [
+            ("- a\n<!-- -->\n- b", "list(a) / list(b)"),
+            (
+                "가[^x]\n\n- a\n<!-- -->\n- b\n\n[^x]: 하나",
+                "가<#note-0|¹> / list(a) / list(b) / --- / list(하나 <#ref-0|↩>)",
+            ),
+            (
+                "<details>\n<summary>Hello</summary>\n<!-- comment -->\n\nInside\n\n</details>",
+                "quote(Hello / Inside)",
+            ),
+            (
+                "가[^x]\n\n[^x]: 하나\n\n[^x]: 둘\n<!-- -->\n    다\n\n라",
+                notes,
+            ),
+            ("가[^x]\n\n[^x]: 하나\n<!-- -->\n    다\n\n라", notes),
+            (
+                "Ref[^a]\n\n[^a]:\n        >>> 2 + 2\n        4\n        >>>",
+                "Ref<#note-0|¹> / --- / list(code(>>> 2 + 2\n4\n>>>) / <#ref-0|↩>)",
+            ),
+            (
+                "> - <img src=\"a.png\">\n2. Following text",
+                "quote(list(image())) / list(Following text)",
+            ),
+        ];
+        check(&cases);
+        // Run the same cases with Windows line endings.
+        for (source, expected) in cases {
+            assert_eq!(simple(&source.replace('\n', "\r\n")), expected, "{source}");
+        }
+    }
+
+    #[test]
+    fn hides_only_comments() {
+        check(&[
+            (
+                "앞<!--감춤-->뒤 `<!-- 코드 -->`",
+                "앞뒤 <code><!-- 코드 --></code>",
+            ),
+            ("```html\n<!-- 코드 -->\n```", "code(<!-- 코드 -->)"),
+            ("    <!-- 코드 -->", "code(<!-- 코드 -->)"),
+            (
+                "<pre>\n<!-- 예문 -->\n</pre>",
+                "<pre>\n<!-- 예문 -->\n</pre>",
+            ),
+            ("\\<!-- 글 -->", "<!-- 글 -->"),
+            // Keep the rest of the HTML block as literal text.
+            ("<div>Visible text</div>", "<div>Visible text</div>"),
+            (
+                "<div>\n<!-- 가\n나 -->\n*다*\n</div>\n\n*라*",
+                "<div>\n*다*\n</div> / <i>라</i>",
+            ),
+            ("<!-- 가 --># 나", "# 나"),
+            ("<!-- 가 -->    나", "나"),
+            ("<!-- 가\n\n나 -->\n다", "다"),
+            ("# <!-- 가 --> 나 <!-- 다 -->", "h1(나)"),
+            ("가 <!-- 나 -->\n다", "가 다"),
+            ("<!-- 닫지 않은 주석", "<!-- 닫지 않은 주석"),
+            // When we convert an image block to a paragraph, we also remove its comments.
+            (
+                "<p>\n<!-- 가 -->\n<img src=a alt=\"나\">\n<!-- 다 -->\n</p>",
+                "image(나)",
+            ),
+            ("<!-- 가 --><img src=a alt=\"나\"> 다", "image(나) / 다"),
+            // A tag in a comment starts no section.
+            ("<!-- a > <details> -->\n\n가", "가"),
+            ("<!--\n<details>\n-->\n\n가", "가"),
+            (
+                "<details><summary>가<!-- <b> --></summary>\n\n나\n\n</details>",
+                "quote(가 / 나)",
+            ),
+        ]);
+    }
+
     #[test]
     fn most_documents_need_no_edits() {
         for source in [
@@ -765,6 +803,8 @@ mod tests {
             "1. 하나\n2. 둘\n\n> 3. 셋\n> 4. 넷\n",
             r"10\~20",
             "2026. 1.",
+            // Rune handles these cases without edits to the source.
+            "~가~ <!-- 나 -->\n14. 다\n\n<!-- -->\n\n14. 라\n",
         ] {
             assert!(!is_needed(source), "{source}");
             assert_eq!(Preview::new(source).body(source), source);
