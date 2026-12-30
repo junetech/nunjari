@@ -53,7 +53,7 @@ fn document(filler: usize) -> String {
     text
 }
 
-fn open(dir: &TempDir, name: &str, text: &str) -> (Runtime<App>, Receiver<()>) {
+pub(super) fn open(dir: &TempDir, name: &str, text: &str) -> (Runtime<App>, Receiver<()>) {
     let path = dir.0.join(name);
     std::fs::write(&path, text).unwrap();
     let store = dir.0.join(name).with_extension("json");
@@ -62,7 +62,7 @@ fn open(dir: &TempDir, name: &str, text: &str) -> (Runtime<App>, Receiver<()>) {
     (rt, rx)
 }
 
-fn rest(rt: &mut Runtime<App>) {
+pub(super) fn rest(rt: &mut Runtime<App>) {
     for _ in 0..20 {
         rt.frame(0.1);
     }

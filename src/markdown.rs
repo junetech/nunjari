@@ -1,6 +1,7 @@
 //! Render only the Markdown blocks in or near the viewport. This keeps selection responsive and
 //! limits the number of formulas rendered at once.
 
+mod gfm;
 mod html;
 
 use std::cell::RefCell;
@@ -31,6 +32,9 @@ use crate::source::{self, Loaded, Location};
 
 /// Rune key for the block list. Short documents have no list.
 const BLOCKS: &str = "vblocks";
+/// Rune keys for the summary and the content of a `<details>` element.
+const SUMMARY: &str = "details-summary";
+const DETAILS: &str = "details-body";
 /// Rune renders a document as a block list only if it has more blocks than this.
 const MOST_WITHOUT_LIST: usize = 32;
 /// Maximum number of candidate matches to compare per text element.
@@ -60,6 +64,8 @@ pub struct Rendered {
     top: Option<ScrollAnchor>,
     /// Set until the blocks exist again and the view scrolls to `top`.
     returning: bool,
+    /// The `<details>` elements that the user or a link opened or closed.
+    folds: HashMap<usize, bool>,
     #[cfg(test)]
     gate: Gate,
 }
@@ -77,8 +83,8 @@ struct Held {
 pub enum Target {
     Web,
     File(Location),
-    /// The ID of a heading in the same document.
-    Heading(String),
+    /// The ID of a heading or footnote in the same document.
+    Anchor(String),
     /// Ignore other targets because opening them could launch another program.
     Refused,
 }
@@ -109,6 +115,7 @@ impl Rendered {
             scroll,
             top,
             returning: false,
+            folds: HashMap::new(),
             #[cfg(test)]
             gate: None,
         }
@@ -202,20 +209,24 @@ impl Rendered {
         tx.scroll_to_anchor(ScrollAnchor::new(key, block.local_offset));
     }
 
-    /// Put the heading with this ID at the top of the view, or as near to it as the end of the
-    /// document allows. Do nothing if there is no such heading.
-    pub fn go_to_heading(&mut self, text: &Text, id: &str, tx: &mut Tx) {
+    /// Put the heading or footnote with this ID, or the block that refers to the footnote, at the
+    /// top of the view, or as near to it as the end of the document allows. Do nothing if there is
+    /// no such ID.
+    pub fn go_to_anchor(&mut self, text: &Text, id: &str, tx: &mut Tx) {
         let blocks = parse_cached_with(self.preview.body(&text.body), dialect());
-        let Some(heading) = find_heading(&blocks, id) else {
+        let quotes = &self.preview.quotes;
+        let found = find_heading(&blocks, quotes, id).or_else(|| find_note(&blocks, quotes, id));
+        let Some(Found { at, folds }) = found else {
             return;
         };
+        self.folds.extend(folds.into_iter().map(|n| (n, true)));
         // Do not go back to the restored position on the next scroll.
         self.returning = false;
         let blocks = match blocks.len() > MOST_WITHOUT_LIST {
             true => self.blocks(),
             false => self.key.clone(),
         };
-        tx.scroll_key_to(format!("{blocks}/{heading}"), 0.0);
+        tx.scroll_key_to(format!("{blocks}/{at}"), 0.0);
     }
 
     /// The key of the scrolled element.
@@ -292,10 +303,11 @@ impl Rendered {
         let dark = k.dark;
         #[cfg(test)]
         let gate = self.gate.clone();
-        let document = Markdown::new(self.preview.body(&text.body))
+        let body = self.preview.body(&text.body);
+        let mut document = Markdown::new(body)
             .windowed(true)
             .selectable(true)
-            .html_as_text(true)
+            .dialect(dialect())
             // Long inline code in a table would be cut off otherwise.
             .wrap_anywhere(true)
             .word_break(word_break)
@@ -313,8 +325,19 @@ impl Rendered {
                     _ => None,
                 }
             })
-            .on_link_tx(move |s: &mut App, link, tx| s.follow(id, link, tx))
-            .render(&MarkdownStyle::from_kit(k));
+            .on_link_tx(move |s: &mut App, link, tx| s.follow(id, link, tx));
+        if !self.preview.quotes.is_empty() {
+            let folds = self.folds.clone();
+            document = document.details(
+                move |n, is_open| folds.get(&n).copied().unwrap_or(is_open),
+                move |s: &mut App, n, is_open, _: &mut Tx| {
+                    if let Some(r) = s.text_in(id).and_then(|t| t.rendered()) {
+                        r.folds.insert(n, is_open);
+                    }
+                },
+            );
+        }
+        let document = document.render(&MarkdownStyle::from_kit(k));
         let viewport = col()
             .key(self.key.as_str())
             .w_full()
@@ -497,7 +520,8 @@ fn address(path: &str, key: &str) -> String {
         *part == "th" || number.is_some_and(|n| n.parse::<usize>().is_ok())
     };
     let inside = path.split('/').skip_while(|part| *part != key).skip(1);
-    let named = inside.filter(|part| !part.starts_with('#') && *part != BLOCKS);
+    let others = [BLOCKS, SUMMARY, DETAILS];
+    let named = inside.filter(|part| !part.starts_with('#') && !others.contains(part));
     named.take_while(is_block).collect::<Vec<_>>().join("/")
 }
 
@@ -537,52 +561,143 @@ fn add_leaves<'a>(blocks: &'a [Block], above: &str, leaves: &mut Vec<Leaf<'a>>) 
 
 /// The dialect used in `view`, so that Rune parses the document once.
 fn dialect() -> Dialect {
-    Dialect::new().html_as_text(true)
+    Dialect::new()
+        .html_as_text(true)
+        .html_breaks(true)
+        .alerts(true)
+        .footnotes(true)
+        .details(true)
 }
 
-/// Find the heading that a link with this ID leads to on GitHub. Return the keys that Rune gives to
-/// its block and to the blocks around it, such as `b2/i1/b0`.
-fn find_heading(blocks: &[Block], id: &str) -> Option<String> {
-    // GitHub also accepts capital letters in a link.
-    find_heading_in(blocks, &id.to_lowercase(), &mut HashMap::new())
+/// A block that a link leads to.
+#[derive(Debug, PartialEq)]
+struct Found {
+    /// The keys that Rune gives to it and to the blocks around it, such as `b2/i1/b0`.
+    at: String,
+    /// The numbers of the `<details>` elements around it.
+    folds: Vec<usize>,
 }
 
-/// For each ID in the document so far, `used` has the number added to its last repetition.
-fn find_heading_in(
+/// Find the first block in document order that `is_it` accepts. `quotes` has the number of the
+/// `<details>` element for each quote that is one.
+fn find_block(
     blocks: &[Block],
-    id: &str,
-    used: &mut HashMap<String, usize>,
-) -> Option<String> {
+    quotes: &mut impl Iterator<Item = Option<usize>>,
+    is_it: &mut impl FnMut(&Block) -> bool,
+) -> Option<Found> {
     let mut blocks = blocks.iter().enumerate();
-    blocks.find_map(|(n, block)| match block {
-        Block::Heading(_, t) => {
-            let first = heading_id(&t.text);
-            let mut own = first.clone();
-            while used.contains_key(&own) {
-                let number = used.entry(first.clone()).or_default();
-                *number += 1;
-                own = format!("{first}-{number}");
+    blocks.find_map(|(n, block)| {
+        if is_it(block) {
+            return Some(Found {
+                at: format!("b{n}"),
+                folds: Vec::new(),
+            });
+        }
+        let mut found = match block {
+            Block::List { items, .. } => items.iter().enumerate().find_map(|(i, item)| {
+                let mut found = find_block(item, quotes, is_it)?;
+                found.at = format!("i{i}/{}", found.at);
+                Some(found)
+            }),
+            Block::Quote(inner) => {
+                let fold = quotes.next().flatten();
+                let mut found = find_block(inner, quotes, is_it)?;
+                if let Some(fold) = fold {
+                    found.folds.push(fold);
+                    // The first block can be the summary, which has another key. Both are at the
+                    // top of the element.
+                    if found.at == "b0" {
+                        found.at = format!("b{n}");
+                        return Some(found);
+                    }
+                    found.at = format!("{DETAILS}/{}", found.at);
+                }
+                Some(found)
             }
-            let is_found = own == id;
-            used.insert(own, 0);
-            is_found.then(|| format!("b{n}"))
+            // These blocks contain no other blocks.
+            Block::Para(_)
+            | Block::Heading(..)
+            | Block::Code(_)
+            | Block::Mermaid(_)
+            | Block::Diff(_)
+            | Block::Image { .. }
+            | Block::Table(_)
+            | Block::Rule => None,
+        }?;
+        found.at = format!("b{n}/{}", found.at);
+        Some(found)
+    })
+}
+
+/// Find the heading that a link with this ID leads to on GitHub.
+fn find_heading(blocks: &[Block], quotes: &[Option<usize>], id: &str) -> Option<Found> {
+    // GitHub also accepts capital letters in a link.
+    let id = id.to_lowercase();
+    // The number added to the last repetition of each ID.
+    let mut used: HashMap<String, usize> = HashMap::new();
+    find_block(blocks, &mut quotes.iter().copied(), &mut |block| {
+        let Block::Heading(_, t) = block else {
+            return false;
+        };
+        let first = heading_id(&t.text);
+        let mut own = first.clone();
+        while used.contains_key(&own) {
+            let number = used.entry(first.clone()).or_default();
+            *number += 1;
+            own = format!("{first}-{number}");
         }
-        Block::List { items, .. } => items.iter().enumerate().find_map(|(i, item)| {
-            let at = find_heading_in(item, id, used)?;
-            Some(format!("b{n}/i{i}/{at}"))
-        }),
-        Block::Quote(inner) => {
-            let at = find_heading_in(inner, id, used)?;
-            Some(format!("b{n}/{at}"))
-        }
-        // These blocks cannot contain a heading.
-        Block::Para(_)
-        | Block::Code(_)
-        | Block::Mermaid(_)
-        | Block::Diff(_)
-        | Block::Image { .. }
-        | Block::Table(_)
-        | Block::Rule => None,
+        let is_found = own == id;
+        used.insert(own, 0);
+        is_found
+    })
+}
+
+/// Find the footnote with this ID, or the block that refers to a footnote.
+fn find_note(blocks: &[Block], quotes: &[Option<usize>], id: &str) -> Option<Found> {
+    let label = |link: &str| Some(decode(link.strip_prefix('#')?.strip_prefix(gfm::NOTE)?));
+    let mut quotes = quotes.iter().copied();
+    if let Some(note) = id.strip_prefix(gfm::NOTE) {
+        let mut number = None;
+        find_block(blocks, &mut quotes, &mut |block| {
+            let links = links(block);
+            let mut links = links.filter(|(_, link)| label(link).as_deref() == Some(note));
+            number = links.next().and_then(|(text, _)| gfm::note_number(text));
+            number.is_some()
+        })?;
+        // Rune lists the footnotes in one block at the end.
+        let last = blocks.len().checked_sub(1)?;
+        return Some(Found {
+            at: format!("b{last}/i{}", number?.checked_sub(1)?),
+            folds: Vec::new(),
+        });
+    }
+    let mut counts: HashMap<String, usize> = HashMap::new();
+    find_block(blocks, &mut quotes, &mut |block| {
+        links(block).any(|(_, link)| {
+            label(link).is_some_and(|label| {
+                let count = counts.entry(label.clone()).or_default();
+                *count += 1;
+                gfm::place(&label, *count) == id
+            })
+        })
+    })
+}
+
+/// The links in a paragraph, heading, or table: the text and the destination.
+fn links(block: &Block) -> impl Iterator<Item = (&str, &str)> {
+    let texts: Vec<_> = match block {
+        Block::Para(t) | Block::Heading(_, t) => vec![t],
+        Block::Table(table) => table
+            .head
+            .iter()
+            .chain(table.rows.iter().flatten())
+            .collect(),
+        _ => Vec::new(),
+    };
+    texts.into_iter().flat_map(|t| {
+        t.links
+            .iter()
+            .map(|(start, end, link)| (&t.text[*start..*end], link.as_str()))
     })
 }
 
@@ -670,7 +785,7 @@ fn target(folder: &Location, link: &str) -> Target {
     if let Some(id) = link.strip_prefix('#') {
         return match id {
             "" => Target::Refused,
-            _ => Target::Heading(decode(id)),
+            _ => Target::Anchor(decode(id)),
         };
     }
     let lower = link.to_ascii_lowercase();
@@ -759,7 +874,7 @@ mod tests {
                 ("#https://example.com", "https://example.com"),
                 ("#file:///C:/a.exe", "file:///C:/a.exe"),
             ] {
-                assert_eq!(target(folder, link), Target::Heading(id.to_owned()));
+                assert_eq!(target(folder, link), Target::Anchor(id.to_owned()));
             }
         }
     }
@@ -767,7 +882,7 @@ mod tests {
     /// The key of the heading that a link leads to.
     fn key_of(body: &str, id: &str) -> Option<String> {
         let blocks = parse_cached_with(body, dialect());
-        let at = find_heading(&blocks, id)?;
+        let Found { at, .. } = find_heading(&blocks, &[], id)?;
         // Copied references use the same keys.
         let mut leaves = Vec::new();
         add_leaves(&blocks, "", &mut leaves);

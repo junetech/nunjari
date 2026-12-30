@@ -636,6 +636,37 @@ fn a_markdown_reference_keeps_source_lines_after_html() {
 }
 
 #[test]
+fn a_markdown_reference_keeps_source_lines_after_github_syntax() {
+    let dir = TempDir::new("reference gfm");
+    let path = dir.0.join("a.md");
+    let doc = "~가~ 나[^a]\n14. 다 라[^a]\n\n> [!NOTE]\n> 알림\n\n<details open>\n<summary>요약</summary>\n\n접힘\n\n> ## 제목\n\n</details>\n\n[^a]: 각주\n\n사이\n\n| 표 |\n| --- |\n| 하나<br>둘 |\n";
+    std::fs::write(&path, doc).unwrap();
+    let (mut rt, _rx) = open(&[&path], &dir.0.join("session.json"));
+    frames(&mut rt);
+    for (text, part, lines, excerpt) in [
+        ("가 나¹ 14. 다 라¹", 0..3, "1", "가"),
+        ("가 나¹ 14. 다 라¹", 0..99, "1-2", "가 나¹ 14. 다 라¹"),
+        ("알림", 0..6, "5", "알림"),
+        ("요약", 0..6, "8", "요약"),
+        ("접힘", 0..6, "10", "접힘"),
+        ("제목", 0..6, "12", "제목"),
+        ("각주", 0..6, "16", "각주"),
+        ("사이", 0..6, "18", "사이"),
+        ("하나\n둘", 0..6, "22", "하나"),
+        ("하나\n둘", 7..10, "22", "둘"),
+    ] {
+        let at = path_of(&rt, text, 0);
+        select(&mut rt, &at, part);
+        let shown = ctrl_c(&mut rt).unwrap();
+        let shown: Vec<_> = shown.split_whitespace().collect();
+        assert_eq!(shown.join(" "), excerpt);
+        let point = point(&mut rt, &at, 0);
+        let expected = format!("{}:{lines}\nRendered text: \"{excerpt}\"", absolute(&path));
+        assert_eq!(refer(&mut rt, point), Some(expected));
+    }
+}
+
+#[test]
 fn the_source_of_markdown_is_referred_to_as_text() {
     let dir = TempDir::new("reference source");
     let path = dir.0.join("a.md");

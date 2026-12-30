@@ -1,11 +1,13 @@
-//! Transform HTML comments and images only for the rendered view. Source view and search use the
-//! original file.
+//! Transform HTML comments and images only for the rendered view, and make the edits of
+//! [`super::gfm`]. Source view and search use the original file.
 use std::fmt::Write;
 use std::iter::Peekable;
 use std::ops::Range;
 use std::rc::Rc;
 
 use rune_markdown::{Event, Options, Parser, Tag, TagEnd};
+
+use super::gfm;
 
 /// Keep attribute values out of Markdown link syntax. The image callback looks up
 /// the actual source at draw time, so changing the theme needs no new parse.
@@ -21,6 +23,9 @@ pub(super) struct Preview {
     body: String,
     edits: Vec<Edit>,
     pub images: Rc<[Picture]>,
+    /// Rune also reads `<details>` as a quote. For each quote in document order, the number of
+    /// its `<details>` element, if it is one. Empty if the document has no such elements.
+    pub quotes: Vec<Option<usize>>,
 }
 
 struct Edit {
@@ -30,37 +35,58 @@ struct Edit {
 
 impl Preview {
     pub fn new(source: &str) -> Self {
-        let result = Self::default();
+        let has = |names: &[&str]| {
+            source.split('<').skip(1).any(|s| {
+                let starts = |name: &&str| {
+                    s.get(..name.len())
+                        .is_some_and(|n| n.eq_ignore_ascii_case(name))
+                };
+                names.iter().any(starts)
+            })
+        };
         // Most documents need neither a second parse nor a copy of the source.
-        if !source.split('<').skip(1).any(|s| {
-            s.starts_with("!--") || s.get(..3).is_some_and(|n| n.eq_ignore_ascii_case("img"))
-        }) {
-            return result;
+        let mut preview = match has(&["!--", "img"]) || gfm::is_needed(source) {
+            true => Self::changed(source),
+            false => Self::default(),
+        };
+        if has(&["details"]) {
+            preview.quotes = quotes(preview.body(source));
         }
-        let (tags, blocks) = read_html(source);
+        preview
+    }
+
+    fn changed(source: &str) -> Self {
+        let Parts {
+            tags,
+            blocks,
+            edits,
+        } = read(source);
         let mut writer = Writer {
             source,
             from: 0,
-            preview: result,
+            preview: Self::default(),
             images: Vec::new(),
         };
-        let mut hidden = hidden(source, &tags).into_iter().peekable();
+        let mut changes = hidden(source, &tags);
+        changes.extend(edits.into_iter().map(|(span, t)| (span, Change::Text(t))));
+        changes.sort_by_key(|(span, _)| (span.start, span.end));
+        let mut changes = changes.into_iter().peekable();
         for block in &blocks {
-            while let Some((span, image)) = hidden.next_if(|h| h.0.start < block.span.start) {
+            while let Some((span, change)) = changes.next_if(|c| c.0.start < block.span.start) {
                 writer.copy(span.start);
-                writer.hide(span.end, image);
+                writer.change(span.end, change);
             }
             // The last picture can end in this block.
             if writer.from < block.span.end
                 && (writer.from > block.span.start
-                    || hidden.peek().is_some_and(|h| h.0.start < block.span.end))
+                    || changes.peek().is_some_and(|c| c.0.start < block.span.end))
             {
-                writer.block(block, &mut hidden);
+                writer.block(block, &mut changes);
             }
         }
-        for (span, image) in hidden {
+        for (span, change) in changes {
             writer.copy(span.start);
-            writer.hide(span.end, image);
+            writer.change(span.end, change);
         }
         if !writer.preview.edits.is_empty() {
             writer.copy(source.len());
@@ -92,7 +118,13 @@ impl Preview {
     }
 }
 
-type Hidden<'a> = (Range<usize>, Option<(Picture, &'a str)>);
+/// What the rendered view shows instead of a part of the source.
+enum Change<'a> {
+    Nothing,
+    /// A picture and its alternative text.
+    Image(Picture, &'a str),
+    Text(String),
+}
 
 struct Writer<'a> {
     source: &'a str,
@@ -121,9 +153,11 @@ impl Writer<'_> {
         self.from = to;
     }
 
-    fn hide(&mut self, to: usize, image: Option<(Picture, &str)>) {
+    fn change(&mut self, to: usize, change: Change) {
         let mut link = String::new();
-        if let Some((pic, alt)) = image {
+        if let Change::Text(text) = change {
+            link = text;
+        } else if let Change::Image(pic, alt) = change {
             link.push_str("![");
             for ch in alt.chars() {
                 if ch.is_ascii_punctuation() {
@@ -142,7 +176,7 @@ impl Writer<'_> {
     fn block<'a>(
         &mut self,
         block: &Block,
-        hidden: &mut Peekable<impl Iterator<Item = Hidden<'a>>>,
+        changes: &mut Peekable<impl Iterator<Item = (Range<usize>, Change<'a>)>>,
     ) {
         let source = self.source;
         if self.from < block.span.start {
@@ -154,12 +188,12 @@ impl Writer<'_> {
             // A comment or picture can end in a later line.
             at = at.max(line.start);
             while at < line.end {
-                if let Some((span, image)) = hidden.next_if(|h| h.0.start <= at) {
+                if let Some((span, change)) = changes.next_if(|c| c.0.start <= at) {
                     at = span.end;
-                    if image.is_some() {
+                    if let Change::Image(..) = change {
                         let gap = self.gap(block, before, true);
                         self.replace(span.start, &gap);
-                        self.hide(span.end, image);
+                        self.change(span.end, change);
                         before = Before::Image;
                     }
                     continue;
@@ -233,8 +267,8 @@ enum Before {
     Break,
 }
 
-/// Comments, pictures, and the tags around pictures, in the order of the source.
-fn hidden<'a>(source: &'a str, tags: &[Range<usize>]) -> Vec<Hidden<'a>> {
+/// Comments, pictures, and the tags around pictures.
+fn hidden<'a>(source: &'a str, tags: &[Range<usize>]) -> Vec<(Range<usize>, Change<'a>)> {
     let mut found = Vec::new();
     // For each element, its open tags and the number of pictures before them.
     let mut open: [Vec<(Range<usize>, usize)>; AROUND.len()] = Default::default();
@@ -246,9 +280,9 @@ fn hidden<'a>(source: &'a str, tags: &[Range<usize>]) -> Vec<Hidden<'a>> {
         }
         let raw = &source[span.clone()];
         if raw.starts_with("<!--") {
-            found.push((span.clone(), None));
+            found.push((span.clone(), Change::Nothing));
         } else if let Some((pic, alt, end)) = picture(source, &tags[i..]) {
-            found.push((span.start..end, Some((pic, alt))));
+            found.push((span.start..end, Change::Image(pic, alt)));
             pictures += 1;
             from = end;
         } else {
@@ -262,12 +296,11 @@ fn hidden<'a>(source: &'a str, tags: &[Range<usize>]) -> Vec<Hidden<'a>> {
             } else if let Some((start, before)) = open[n].pop()
                 && before < pictures
             {
-                found.push((start, None));
-                found.push((span.clone(), None));
+                found.push((start, Change::Nothing));
+                found.push((span.clone(), Change::Nothing));
             }
         }
     }
-    found.sort_by_key(|h| h.0.start);
     found
 }
 
@@ -277,16 +310,58 @@ struct Block {
     lines: Vec<Range<usize>>,
 }
 
-/// Finds the comments and tags, and the HTML blocks they can be in. Rune distinguishes
-/// HTML from escaped text, code spans and fenced code. It emits whole blocks for raw
-/// HTML, so tokenize their contents separately.
-fn read_html(source: &str) -> (Vec<Range<usize>>, Vec<Block>) {
-    let options =
-        Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TABLES | Options::ENABLE_TASKLISTS;
+/// For each quote in the text that Rune reads, the number of its `<details>` element, if it is one.
+fn quotes(body: &str) -> Vec<Option<usize>> {
+    let mut quotes = Vec::new();
+    let mut details = 0;
+    let mut is_in_note = false;
+    for event in Parser::new_ext(body, options()) {
+        match event {
+            Event::Start(Tag::FootnoteDefinition(_)) => is_in_note = true,
+            Event::End(TagEnd::FootnoteDefinition) => is_in_note = false,
+            // Rune moves the footnotes behind the other blocks.
+            Event::Start(Tag::BlockQuote(_)) if !is_in_note => quotes.push(None),
+            Event::Html(html) | Event::InlineHtml(html) => {
+                for tag in html.split('<').skip(1) {
+                    let name = tag.split(['>', ' ', '\t', '\r', '\n']).next();
+                    if name.is_some_and(|n| n.eq_ignore_ascii_case("details")) {
+                        if !is_in_note {
+                            quotes.push(Some(details));
+                        }
+                        details += 1;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    quotes
+}
+
+struct Parts {
+    /// Comments and tags.
+    tags: Vec<Range<usize>>,
+    /// The HTML blocks they can be in.
+    blocks: Vec<Block>,
+    /// The edits outside HTML.
+    edits: Vec<gfm::Edit>,
+}
+
+fn options() -> Options {
+    let options = gfm::OPTIONS.into_iter();
+    options.fold(Options::empty(), |all, option| all | option)
+}
+
+/// Finds the parts of a document that the rendered view changes. Rune distinguishes HTML from
+/// escaped text, code spans and fenced code. It emits whole blocks for raw HTML, so tokenize
+/// their contents separately.
+fn read(source: &str) -> Parts {
+    let mut reader = gfm::Reader::new(source);
     let mut tags = Vec::new();
     let mut blocks = Vec::new();
-    let mut events = Parser::new_ext(source, options).into_offset_iter();
+    let mut events = Parser::new_ext(source, options()).into_offset_iter();
     while let Some((event, span)) = events.next() {
+        reader.read(&event, &span);
         match event {
             Event::InlineHtml(_) => tags.push(span),
             Event::Start(Tag::HtmlBlock) => {
@@ -318,7 +393,11 @@ fn read_html(source: &str) -> (Vec<Range<usize>>, Vec<Block>) {
             _ => {}
         }
     }
-    (tags, blocks)
+    Parts {
+        tags,
+        blocks,
+        edits: reader.finish(),
+    }
 }
 
 /// Accept a standalone img, or a complete picture containing sources and one img.
@@ -591,6 +670,30 @@ mod tests {
         }
         let doc = "<picture>\n\nDo not hide this.\n\n<img src=a>\n</picture>";
         assert!(Preview::new(doc).body(doc).contains("Do not hide this."));
+    }
+
+    #[test]
+    fn numbers_the_details_elements_among_the_quotes() {
+        for (doc, expected) in [
+            ("> a\n\ntext <b>b</b>", vec![]),
+            (
+                "> a\n\n<details>\n\nb\n\n</details>\n\n> c\n>\n> <DETAILS open>\n>\n> > d",
+                vec![None, Some(0), None, Some(1), None],
+            ),
+            ("`<details>`\n\n    <details>\n\n> a", vec![None]),
+            // The rendered view shows the tags of the first block as text.
+            (
+                "<details><img src=a></details>\n\n<details>\n\nb\n\n</details>",
+                vec![Some(0)],
+            ),
+            // The footnote is behind the last quote.
+            (
+                "a[^a]\n\n[^a]: b\n\n    > c\n\n    <details>\n\nd\n\n<details>\n\ne",
+                vec![Some(1)],
+            ),
+        ] {
+            assert_eq!(Preview::new(doc).quotes, expected, "{doc}");
+        }
     }
 
     #[test]
