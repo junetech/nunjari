@@ -11,10 +11,10 @@ Nunjari는 [Rune 원본](https://github.com/anomalyco/rune)의 `dev`를 수정�
 | 구분 | 커밋 또는 태그 |
 | --- | --- |
 | 원본 기준 커밋 | [`0c0db417a7116d16287d5206efd3328509090cb4`](https://github.com/anomalyco/rune/commit/0c0db417a7116d16287d5206efd3328509090cb4) |
-| Nunjari에서 사용하는 커밋 | [`6a0f400056593edb12737eff4c256d723d1c74bb`](https://github.com/junetech/rune/commit/6a0f400056593edb12737eff4c256d723d1c74bb) |
-| 포크의 브랜치 | `feat/markdown-html-images` |
-| 보존 태그 | [`nunjari-6a0f40005`](https://github.com/junetech/rune/tree/nunjari-6a0f40005) |
-| 이전 보존 태그 | [`nunjari-b80d674ef`](https://github.com/junetech/rune/tree/nunjari-b80d674ef), [`nunjari-0b0737ab1`](https://github.com/junetech/rune/tree/nunjari-0b0737ab1), [`nunjari-fc4f42d7c`](https://github.com/junetech/rune/tree/nunjari-fc4f42d7c), [`nunjari-314f9991f`](https://github.com/junetech/rune/tree/nunjari-314f9991f), [`nunjari-206b7f8c2`](https://github.com/junetech/rune/tree/nunjari-206b7f8c2) |
+| Nunjari에서 사용하는 커밋 | [`47f7bc9e454aee289c41f1ad80254dcbd00020b8`](https://github.com/junetech/rune/commit/47f7bc9e454aee289c41f1ad80254dcbd00020b8) |
+| 포크의 브랜치 | `feat/markdown-details-metadata` |
+| 보존 태그 | [`nunjari-47f7bc9e4`](https://github.com/junetech/rune/tree/nunjari-47f7bc9e4) |
+| 이전 보존 태그 | [`nunjari-6a0f40005`](https://github.com/junetech/rune/tree/nunjari-6a0f40005), [`nunjari-b80d674ef`](https://github.com/junetech/rune/tree/nunjari-b80d674ef), [`nunjari-0b0737ab1`](https://github.com/junetech/rune/tree/nunjari-0b0737ab1), [`nunjari-fc4f42d7c`](https://github.com/junetech/rune/tree/nunjari-fc4f42d7c), [`nunjari-314f9991f`](https://github.com/junetech/rune/tree/nunjari-314f9991f), [`nunjari-206b7f8c2`](https://github.com/junetech/rune/tree/nunjari-206b7f8c2) |
 
 ## 포크에 남겨 둔 변경
 
@@ -28,6 +28,7 @@ Nunjari는 [Rune 원본](https://github.com/anomalyco/rune)의 `dev`를 수정�
 | [`0b0737ab1`](https://github.com/junetech/rune/commit/0b0737ab1cd52c5a7fcde6d9dc4f9b4e104b08be) | 문서 구조를 유지하면서 HTML 주석을 숨기고 취소선과 번호 목록을 처리합니다. | 아래 첫 세 옵션의 동작과 참조 복사의 줄 번호를 확인합니다. |
 | [`b80d674ef`](https://github.com/junetech/rune/commit/b80d674efd92ffa5fd0eea08bdaac3aa8bdf43d4) | 문서를 파싱할 때 각주 번호와 복귀 링크를 연결합니다. | 같은 각주를 여러 번 참조해도 각 링크가 올바른 위치로 돌아가는지 확인합니다. 코드나 표로 끝나는 각주와 작성 중인 표도 검사합니다. |
 | [`6a0f40005`](https://github.com/junetech/rune/commit/6a0f400056593edb12737eff4c256d723d1c74bb) | 문서를 블록으로 나눈 뒤 HTML 이미지를 처리해 앞뒤의 글과 원문 위치를 보존합니다. | 테마를 바꾸며 `<picture>`의 이미지가 바뀌는지 확인합니다. 인용문, 목록, 각주, 접이식 구역에서 이미지 뒤의 글과 참조 복사의 줄 번호도 확인합니다. |
+| [`47f7bc9e4`](https://github.com/junetech/rune/commit/47f7bc9e454aee289c41f1ad80254dcbd00020b8) | Rune이 파싱한 접이식 구역의 번호, 위치, 제목과 원문 범위를 눈자리에서 읽을 수 있게 합니다. | 문서의 구역 순서를 바꿔도 접힘 상태가 유지되는지, 각주에서 돌아올 때 참조를 가린 구역만 펼쳐지는지 확인합니다. |
 
 ### Markdown 옵션
 
@@ -35,8 +36,9 @@ Nunjari는 [Rune 원본](https://github.com/anomalyco/rune)의 `dev`를 수정�
 
 - `hide_html_comments`는 블록의 경계를 정한 뒤 주석을 숨깁니다. 주석으로 나뉜
   두 목록이 합쳐지거나 각주 뒤의 코드가 각주에 들어가면 안 됩니다.
-  접이식 구역을 찾을 때도 `markdown::html_comments`가 반환한 범위를 건너뜁니다.
-  이 범위는 인용 기호와 목록 기호를 뺀 HTML 블록의 UTF-8 바이트 기준입니다.
+  Rune은 주석을 숨긴 뒤 접이식 구역을 찾습니다. `markdown::html_comments`는
+  HTML 블록 하나에 있는 주석의 바이트 범위를 반환합니다. 눈자리는 이제 이
+  함수를 직접 호출하지 않습니다.
 - `single_tilde`는 `~글~`과 `~~글~~`에 모두 취소선을 긋습니다. 할 일의
   `[~]` 안에 있는 물결표는 취소선의 시작이나 끝으로 해석하지 않습니다.
 - `commonmark_list_interrupts`는 문단 중간에서 1로 시작하는 번호 목록만
@@ -61,6 +63,26 @@ Nunjari는 [Rune 원본](https://github.com/anomalyco/rune)의 `dev`를 수정�
 Rune은 문서 마지막 줄이 `| 가 | 나 |`이면 구분행이 없어도 표로 표시합니다.
 이 줄에 각주 링크가 있으면 구분행을 완성할 때까지 문단으로 표시합니다.
 그래야 각주로 이동했다가 같은 참조로 돌아올 수 있습니다.
+
+### 접이식 구역
+
+Rune은 일반 인용문, 알림, `<details>`를 모두 `Block::Quote`로 표현합니다.
+눈자리는 이 중 접이식 구역만 `markdown::details_sections`로 읽습니다.
+이 함수는 화면을 그릴 때와 같은 파서 캐시를 씁니다. 접힘 상태는 눈자리가
+탭마다 따로 관리합니다.
+
+| 필드 | 내용 | 눈자리에서 쓰는 곳 |
+| --- | --- | --- |
+| `index` | `Markdown::details`의 콜백이 받는 구역 번호 | 구역을 펼치거나 접을 때 |
+| `place` | 해당 구역까지의 경로를 나타내는 블록 번호와 목록 항목 번호 | 링크 대상을 가리는 구역을 찾을 때 |
+| `summary` | 서식과 자동으로 붙인 각주 번호를 뺀 구역 제목 | 파일이 바뀐 뒤 같은 구역을 찾거나 제목의 각주 참조로 돌아갈 때 |
+| `source` | `<details>`부터 `</details>`까지의 UTF-8 바이트 범위 | 제목이 같은 구역을 원문으로 구별할 때 |
+
+번호는 같은 원문을 같은 옵션으로 파싱했을 때만 유효합니다. 표의 칸에 있는
+`<details>`처럼 번호를 받고도 화면에 나오지 않는 구역이 있으므로 목록의
+순서를 번호로 쓰지 않습니다. 닫는 태그가 없으면 `source`는 구역 안의 마지막
+요소에서 끝납니다. 파서가 태그 위치를 정확히 찾지 못하면 해당 HTML 조각
+전체를 범위에 포함합니다.
 
 ### HTML 이미지
 
@@ -143,6 +165,26 @@ cargo tree --locked -e normal --target x86_64-pc-windows-msvc `
 ```
 
 ## 포크와 원본의 테스트 결과
+
+### 접이식 구역 정보 추가 전후
+
+2026-12-31에 i5-7200U에서 `rune-kit-core` 라이브러리 테스트를 실행했습니다.
+변경 전(`6a0f40005`)에는 1,944개, 구역 정보 테스트 10개를 추가한 뒤에는
+1,954개가 통과했습니다. 다음 세 테스트는 변경 전후에 모두 실패했습니다.
+
+- `streamed_value_appended_during_a_wrap_keeps_the_prefix_on_its_arc`
+- `rolled_digits_keep_identical_baseline_at_fractional_scales`
+- `large_170k_typing_enter_backspace_paste_undo_and_concurrent_editors`
+
+눈자리에서 구역을 따로 찾던 이전 코드와 `details_sections`를 사용하는 코드의
+결과를 비교했습니다. 구역과 각주를 넣어 만든 문서 6,000개와 태그를 무작위로
+섞은 문서 6,000개에서 구역의 번호와 순서가 모두 같았습니다. 여기에는 구역이
+각각 29,899개와 2,861개 있었습니다.
+
+파일이 바뀐 뒤 어느 구역의 상태를 이어받는지도 비교했습니다. 구역을 추가,
+삭제하거나 순서와 내용을 바꾼 문서 3,000쌍에서는 두 구현의 결과가 같았습니다.
+무작위로 만든 문서 3,000쌍 중 15쌍에서는 결과가 달랐습니다. 모두 태그가
+불완전해 이전 코드와 Rune이 구역 제목이나 원문 범위를 다르게 읽은 경우입니다.
 
 ### HTML 이미지 추가 전후
 
@@ -253,7 +295,8 @@ GFM과 확장 문법 예제 702개(LF와 CRLF), 두 저장소의 Markdown 파일
    cargo test --locked -p rune-window --features windows --lib wm_close_on_helper_window
    cargo test --locked -p rune-el --lib text_spec::storage
    cargo test --locked -p rune-kit-core --features syntax,markdown,mermaid,math --lib -- `
-     markdown::dialect_tests markdown::footnote_links_tests markdown::html_images_tests
+     markdown::dialect_tests markdown::footnote_links_tests markdown::html_images_tests `
+     markdown::details_sections_tests
    cargo test --locked -p rune-markdown
    cargo test --locked -p rune-kit-core --features math,code-editor --lib -- `
      diff:: math:: inline_code_and_hanja syntax_session_for_path_highlights_bib `
