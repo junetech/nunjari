@@ -10,26 +10,35 @@ Nunjari는 [Rune 원본](https://github.com/anomalyco/rune)의 `dev`를 수정�
 
 | 구분 | 커밋 또는 태그 |
 | --- | --- |
-| 원본 기준 커밋 | [`46d482a99c575cacd11a435662526dd2b35d618f`](https://github.com/anomalyco/rune/commit/46d482a99c575cacd11a435662526dd2b35d618f) |
-| Nunjari에서 사용하는 커밋 | [`314f9991fd1dfb5cb5f97343d990bfb1ab3cab70`](https://github.com/junetech/rune/commit/314f9991fd1dfb5cb5f97343d990bfb1ab3cab70) |
-| 포크의 브랜치 | `refresh/nunjari-46d482a99` |
-| 보존 태그 | [`nunjari-314f9991f`](https://github.com/junetech/rune/tree/nunjari-314f9991f) |
-| 이전 보존 태그 | [`nunjari-206b7f8c2`](https://github.com/junetech/rune/tree/nunjari-206b7f8c2) |
+| 원본 기준 커밋 | [`0c0db417a7116d16287d5206efd3328509090cb4`](https://github.com/anomalyco/rune/commit/0c0db417a7116d16287d5206efd3328509090cb4) |
+| Nunjari에서 사용하는 커밋 | [`fc4f42d7c53a08f51d609e6325749438389eb9cd`](https://github.com/junetech/rune/commit/fc4f42d7c53a08f51d609e6325749438389eb9cd) |
+| 포크의 브랜치 | `refresh/nunjari-0c0db417a` |
+| 보존 태그 | [`nunjari-fc4f42d7c`](https://github.com/junetech/rune/tree/nunjari-fc4f42d7c) |
+| 이전 보존 태그 | [`nunjari-314f9991f`](https://github.com/junetech/rune/tree/nunjari-314f9991f), [`nunjari-206b7f8c2`](https://github.com/junetech/rune/tree/nunjari-206b7f8c2) |
 
 ## 포크에 남겨 둔 변경
 
-아래 네 커밋을 순서대로 적용했습니다. 앞의 세 커밋은 이전 포크에서 그대로
-옮겼습니다.
+아래 세 커밋을 순서대로 적용했습니다. 모두 이전 포크에서 그대로 옮겼습니다.
 
 | 커밋 | 변경한 이유 | 원본으로 대체하기 전에 확인할 사항 |
 | --- | --- | --- |
-| [`a4f625f1b`](https://github.com/junetech/rune/commit/a4f625f1be3d26841a22456beb5e391595a4e0ed) | Windows에서 수식 이미지를 CPU 메모리에도 보관해 [반복 요청](https://github.com/anomalyco/rune/issues/12023)을 막습니다. | 서로 다른 수식 20개와 250개가 있는 Markdown을 각각 띄웁니다. 수식 표시가 끝나면 이미지 재요청이 멈추고 화면에 빈칸이 없는지 확인합니다. |
-| [`49eb94846`](https://github.com/junetech/rune/commit/49eb9484660c2a1179d492fd8d2aca7b36a01520) | Windows 보조 창이 받은 닫기 요청을 앱 창에 전달합니다. | 최소화한 창을 다른 프로그램에서 닫았을 때 앱이 종료되고 다시 열면 탭과 읽던 위치가 복원되는지 확인합니다. |
-| [`6ca048873`](https://github.com/junetech/rune/commit/6ca048873d475742eedd716467ff0c9609b233b5) | diff에서 마우스 단추를 누른 쪽을 기준으로 텍스트를 선택합니다. | 합쳐 보기와 나눠 보기에서 포인터를 반대쪽으로 옮겨도 선택이 유지되는지 확인합니다. 화면 밖의 줄까지 선택해 일반 복사와 참조 복사를 모두 확인합니다. |
-| [`314f9991f`](https://github.com/junetech/rune/commit/314f9991fd1dfb5cb5f97343d990bfb1ab3cab70) | Markdown 표의 열 너비가 줄 나눔 기준을 따르는지 확인하는 테스트입니다. 제품 코드는 바꾸지 않습니다. | 원본의 테스트가 표의 열 너비도 확인하면 뺍니다. |
+| [`1d7cd954a`](https://github.com/junetech/rune/commit/1d7cd954a025cbfcb0e53a53b5a521195b89ad9c) | Windows에서 수식 이미지를 CPU 메모리에도 보관해 [반복 요청](https://github.com/anomalyco/rune/issues/12023)을 막습니다. | 서로 다른 수식 20개와 250개가 있는 Markdown을 각각 띄웁니다. 수식 표시가 끝나면 이미지 재요청이 멈추고 화면에 빈칸이 없는지 확인합니다. |
+| [`17babedb7`](https://github.com/junetech/rune/commit/17babedb7d7f5e33431e9083a15bdd9acf4a6a73) | Windows 보조 창이 받은 닫기 요청을 앱 창에 전달합니다. | 최소화한 창을 다른 프로그램에서 닫았을 때 앱이 종료되고 다시 열면 탭과 읽던 위치가 복원되는지 확인합니다. |
+| [`fc4f42d7c`](https://github.com/junetech/rune/commit/fc4f42d7c53a08f51d609e6325749438389eb9cd) | Markdown 표의 열 너비가 줄 나눔 기준을 따르는지 확인하는 테스트입니다. 제품 코드는 바꾸지 않습니다. | 원본의 테스트가 표의 열 너비도 확인하면 뺍니다. |
 
 ## 원본에서 가져온 변경
 
+- diff에서 포인터를 반대쪽으로 옮겨도
+  [PR #12861](https://github.com/anomalyco/rune/pull/12861)이 선택을 유지합니다.
+  이 수정이 이전 포크의 `6ca048873`을 대체합니다. 마우스 단추를 누르고, 옮기고,
+  떼는 입력이 다음 프레임을 그리기 전에 모두 처리되면 두 방식의 결과가
+  다릅니다. 이때 반대쪽에서 여러 줄을 끌면 원본은 첫 줄만 선택합니다. 누른 뒤
+  프레임을 하나라도 그리면 여러 줄을 선택합니다. 갱신할 때 합쳐 보기와 나눠
+  보기에서 포인터를 반대쪽으로 옮겨 봅니다. 화면 밖의 줄까지 선택해 일반 복사와
+  참조 복사도 확인합니다.
+- 긴 Markdown 문서에서도 `<details>`를 접고 펼칠 수 있도록
+  [PR #13111](https://github.com/anomalyco/rune/pull/13111)이 수정했습니다. 이
+  변경부터 `<summary>`의 글은 `<details>`의 첫 문단입니다.
 - 한글 어절 단위 줄바꿈은
   [PR #12666](https://github.com/anomalyco/rune/pull/12666)의
   `WordBreak::KeepHangul`을 사용합니다. 한자와 인라인 코드 뒤의 조사는
@@ -49,6 +58,12 @@ Nunjari는 [Rune 원본](https://github.com/anomalyco/rune)의 `dev`를 수정�
 - BibTeX 구문 강조는 [PR #12028](https://github.com/anomalyco/rune/pull/12028)에
   포함됐습니다. 밝은 테마와 어두운 테마에서 `.bib`와 `.BIB`를 확인합니다.
 
+## Windows의 GPU 기능
+
+[PR #12920](https://github.com/anomalyco/rune/pull/12920)부터 Windows에서 GPU로
+그리는 기능은 `dx12-backend`를 켜야 빌드에 포함됩니다. Nunjari는
+`default-features = false`를 쓰므로 `Cargo.toml`에 직접 적었습니다.
+
 ## 렌더링 최적화의 Cargo feature
 
 [PR #12781](https://github.com/anomalyco/rune/pull/12781)부터 두 최적화를 따로
@@ -66,36 +81,37 @@ cargo tree --locked -e normal --target x86_64-pc-windows-msvc `
 
 ## 원본에서도 재현된 테스트 실패
 
-2026-12-28에 Windows 11 x64에서 원본 `46d482a99`와 포크 `314f9991f`를
-비교했습니다. 원본에는 포크의 회귀 테스트만 추가했습니다. 포크에서만 실패한
-테스트는 없었습니다. 회귀 테스트 가운데 수식 1개, 보조 창 1개, diff 4개는
-원본에서 실패하고 포크에서 통과했습니다. 표의 열 너비 테스트 2개는 두 빌드에서
-모두 통과했습니다.
+2026-12-30에 Windows 11 x64에서 포크 `fc4f42d7c`를 검사했습니다. 실패한 항목은
+원본 `0c0db417a`에서 다시 실행하거나 원본 저장소의
+[Windows CI](https://github.com/anomalyco/rune/actions/runs/52624455647)와
+대조했습니다. 이 CI가 검사한 `a0fe85fd8`은 원본 기준의 바로 앞 커밋입니다.
+포크에 남겨 둔 변경 때문에 새로 실패한 테스트는 없었습니다. 수식과 보조 창의
+회귀 테스트는 원본에서 실패하고 포크에서 통과했습니다.
 
-아래 갱신 절차에 따라 검사한 결과, 두 빌드 모두 다음 네 테스트에서 실패했습니다.
-이전 기준 `b6ce000ee`에서도 같은 네 테스트가 실패했습니다. 다음 갱신 때 같은
-조건으로 다시 확인합니다.
+| 범위 | 포크에서 통과 | 포크에서 실패 | 원본에서 확인한 결과 |
+| --- | --- | --- | --- |
+| `rune-kit-core`의 `--lib` 전체 | 1,903 | 6 | 아래 설명 참고 |
+| `rune`의 `runtime_scroll_sel_web` 전체 | 1,087 | 3 | CI에서도 3개 모두 실패 |
+| `rune`의 `runtime_paint` 전체 | 961 | 7 | 같은 PC에서도 7개 모두 실패, CI의 실패 목록에는 없음 |
+| `rune`의 `render_core` 중 `prewarm::owner_tests` | 7 | 2 | CI에서도 2개 모두 실패 |
+| `rune-window`의 `win32::` | 106 | 1 | 같은 PC에서도 실패 |
 
-| 테스트 | 확인한 결과 |
-| --- | --- |
-| `fast_clean_own_stops_at_virtual_lists_with_non_monotonic_slots` | 가상 목록을 추가하고 글자를 바꾼 뒤 그리기 캐시의 최적화 경로를 사용한다는 검사가 실패했습니다. |
-| `wm_windowposchanged_and_create_guard_null_lparam` | 합성한 Win32 메시지를 보내는 테스트 도중 접근 위반으로 프로세스가 종료됐습니다. 이 테스트를 빼면 포크에서는 나머지 Win32 테스트 106개가 통과했습니다. |
-| `live_gpu_warm_prepare_latches_terminal_on_validation_without_marking_shared_gpu_lost`, `warm_prepare_validation_error_latches_without_panicking_and_does_not_park` | GPU 버퍼의 용도를 비워 두면 오류가 기록돼야 하는데, 첫 테스트에서는 오류를 확인하지 못했고 두 번째 테스트에서는 대기 시간을 초과했습니다. |
+- `rune-kit-core`에는 이전 포크의 diff 회귀 테스트 4개를 더해 실행했습니다.
+  그중 `diff_hover_keeps_multiline_selection_on_the_pressed_side`는 위에서
+  설명한 PR #12861과의 차이 때문에 실패했습니다. 나머지 3개는 통과했습니다.
+- `rolled_digits_keep_identical_baseline_at_fractional_scales`와
+  `streamed_value_appended_during_a_wrap_keeps_the_prefix_on_its_arc`는 같은
+  PC의 원본과 CI에서도 실패했습니다.
+- `rune-kit-core`에서 실패한 나머지 3개는 코드 편집기 캐시 테스트입니다. 하나씩
+  실행하면 통과했습니다.
+- `rune-window`의 `wm_windowposchanged_and_create_guard_null_lparam`은 접근
+  위반으로 프로세스를 종료합니다. 통과한 106개는 이 테스트를 빼고 실행한
+  결과입니다.
 
-테스트 파일 전체를 실행하자 두 빌드에서 같은 테스트가 실패했습니다.
-아래 표의 `runtime_paint`에는 앞서 언급한 가상 목록 테스트도 포함됩니다.
-
-| 범위 | 포크에서 통과 | 두 빌드에서 실패 |
-| --- | --- | --- |
-| `rune-kit-core`의 `--lib` 전체 | 1,833 | 7 |
-| `rune`의 `runtime_scroll_sel_web` 전체 | 1,039 | 8 |
-| `rune`의 `runtime_paint` 전체 | 917 | 24 |
-
-이 39개와 GPU 준비 단계의 테스트 2개 가운데 38개는 원본 저장소의
-[Windows CI](https://github.com/anomalyco/rune/actions/runs/52120573774)에서도
-실패했습니다. CI에서 검사한 `9041fe224`는 새 기준보다 앞선 원본 커밋입니다.
-나머지 3개는 `rune-kit-core`의 코드 편집기 캐시 테스트로, 하나씩 실행하면
-통과했습니다. 실패 원인은 조사하지 않았습니다.
+이전 기준에서 실패했던
+`fast_clean_own_stops_at_virtual_lists_with_non_monotonic_slots`는 통과했습니다.
+나머지 실패의 원인은 조사하지 않았습니다. 다음 갱신 때 같은 조건으로 다시
+확인합니다.
 
 ## 원본 갱신 절차
 
@@ -108,9 +124,9 @@ cargo tree --locked -e normal --target x86_64-pc-windows-msvc `
    ```powershell
    git fetch upstream dev:refs/remotes/upstream/dev
    git fetch origin dev:refs/remotes/origin/dev nunjari:refs/remotes/origin/nunjari
-   git fetch origin tag nunjari-314f9991f
-   git log --oneline 46d482a99..upstream/dev
-   git log --reverse --oneline 46d482a99..nunjari-314f9991f
+   git fetch origin tag nunjari-fc4f42d7c
+   git log --oneline 0c0db417a..upstream/dev
+   git log --reverse --oneline 0c0db417a..nunjari-fc4f42d7c
    ```
 
 2. `upstream/dev`에서 임시 브랜치를 만듭니다. 원본에서 해결된 변경은 위 표의
