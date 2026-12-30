@@ -21,7 +21,7 @@ use rune::{
     TextSelection, Tx, col,
 };
 use rune_kit::markdown::{
-    Block, Dialect, Inline, MarkdownStyle, Rendered as Shown, parse_cached_with,
+    Block, Dialect, FootnoteLink, Inline, MarkdownStyle, Rendered as Shown, parse_cached_with,
 };
 use rune_kit::{Kit, Markdown};
 use rune_unicode::{GeneralCategory, general_category};
@@ -88,10 +88,19 @@ struct Held {
 pub enum Target {
     Web,
     File(Location),
-    /// ID of a heading, footnote, or footnote reference in this document.
-    Anchor(String),
+    /// A destination in the current document.
+    Anchor(Anchor),
     /// Ignore other targets because opening them could launch another program.
     Refused,
+}
+
+/// The destination of a link within the document.
+#[derive(Debug, PartialEq)]
+pub enum Anchor {
+    /// ID of a heading.
+    Heading(String),
+    /// A footnote or one of its references.
+    Footnote(FootnoteLink),
 }
 
 impl Rendered {
@@ -222,10 +231,13 @@ impl Rendered {
 
     /// Scroll the target as close to the top as possible. For a footnote reference, target
     /// the enclosing block or table row. Ignore unknown IDs.
-    pub fn go_to_anchor(&mut self, text: &Text, id: &str, tx: &mut Tx) {
+    pub fn go_to_anchor(&mut self, text: &Text, anchor: &Anchor, tx: &mut Tx) {
         let blocks = parse_cached_with(self.preview.body(&text.body), dialect());
         let quotes = &self.preview.details.quotes;
-        let found = find_heading(&blocks, quotes, id).or_else(|| find_note(&blocks, quotes, id));
+        let found = match anchor {
+            Anchor::Heading(id) => find_heading(&blocks, quotes, id),
+            Anchor::Footnote(link) => find_note(&blocks, quotes, *link),
+        };
         let Some(Found { at, folds }) = found else {
             return;
         };
@@ -383,8 +395,24 @@ enum Shape {
 struct Leaf<'a> {
     /// The keys that Rune gives to its block and to the blocks around it, such as `b2/i1/b0`.
     at: String,
+    /// Rendered text without the return links that Rune adds.
     text: &'a str,
+    /// Byte length of the generated suffix, including the spaces between links.
+    added: usize,
     shape: Shape,
+}
+
+impl Leaf<'_> {
+    /// Exclude return links from the selected text, its byte range and the element's byte length.
+    fn part<'s>(&self, selected: &'s SelectedText) -> (&'s str, Range<usize>, usize) {
+        let len = selected.len().saturating_sub(self.added);
+        let Range { start, end } = selected.range();
+        let end = end.min(len);
+        let start = start.min(end);
+        let text = selected.text();
+        let part = &text[..text.floor_char_boundary(end - start)];
+        (part, start..end, len)
+    }
 }
 
 /// Zero-based first and last line numbers.
@@ -425,12 +453,12 @@ impl Map<'_> {
         let (from, to) = (leaf(first)?, leaf(last)?);
         // A selection can start just after one text element and end just before another. Rune does
         // not always report the intervening elements.
-        let is_blank = |t: &SelectedText| from < to && t.text().trim().is_empty();
-        let start = match is_blank(first) {
+        let is_blank = |i: usize, t| from < to && self.leaves[i].part(t).0.trim().is_empty();
+        let start = match is_blank(from, first) {
             true => (from + 1..=to).find_map(|i| self.whole(i)),
             false => self.find(from, first),
         }?;
-        let end = match is_blank(last) {
+        let end = match is_blank(to, last) {
             true => (from..to).rev().find_map(|i| self.whole(i)),
             false => self.find(to, last),
         }?;
@@ -450,15 +478,18 @@ impl Map<'_> {
     /// The lines of the selected part of a text.
     fn find(&self, leaf: usize, selected: &SelectedText) -> Option<Lines> {
         let (n, shown) = self.shown(leaf)?;
-        let (part, range) = (selected.text(), selected.range());
+        let (part, range, len) = self.leaves[leaf].part(selected);
         let around = self.lines_of(n, shown, 0..shown.len())?.around();
+        if part.is_empty() {
+            return Some(around);
+        }
         let exact = |range| self.lines_of(n, shown, range).or(Some(around));
         // Only the endpoints reliably match because the rendered text includes extra characters.
         if self.leaves[leaf].shape == Shape::Whole {
             if range.start == 0 && shown.starts_with(part) {
                 return exact(0..part.len());
             }
-            if range.end == selected.len() && shown.ends_with(part) {
+            if range.end == len && shown.ends_with(part) {
                 return exact(shown.len() - part.len()..shown.len());
             }
         }
@@ -466,7 +497,7 @@ impl Map<'_> {
         let mut found: Option<Lines> = None;
         let mut from = 0;
         for _ in 0..MOST_PLACES {
-            let Some(at) = shown[from..].find(part).filter(|_| !part.is_empty()) else {
+            let Some(at) = shown[from..].find(part) else {
                 return found.or(Some(around));
             };
             let start = from + at;
@@ -542,9 +573,23 @@ fn add_leaves<'a>(blocks: &'a [Block], above: &str, leaves: &mut Vec<Leaf<'a>>) 
             "" => format!("b{n}"),
             above => format!("{above}/b{n}"),
         };
-        let mut add = |at, text, shape| leaves.push(Leaf { at, text, shape });
+        let mut add = |at, text, shape| {
+            leaves.push(Leaf {
+                at,
+                text,
+                added: 0,
+                shape,
+            });
+        };
         match block {
-            Block::Para(t) | Block::Heading(_, t) => add(at, &t.text, Shape::Whole),
+            Block::Para(t) => {
+                let text = without_return_links(t);
+                add(at, text, Shape::Whole);
+                if let Some(leaf) = leaves.last_mut() {
+                    leaf.added = t.text.len() - text.len();
+                }
+            }
+            Block::Heading(_, t) => add(at, &t.text, Shape::Whole),
             Block::Code(t) | Block::Mermaid(t) => add(at, t, Shape::Whole),
             Block::Diff(t) => add(at, t, Shape::Lines),
             Block::Image { alt, .. } => add(at, alt, Shape::Image),
@@ -569,6 +614,21 @@ fn add_leaves<'a>(blocks: &'a [Block], above: &str, leaves: &mut Vec<Leaf<'a>>) 
     }
 }
 
+/// Keep literal arrows and remove only the return links that Rune appends.
+fn without_return_links(t: &Inline) -> &str {
+    let is_added = |address: &str| {
+        let link = FootnoteLink::parse(address);
+        matches!(link, Some(FootnoteLink::Reference { .. }))
+    };
+    let first = t.links.iter().find(|l| is_added(&l.2));
+    let text = first.map_or(&*t.text, |l| &t.text[..l.0]);
+    // A space separates the text from the first link.
+    match first {
+        Some(_) => text.strip_suffix(' ').unwrap_or(text),
+        None => text,
+    }
+}
+
 /// The dialect used in `view`, so that Rune parses the document once.
 fn dialect() -> Dialect {
     Dialect::new()
@@ -576,6 +636,7 @@ fn dialect() -> Dialect {
         .html_breaks(true)
         .alerts(true)
         .footnotes(true)
+        .footnote_links(true)
         .details(true)
         .hide_html_comments(true)
         .single_tilde(true)
@@ -665,52 +726,46 @@ fn find_heading(blocks: &[Block], quotes: &[Option<usize>], id: &str) -> Option<
 }
 
 /// Find a footnote or the block or table row that contains its reference.
-fn find_note(blocks: &[Block], quotes: &[Option<usize>], id: &str) -> Option<Found> {
-    let is_note = id.starts_with(gfm::NOTE);
-    let reference = match is_note {
-        true => id.strip_prefix(gfm::NOTE),
-        false => id.strip_prefix(gfm::PLACE),
-    }?;
-    let link = format!("#{}{reference}", gfm::NOTE);
-    let mut number = None;
-    let place = find_block(blocks, &mut quotes.iter().copied(), &mut |block| {
-        let (inside, text) = find_link(block, &link)?;
-        number = gfm::note_number(text);
-        Some(inside)
-    })?;
-    if !is_note {
-        return Some(place);
+fn find_note(blocks: &[Block], quotes: &[Option<usize>], link: FootnoteLink) -> Option<Found> {
+    match link {
+        // Rune groups all footnotes in a single list at the end of the document.
+        FootnoteLink::Note { note, .. } => {
+            let last = blocks.len().checked_sub(1)?;
+            let Block::List { items, .. } = &blocks[last] else {
+                return None;
+            };
+            let item = note.checked_sub(1).filter(|&n| n < items.len())?;
+            Some(Found {
+                at: format!("b{last}/i{item}"),
+                folds: Vec::new(),
+            })
+        }
+        FootnoteLink::Reference { note, reference } => {
+            let link = FootnoteLink::Note { note, reference };
+            find_block(blocks, &mut quotes.iter().copied(), &mut |block| {
+                find_link(block, link)
+            })
+        }
     }
-    // Rune groups all footnotes in a single list at the end of the document.
-    let last = blocks.len().checked_sub(1)?;
-    Some(Found {
-        at: format!("b{last}/i{}", number?.checked_sub(1)?),
-        folds: Vec::new(),
-    })
 }
 
-/// Return the key suffix and link text. Only table body rows need a suffix.
-fn find_link<'a>(block: &'a Block, link: &str) -> Option<(String, &'a str)> {
-    let find = |t: &'a Inline| {
-        let (start, end, _) = t.links.iter().find(|l| l.2 == link)?;
-        Some(&t.text[*start..*end])
+/// Return the key suffix of the block with this link. Only table body rows need a suffix.
+fn find_link(block: &Block, link: FootnoteLink) -> Option<String> {
+    let has_link = |t: &Inline| {
+        let mut links = t.links.iter();
+        links.any(|l| FootnoteLink::parse(&l.2) == Some(link))
     };
     match block {
-        Block::Para(t) | Block::Heading(_, t) => Some((String::new(), find(t)?)),
+        Block::Para(t) | Block::Heading(_, t) => has_link(t).then(String::new),
+        // A link in the header targets the table itself.
+        Block::Table(table) if table.head.iter().any(has_link) => Some(String::new()),
         Block::Table(table) => {
-            // A link in the header targets the table itself.
-            let head = table.head.iter().find_map(find);
-            let head = head.map(|text| (String::new(), text));
-            head.or_else(|| {
-                let row = match table.rows.len() > MOST_ROWS_WITHOUT_LIST {
-                    true => "vrows/vr",
-                    false => "r",
-                };
-                let mut rows = table.rows.iter().enumerate();
-                rows.find_map(|(n, cells)| {
-                    Some((format!("/{row}{n}"), cells.iter().find_map(find)?))
-                })
-            })
+            let row = match table.rows.len() > MOST_ROWS_WITHOUT_LIST {
+                true => "vrows/vr",
+                false => "r",
+            };
+            let n = table.rows.iter().position(|row| row.iter().any(has_link))?;
+            Some(format!("/{row}{n}"))
         }
         _ => None,
     }
@@ -797,10 +852,13 @@ fn wait_at(gate: &Gate) -> Result<(), ImageError> {
 }
 
 fn target(folder: &Location, link: &str) -> Target {
+    if let Some(link) = FootnoteLink::parse(link) {
+        return Target::Anchor(Anchor::Footnote(link));
+    }
     if let Some(id) = link.strip_prefix('#') {
         return match id {
             "" => Target::Refused,
-            _ => Target::Anchor(decode(id)),
+            _ => Target::Anchor(Anchor::Heading(decode(id))),
         };
     }
     let lower = link.to_ascii_lowercase();
@@ -892,7 +950,8 @@ mod tests {
                 ("#https://example.com", "https://example.com"),
                 ("#file:///C:/a.exe", "file:///C:/a.exe"),
             ] {
-                assert_eq!(target(folder, link), Target::Anchor(id.to_owned()));
+                let anchor = Target::Anchor(Anchor::Heading(id.to_owned()));
+                assert_eq!(target(folder, link), anchor);
             }
         }
     }
@@ -1302,12 +1361,21 @@ mod tests {
             None
         });
         assert!(quotes.is_empty() || quotes.len() == count);
+        // Each linked reference needs exactly one return link.
+        let mut there = Vec::new();
+        let mut back = Vec::new();
         for link in links {
-            let id = link.trim_start_matches('#');
-            if id.starts_with(gfm::NOTE) || id.starts_with(gfm::PLACE) {
-                assert!(find_note(blocks, quotes, id).is_some(), "{link}");
+            if let Some(link) = FootnoteLink::parse(&link) {
+                assert!(find_note(blocks, quotes, link).is_some(), "{link}");
+                match link {
+                    FootnoteLink::Note { note, reference } => there.push((note, reference)),
+                    FootnoteLink::Reference { note, reference } => back.push((note, reference)),
+                }
             }
         }
+        there.sort_unstable();
+        back.sort_unstable();
+        assert_eq!(there, back, "{doc:?}");
 
         let letters = |t: &str| t.chars().filter(|c| "가나다라é".contains(*c)).count();
         let mut leaves = Vec::new();

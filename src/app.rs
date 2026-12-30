@@ -1140,8 +1140,8 @@ impl App {
         }
     }
 
-    /// Scroll to a heading in the same document. Open relative document links in a tab and HTTP or
-    /// HTTPS links in the default browser.
+    /// Follow a heading, footnote or return link in this document. Open relative document
+    /// links in a tab and HTTP or HTTPS links in the default browser.
     pub fn follow(&mut self, id: u64, link: &str, tx: &mut Tx) {
         let Some(text) = self.text_in(id) else {
             return;
@@ -1150,7 +1150,7 @@ impl App {
             return;
         };
         match document.target(link) {
-            Target::Anchor(id) => text.go_to_anchor(&id, tx),
+            Target::Anchor(anchor) => text.go_to_anchor(&anchor, tx),
             Target::Web => {
                 // A malformed address opens nothing.
                 let _ = tx.open_url(link);

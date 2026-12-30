@@ -14,7 +14,7 @@ use super::*;
 use crate::render::tests::TempDir;
 
 /// File path in a reference when no folder is open.
-fn absolute(path: &Path) -> String {
+pub(super) fn absolute(path: &Path) -> String {
     path.to_str().unwrap().replace('\\', "/")
 }
 
@@ -86,7 +86,7 @@ fn ctrl_c(rt: &mut Runtime<App>) -> Option<String> {
     copied(rt)
 }
 
-fn ctrl_shift_c(rt: &mut Runtime<App>) -> Option<String> {
+pub(super) fn ctrl_shift_c(rt: &mut Runtime<App>) -> Option<String> {
     let _ = copied(rt);
     let mut key = KeyEvent::from(Key::Command('c'));
     key.mods = Mods::CTRL | Mods::CMD | Mods::SHIFT;
@@ -137,7 +137,7 @@ fn length_of(rt: &Runtime<App>, path: &str) -> usize {
 }
 
 #[track_caller]
-fn select(rt: &mut Runtime<App>, path: &str, range: std::ops::Range<usize>) {
+pub(super) fn select(rt: &mut Runtime<App>, path: &str, range: std::ops::Range<usize>) {
     rt.update(|_, tx| tx.select_text(path, range.clone()));
     frames(rt);
 }
@@ -758,6 +758,58 @@ fn a_markdown_reference_keeps_source_lines_after_github_syntax() {
             let expected = format!("{}:{lines}\nRendered text: \"{excerpt}\"", absolute(&path));
             assert_eq!(refer(&mut rt, point), Some(expected));
         }
+    }
+}
+
+/// Generated return links have no source lines. A literal arrow still has one.
+#[test]
+fn a_markdown_reference_leaves_out_the_lines_of_return_links() {
+    let dir = TempDir::new("reference return links");
+    // Find the standalone paragraph. The link itself also has the label `↩`.
+    let own_paragraph = |rt: &Runtime<App>| {
+        let mut elements = rt.elements().into_iter();
+        let found = elements.find(|e| e.role == "text" && e.text.as_deref() == Some("↩"));
+        found.expect("a paragraph with only a return link").path
+    };
+    let doc = "본문[^a] 다시[^a] 코드[^b]\n\n[^b]:\n        >>> 2\n        >>>\n\n[^a]: 첫 줄\n    둘째 줄 ↩\n\n끝\n";
+    for (name, doc) in [
+        ("lf.md", doc.to_owned()),
+        ("crlf.md", doc.replace('\n', "\r\n")),
+    ] {
+        let path = dir.0.join(name);
+        std::fs::write(&path, doc).unwrap();
+        let (mut rt, _rx) = open(&[&path], &dir.0.join(format!("{name}.json")));
+        frames(&mut rt);
+        let note = "첫 줄 둘째 줄 ↩ ↩ ↩²";
+        let text = "첫 줄 둘째 줄 ↩".len();
+        for (text, part, lines, excerpt) in [
+            (note, 0..7, ":7", "첫 줄"),
+            (note, 0..text, ":7-8", "첫 줄 둘째 줄 ↩"),
+            (note, 8..note.len(), ":8", "둘째 줄 ↩ ↩ ↩²"),
+            (note, text..note.len(), ":7-8 (containing block)", "↩ ↩²"),
+            (note, 0..note.len(), ":7-8", "1. 첫 줄 둘째 줄 ↩ ↩ ↩²"),
+            ("↩", 0..3, "", "↩"),
+            (">>> 2", 0..5, ":4", ">>> 2"),
+        ] {
+            let at = match text {
+                "↩" => own_paragraph(&rt),
+                _ => path_of(&rt, text, 0),
+            };
+            select(&mut rt, &at, part.clone());
+            let copied = ctrl_c(&mut rt).unwrap();
+            assert_eq!(copied.trim(), excerpt, "{name} {part:?}");
+            let expected = format!("{}{lines}\nRendered text: \"{excerpt}\"", absolute(&path));
+            assert_eq!(ctrl_shift_c(&mut rt), Some(expected), "{name} {part:?}");
+        }
+        // From the first line to the return link in a paragraph of its own.
+        let ends = [path_of(&rt, "본문", 0), own_paragraph(&rt)];
+        let ends = [(&ends[0], 0), (&ends[1], 3)].map(|(at, byte)| point(&mut rt, at, byte));
+        drag(&mut rt, ends[0], ends[1]);
+        let copy = ctrl_shift_c(&mut rt).unwrap();
+        assert!(
+            copy.starts_with(&format!("{}:1-5\n", absolute(&path))),
+            "{copy}"
+        );
     }
 }
 

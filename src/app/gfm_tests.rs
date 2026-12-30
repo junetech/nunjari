@@ -3,6 +3,7 @@
 use rune::{ElementInfo, Runtime};
 
 use super::heading_tests::{open, rest};
+use super::reference_tests::{absolute, ctrl_shift_c, select};
 use super::tests::{prose, until};
 use super::*;
 use crate::render::tests::TempDir;
@@ -88,11 +89,18 @@ fn footnotes_link_to_their_references() {
     }
 }
 
+fn scroll_to_end(rt: &mut Runtime<App>) {
+    // A tall block can change the scroll limit when Rune first measures it.
+    for _ in 0..3 {
+        rt.wheel(400.0, 300.0, -1e6);
+        rest(rt);
+    }
+}
+
 /// Scroll to the footnotes and click the return link for the specified note.
 #[track_caller]
 fn go_back_from(rt: &mut Runtime<App>, note: &str) {
-    rt.wheel(400.0, 300.0, -1e6);
-    rest(rt);
+    scroll_to_end(rt);
     let top = find(rt, "text", note).rect[1];
     let links = shown(rt, "link").into_iter();
     let back = links.filter(|e| e.text.as_deref() == Some("↩") && e.rect[1] > top - 4.0);
@@ -107,7 +115,7 @@ fn footnotes_with_similar_names_lead_to_their_own_references() {
         let filler = filler(paragraphs);
         // IDs based on labels can collide for the second `[^a]` and the first `[^a-2]`.
         let text = format!(
-            "하나[^a]\n\n{filler}둘[^a]\n\n{filler}셋[^a-2]\n\n{filler}[^a]: 첫 설명\n[^a-2]: 둘째 설명\n"
+            "하나[^a] 글자 ¹\n\n{filler}둘[^a]\n\n{filler}셋[^a-2]\n\n{filler}[^a]: 첫 설명\n[^a-2]: 둘째 설명\n"
         );
         let (mut rt, _rx) = open(&dir, &format!("{paragraphs}.md"), &text);
         go_back_from(&mut rt, "둘째 설명 ↩");
@@ -115,7 +123,9 @@ fn footnotes_with_similar_names_lead_to_their_own_references() {
         click(&mut rt, "link", "²");
         find(&rt, "text", "둘째 설명 ↩");
         go_back_from(&mut rt, "첫 설명 ↩ ↩²");
-        is_at_top(&rt, "text", "하나¹");
+        is_at_top(&rt, "text", "하나¹ 글자 ¹");
+        // The second `¹` is written in the file.
+        assert_eq!(texts(&rt, "link"), ["¹"]);
         click(&mut rt, "link", "¹");
         click(&mut rt, "link", "↩²");
         is_at_top(&rt, "text", "둘¹");
@@ -123,10 +133,182 @@ fn footnotes_with_similar_names_lead_to_their_own_references() {
 }
 
 #[test]
+fn return_links_follow_the_whole_footnote() {
+    let dir = TempDir::new("footnote-ends");
+    for (paragraphs, end) in FILLERS.into_iter().flat_map(|n| [(n, "\n"), (n, "\r\n")]) {
+        let filler = filler(paragraphs);
+        // Check whether the return link shares the last line or starts a separate paragraph.
+        for (n, (note, last, is_paragraph)) in [
+            (" 설명\n    둘째 줄", "설명 둘째 줄 ↩", true),
+            (
+                "\n        >>> 2 + 2\n        4\n        >>>",
+                ">>> 2 + 2\n4\n>>>",
+                false,
+            ),
+            // Without a closing fence, the code includes the next blank line.
+            (" ~~~\n    내용\n    >", "내용\n>\n", false),
+            (" ~~~\n    내용\n    >\n    ~~~", "내용\n>", false),
+            (" - 항목\n    - 끝 항목", "끝 항목", false),
+            (" > 인용", "인용", false),
+            ("\n\n    | 표 |\n    | --- |\n    | 끝 칸 |", "끝 칸", false),
+            (" 설명\n\n    <div>태그</div>", "<div>태그</div>", false),
+            (
+                " one\n\n[^x]: two\n<!-- -->\n    Following text",
+                "one ↩",
+                true,
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let text = format!("본문[^x]\n\n{filler}[^x]:{note}\n\n끝\n").replace('\n', end);
+            let name = format!("{n}-{paragraphs}-{}.md", end.len());
+            let (mut rt, _rx) = open(&dir, &name, &text);
+            click(&mut rt, "link", "¹");
+            let [_, y, _, height] = find(&rt, "text", last).rect;
+            let back = find(&rt, "link", "↩").rect[1];
+            assert_eq!(back < y + height, is_paragraph, "{name}: {note}");
+            assert_eq!(texts(&rt, "link"), ["↩"], "{name}: {note}");
+            click(&mut rt, "link", "↩");
+            is_at_top(&rt, "text", "본문¹");
+        }
+    }
+}
+
+#[test]
+fn footnotes_lead_to_references_in_other_footnotes_and_closed_sections() {
+    let dir = TempDir::new("footnote-places");
+    for paragraphs in FILLERS {
+        let filler = filler(paragraphs);
+        let marks: String = (1..=10).map(|n| format!("[^{n}]")).collect();
+        let notes: String = (1..=10).map(|n| format!("[^{n}]: 글 {n}\n")).collect();
+        let text = format!(
+            "처음 {marks}\n\n{filler}<details>\n<summary>밖</summary>\n\n> <details>\n> <summary>안</summary>\n>\n> 숨은 글![^b]\n>\n> </details>\n\n</details>\n\n{filler}[^b]: 끝 설명\n[^10]: 열째[^b]\n{notes}"
+        );
+        let (mut rt, _rx) = open(&dir, &format!("{paragraphs}.md"), &text);
+        click(&mut rt, "link", "¹⁰");
+        find(&rt, "text", "열째¹¹ ↩");
+        // The reference in the body comes first, although the section is closed.
+        click(&mut rt, "link", "¹¹");
+        find(&rt, "text", "끝 설명 ↩ ↩²");
+        click(&mut rt, "link", "↩²");
+        find(&rt, "text", "열째¹¹ ↩");
+        assert_eq!(details(&rt), []);
+        go_back_from(&mut rt, "끝 설명 ↩ ↩²");
+        is_at_top(&rt, "text", "숨은 글!¹¹");
+        go_back_from(&mut rt, "열째¹¹ ↩");
+        is_at_top(&rt, "text", "처음 ¹²³⁴⁵⁶⁷⁸⁹¹⁰");
+    }
+}
+
+#[test]
+fn footnotes_lead_to_their_references_after_the_file_changes() {
+    let dir = TempDir::new("footnote-changes");
+    for paragraphs in FILLERS {
+        let filler = filler(paragraphs);
+        let text = |front: &str, note: &str| {
+            format!("{front}\n\n{filler}본문[^a]\n\n{filler}[^a]: {note}\n\n{filler}끝\n")
+        };
+        let name = format!("{paragraphs}.md");
+        let (mut rt, rx) = open(&dir, &name, &text("처음", "설명"));
+        let id = rt.state.here().shown().unwrap().id;
+        go_back_from(&mut rt, "설명 ↩");
+        is_at_top(&rt, "text", "본문¹");
+        // Change the numbering, add an earlier reference, then save and repair incomplete blocks.
+        for (front, note, back) in [
+            ("둘째[^b]\n\n[^b]: 새 설명", "설명", "본문²"),
+            ("셋째[^a]", "설명", "셋째¹"),
+            ("넷째", "```\n    설명", "본문¹"),
+            ("다섯째", "<details open>\n\n    설명", "본문¹"),
+            ("여섯째", "설명", "본문¹"),
+        ] {
+            std::fs::write(dir.0.join(&name), text(front, note)).unwrap();
+            until(&mut rt, &rx, |s| {
+                front.starts_with(s.shown_text(id).unwrap().top_line())
+            });
+            rest(&mut rt);
+            rt.wheel(400.0, 300.0, -1e6);
+            rest(&mut rt);
+            // The reference in the body points to the last footnote.
+            let links = shown(&rt, "link").into_iter();
+            let links = links.filter(|e| e.text.as_deref() == Some("↩"));
+            let last = links.max_by(|a, b| a.rect[1].total_cmp(&b.rect[1]));
+            click_on(&mut rt, last.unwrap().rect);
+            find(&rt, "text", back);
+            let number = back.trim_start_matches(|c: char| c.is_alphabetic());
+            click(&mut rt, "link", number);
+            assert!(
+                texts(&rt, "text").iter().any(|t| t.contains("설명")),
+                "{front}"
+            );
+            assert!(rt.state.notice.is_none());
+        }
+    }
+}
+
+#[test]
+fn an_unfinished_table_keeps_its_footnote_links() {
+    let dir = TempDir::new("footnote-unfinished-table");
+    for (paragraphs, end) in FILLERS.into_iter().flat_map(|n| [(n, "\n"), (n, "\r\n")]) {
+        let filler = filler(paragraphs);
+        // Make the footnote tall enough to scroll the row out of view.
+        let note = format!("    {}\n\n", prose(300)).repeat(8);
+        let name = format!("{paragraphs}-{}.md", end.len());
+        let path = dir.0.join(&name);
+        // The delimiter row is missing, unfinished, complete, deleted, and complete again.
+        let steps = [
+            ("", "| 끝¹ | 값 |"),
+            ("\n| --", "| 끝¹ | 값 | | --"),
+            ("\n| --- | --- |\n", "끝¹"),
+            ("", "| 끝¹ | 값 |"),
+            ("\n| --- | --- |", "끝¹"),
+        ];
+        let text = |step: usize| {
+            let delimiter = steps[step].0;
+            let text = format!(
+                "{step}단계\n\n[^a]: 첫 설명\n\n{note}    끝 설명\n\n본문[^a]\n\n{filler}| 끝[^a] | 값 |{delimiter}"
+            );
+            text.replace('\n', end)
+        };
+        let (mut rt, rx) = open(&dir, &name, &text(0));
+        let id = rt.state.here().shown().unwrap().id;
+        for (step, (_, row)) in steps.into_iter().enumerate() {
+            let text = text(step);
+            std::fs::write(&path, &text).unwrap();
+            until(&mut rt, &rx, |s| {
+                s.shown_text(id).unwrap().top_line() == format!("{step}단계")
+            });
+            rest(&mut rt);
+            go_back_from(&mut rt, "끝 설명 ↩ ↩²");
+            is_at_top(&rt, "text", "본문¹");
+            click(&mut rt, "link", "¹");
+            is_at_top(&rt, "text", "첫 설명");
+            scroll_to_end(&mut rt);
+            assert!(
+                !texts(&rt, "text").iter().any(|t| t == row),
+                "{name}: {row}"
+            );
+            click(&mut rt, "link", "↩²");
+            is_at_top(&rt, "text", row);
+            // Copy a reference to the row.
+            let at = row.find('끝').unwrap();
+            let row = find(&rt, "text", row).path;
+            select(&mut rt, &row, at..at + '끝'.len_utf8());
+            let before = text.split("| 끝[^a]").next().unwrap();
+            let line = before.matches('\n').count() + 1;
+            let expected = format!("{}:{line}\nRendered text: \"끝\"", absolute(&path));
+            assert_eq!(ctrl_shift_c(&mut rt), Some(expected), "{name}: {step}");
+            click(&mut rt, "link", "¹");
+            is_at_top(&rt, "text", "첫 설명");
+        }
+    }
+}
+
+#[test]
 fn a_footnote_leads_back_to_the_row_of_a_table() {
     let dir = TempDir::new("footnote-rows");
     // In tables with more than 32 body rows, Rune creates only the visible rows.
-    for (paragraphs, rows) in [(8, 5), (8, 33), (60, 32), (60, 91)] {
+    for (paragraphs, rows) in [(8, 5), (8, 33), (60, 32), (60, 33), (60, 91)] {
         let filler = filler(paragraphs);
         let others: String = (1..rows).map(|n| format!("| {n}행 | 값 |\n")).collect();
         let table = format!("| 이름[^b] | 값 |\n| --- | --- |\n{others}| 끝[^a] | 값 |\n");
