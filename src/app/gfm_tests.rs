@@ -40,7 +40,7 @@ pub(super) fn click(rt: &mut Runtime<App>, role: &str, text: &str) {
     click_on(rt, place);
 }
 
-fn click_on(rt: &mut Runtime<App>, [x, y, w, h]: [f32; 4]) {
+pub(super) fn click_on(rt: &mut Runtime<App>, [x, y, w, h]: [f32; 4]) {
     let (x, y) = (x + w / 2.0, y + h / 2.0);
     rt.pointer_move(x, y);
     rt.pointer_down(x, y);
@@ -49,7 +49,7 @@ fn click_on(rt: &mut Runtime<App>, [x, y, w, h]: [f32; 4]) {
 }
 
 #[track_caller]
-fn is_at_top(rt: &Runtime<App>, role: &str, text: &str) {
+pub(super) fn is_at_top(rt: &Runtime<App>, role: &str, text: &str) {
     let y = find(rt, role, text).rect[1];
     // Allow for the gap that Rune adds above each block in long documents.
     assert!((-1.0..60.0).contains(&(y - TOP)), "{text}: {y}");
@@ -89,7 +89,7 @@ fn footnotes_link_to_their_references() {
     }
 }
 
-fn scroll_to_end(rt: &mut Runtime<App>) {
+pub(super) fn scroll_to_end(rt: &mut Runtime<App>) {
     // A tall block can change the scroll limit when Rune first measures it.
     for _ in 0..3 {
         rt.wheel(400.0, 300.0, -1e6);
@@ -99,7 +99,7 @@ fn scroll_to_end(rt: &mut Runtime<App>) {
 
 /// Scroll to the footnotes and click the return link for the specified note.
 #[track_caller]
-fn go_back_from(rt: &mut Runtime<App>, note: &str) {
+pub(super) fn go_back_from(rt: &mut Runtime<App>, note: &str) {
     scroll_to_end(rt);
     let top = find(rt, "text", note).rect[1];
     let links = shown(rt, "link").into_iter();
@@ -314,6 +314,8 @@ fn a_footnote_leads_back_to_the_row_of_a_table() {
         let table = format!("| 이름[^b] | 값 |\n| --- | --- |\n{others}| 끝[^a] | 값 |\n");
         let quoted: String = table.lines().map(|line| format!("> {line}\n")).collect();
         let folded = format!("<details>\n<summary>표</summary>\n\n{table}\n</details>\n");
+        // Without a summary the table itself is the first block in the section.
+        let first = format!("<details>\n\n{table}\n</details>\n");
         // Add enough columns to exceed the viewport width.
         let wide = |line: &str| format!("{line}{}\n", " --- |".repeat(20));
         let wide: String = table.lines().map(wide).collect();
@@ -321,6 +323,7 @@ fn a_footnote_leads_back_to_the_row_of_a_table() {
             ("table", table),
             ("quote", quoted),
             ("details", folded),
+            ("first", first),
             ("wide", wide),
         ] {
             let notes = "[^a]: 끝 설명\n[^b]: 머리글 설명\n";
@@ -373,7 +376,7 @@ const DETAILS: &str = "\
 ";
 
 /// Return the label and open state of each visible `<details>` section.
-fn details(rt: &Runtime<App>) -> Vec<(String, bool)> {
+pub(super) fn details(rt: &Runtime<App>) -> Vec<(String, bool)> {
     let buttons = shown(rt, "button").into_iter();
     buttons
         .map(|e| (e.label.unwrap(), e.expanded.unwrap()))

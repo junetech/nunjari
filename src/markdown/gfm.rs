@@ -1,8 +1,7 @@
 //! Adapt GitHub Flavored Markdown syntax for Rune's preview without changing the source.
-use std::collections::HashMap;
 use std::ops::Range;
 
-use rune_markdown::{Event, Options, Tag, TagEnd, normalize_label};
+use rune_markdown::{Event, Options, Tag, TagEnd};
 
 /// Parse GitHub syntax before adapting it for Rune. Enable math so tildes in formulas
 /// cannot trigger strikethrough.
@@ -65,48 +64,6 @@ impl Reader {
     pub fn finish(self) -> Vec<Edit> {
         self.edits
     }
-}
-
-/// Yield the body first, then footnotes in order of first reference, as Rune displays them.
-/// Unreferenced footnotes follow in source order. Keep only the first definition of each label.
-pub(super) fn parts_in_shown_order<'a>(
-    events: impl Iterator<Item = (Event<'a>, Range<usize>)>,
-) -> impl Iterator<Item = Vec<(Event<'a>, Range<usize>)>> {
-    let mut parts = vec![Vec::new()];
-    let mut notes: HashMap<String, usize> = HashMap::new();
-    let mut open = vec![0];
-    for (event, span) in events {
-        match event {
-            Event::Start(Tag::FootnoteDefinition(label)) => {
-                let label = normalize_label(&label).unwrap_or_default();
-                notes.entry(label).or_insert(parts.len());
-                open.push(parts.len());
-                parts.push(Vec::new());
-            }
-            Event::End(TagEnd::FootnoteDefinition) => {
-                open.pop();
-            }
-            event => parts[open[open.len() - 1]].push((event, span)),
-        }
-    }
-    let mut order = vec![0];
-    let mut at = 0;
-    while at < order.len() {
-        for (event, _) in &parts[order[at]] {
-            if let Event::FootnoteReference(label) = event
-                && let Some(label) = normalize_label(label)
-                && let Some(note) = notes.remove(&label)
-            {
-                order.push(note);
-            }
-        }
-        at += 1;
-    }
-    let mut others: Vec<usize> = notes.into_values().collect();
-    others.sort_unstable();
-    order.append(&mut others);
-    let shown = order.into_iter();
-    shown.map(move |part| std::mem::take(&mut parts[part]))
 }
 
 #[cfg(test)]
