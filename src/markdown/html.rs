@@ -1,5 +1,5 @@
-//! Transform HTML comments and images only for the rendered view, and make the edits of
-//! [`super::gfm`]. Source view and search use the original file.
+//! Hide HTML comments, convert images, and apply [`super::gfm`] edits to the preview.
+//! Source view and search use the original file.
 use std::fmt::Write;
 use std::iter::Peekable;
 use std::ops::Range;
@@ -44,7 +44,7 @@ impl Preview {
             })
         };
         let has_details = has(&["details"]);
-        // In a table, each of these tags needs a change.
+        // Escape these tags in table cells even when the opening tag is missing.
         let has_tag = has_details || has(&["/details", "summary", "/summary"]);
         // Most documents need neither a second parse nor a copy of the source.
         let mut preview = match has_tag || has(&["!--", "img"]) || gfm::is_needed(source) {
@@ -59,8 +59,7 @@ impl Preview {
         preview
     }
 
-    /// Read the whole document for the changes. The result has the text of the file if it needs
-    /// none.
+    /// Scan the full document for edits. If none apply, the preview uses the original text.
     pub(super) fn changed(source: &str) -> Self {
         let Parts {
             tags,
@@ -83,7 +82,7 @@ impl Preview {
                 writer.copy(span.start);
                 writer.change(span.end, change);
             }
-            // The last picture can end in this block. The links of a footnote can follow it.
+            // A picture can end inside this block. Leave any trailing return links outside it.
             let last = block.lines.last().unwrap_or(&block.span);
             let end = last.start + source[last.clone()].trim_end().len();
             if writer.from < block.span.end
@@ -127,10 +126,10 @@ impl Preview {
     }
 }
 
-/// Rune reads this as an HTML block and shows nothing, because no `<summary>` is open.
+/// Preserve the block boundary. Rune hides this tag when no `<summary>` is open.
 const NOTHING: &str = "</summary>";
 
-/// What the rendered view shows instead of a part of the source.
+/// Replacement for a source range in the preview.
 enum Change<'a> {
     Nothing,
     /// A picture and its alternative text.
@@ -144,12 +143,11 @@ struct Writer<'a> {
     from: usize,
     preview: Preview,
     images: Vec<Picture>,
-    /// The document can have footnotes.
+    /// The source contains a possible footnote marker.
     has_notes: bool,
 }
 
-/// In an unfinished document, a change can start in a part that is already written. It follows
-/// that part then.
+/// Edits can overlap in unfinished documents. Apply each edit after the text already written.
 impl Writer<'_> {
     fn copy(&mut self, to: usize) {
         if self.from < to {
@@ -218,7 +216,7 @@ impl Writer<'_> {
                             self.change(span.end, change);
                             before = Before::Image;
                         }
-                        // The links of a footnote that ends with this block.
+                        // Return links for a footnote that ends with this block.
                         Change::Text(_) => self.change(span.end, change),
                     }
                     continue;
@@ -253,8 +251,8 @@ impl Writer<'_> {
         let end = source[..block.span.end]
             .trim_end_matches(['\r', '\n'])
             .len();
-        // Without a block here, the next line could go into a footnote, and Rune leaves out some
-        // of them.
+        // Removing the entire block can move the next line into a duplicate footnote,
+        // which Rune omits from the preview.
         let is_mark = self.has_notes && before == Before::Nothing && self.from == start;
         if self.from < end {
             self.replace(end, if is_mark { NOTHING } else { "" });
@@ -264,8 +262,8 @@ impl Writer<'_> {
         }
     }
 
-    /// An HTML block ends with its quote, list, or footnote. The block that replaces it would go
-    /// on in the next line, so it needs an empty line.
+    /// An HTML block ends when its block quote, list item, or footnote ends. Insert a blank
+    /// line if the replacement can continue past that boundary.
     fn end_block<'a>(
         &mut self,
         block: &Block,
@@ -273,10 +271,10 @@ impl Writer<'_> {
     ) {
         let next = block.span.end;
         let line = self.source[next..].lines().next().unwrap_or_default();
-        // The next line can have other marks than those of the quotes around both lines.
+        // Use the parser's offset to distinguish quote markers from literal `>` in code.
         let marks = match &block.next {
             Some(part) if part.start < next + line.len() => {
-                // An empty line in front of the next item would change the list.
+                // A blank line between items can turn a tight list into a loose list.
                 if part.is_next_item {
                     return;
                 }
@@ -331,7 +329,7 @@ enum Before {
     Break,
 }
 
-/// Comments, pictures, and the tags around pictures.
+/// Find comments, images, and the tags that wrap images.
 fn hidden<'a>(source: &'a str, tags: &[Range<usize>]) -> Vec<(Range<usize>, Change<'a>)> {
     let mut found = Vec::new();
     // For each element, its open tags and the number of pictures before them.
@@ -378,22 +376,22 @@ struct Block {
 /// What follows an HTML block.
 struct Next {
     start: usize,
-    /// It is the next item of a list around the block, and not the first one of another list.
+    /// The next item belongs to a list that already contains the HTML block.
     is_next_item: bool,
 }
 
 struct Parts {
     /// Comments and tags.
     tags: Vec<Range<usize>>,
-    /// The HTML blocks they can be in.
+    /// HTML blocks that can contain comments and tags.
     blocks: Vec<Block>,
-    /// The edits outside HTML.
+    /// Edits from the Markdown parser.
     edits: Vec<gfm::Edit>,
 }
 
-/// Finds the parts of a document that the rendered view changes. Rune distinguishes HTML from
-/// escaped text, code spans and fenced code. It emits whole blocks for raw HTML, so tokenize
-/// their contents separately.
+/// Collect HTML tags and Markdown edits for the preview. Rune distinguishes HTML from
+/// escaped text, code spans, and fenced code. Parse raw HTML blocks separately to find
+/// individual tags.
 fn read(source: &str) -> Parts {
     let mut reader = gfm::Reader::new(source);
     let mut tags = Vec::new();
@@ -407,7 +405,7 @@ fn read(source: &str) -> Parts {
             if let Some(block) = blocks.last_mut() {
                 block.next = Some(Next {
                     start: span.start,
-                    // Another list has a start of its own in front of its first item.
+                    // A new list emits a list start event before its first item.
                     is_next_item: matches!(event, Event::Start(Tag::Item)),
                 });
             }
@@ -661,7 +659,7 @@ mod tests {
                 "- a\n\n  <p>\n  <img src=a alt=logo>\n  </p>\n- b",
                 "- a\n\n  IMAGE\n- b",
             ),
-            // The next line is not a part of the quote. In a list, it is the next item.
+            // End the quote before the next line. Keep adjacent list items together.
             ("> <img src=a alt=logo>\nnext", "> IMAGE\n\nnext"),
             ("> > <img src=a alt=logo>\n> next", "> > IMAGE\n> \n> next"),
             ("> <p>text<!-- c -->\nnext", "> <p>text\n\nnext"),

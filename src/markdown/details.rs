@@ -1,5 +1,4 @@
-//! Number the `<details>` elements as Rune does, and recognize them in a new version of the
-//! document.
+//! Number `<details>` sections in Rune's display order and match them across file revisions.
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::Range;
@@ -10,10 +9,10 @@ use super::gfm;
 
 #[derive(Default)]
 pub(super) struct Details {
-    /// Rune also reads `<details>` as a quote. For each quote in the order on screen, the number
-    /// of its `<details>` element, if it is one. Empty if the document has no such elements.
+    /// Rune treats `<details>` sections as block quotes. In display order, store the section
+    /// number for each `<details>` and `None` for each ordinary quote. Empty without a scan.
     pub quotes: Vec<Option<usize>>,
-    /// The elements by their numbers.
+    /// Sections indexed by number.
     sections: Vec<Section>,
 }
 
@@ -21,12 +20,12 @@ pub(super) struct Details {
 struct Section {
     /// The text of the `<summary>` element.
     name: String,
-    /// The hash of the source. `None` if its place in the file is not known.
+    /// Hash of the section's source text, or `None` if its source range is unknown.
     text: Option<u64>,
 }
 
 impl Details {
-    /// Read the text that Rune reads. `source` returns the part of the file for a range of it.
+    /// Parse the same text as Rune. `source` maps a range in the preview to the original text.
     pub fn new<'a>(body: &str, source: impl Fn(Range<usize>) -> Option<&'a str>) -> Self {
         let mut details = Details::default();
         let hash = |range| {
@@ -34,16 +33,16 @@ impl Details {
             source(range)?.hash(&mut hasher);
             Some(hasher.finish())
         };
-        // Rune finds the formulas by other rules, and it reads a tag between dollar signs.
+        // Rune uses different math rules and can recognize tags between dollar signs.
         let options = gfm::options() - Options::ENABLE_MATH;
         let events = Parser::new_ext(body, options).into_offset_iter();
-        // As in Rune, an element ends at the latest where the footnote or the text around the
-        // footnotes ends. A tag in another part does not close it.
+        // Parse the body and each footnote separately, as Rune does. A closing tag in one
+        // part cannot close a section in another.
         for part in gfm::parts_in_shown_order(events) {
-            // The numbers of the elements that are not closed yet, and where they start.
+            // Section number and start offset for each open tag.
             let mut open: Vec<(usize, usize)> = Vec::new();
             let mut end = 0;
-            // The element with an open `<summary>`.
+            // Section whose `<summary>` we are reading.
             let mut named = None;
             for (event, span) in part {
                 end = span.end;
@@ -58,7 +57,7 @@ impl Details {
                             let tag = html[tag.start + 1..tag.end - 1].trim();
                             let name = tag.split_ascii_whitespace().next().unwrap_or_default();
                             match name.to_ascii_lowercase().as_str() {
-                                // Rune ignores an empty element.
+                                // Rune ignores self-closing tags.
                                 _ if tag.ends_with('/') => {}
                                 "details" => {
                                     let n = details.sections.len();
@@ -96,16 +95,14 @@ impl Details {
         }
     }
 
-    /// For each element, the number that it had in the old version. `None` if it is new, or if it
-    /// is not clear which one it was.
+    /// Return each section's previous number, or `None` for new or ambiguous sections.
     pub fn before<'a>(&'a self, old: &'a Details) -> Vec<Option<usize>> {
         let mut before = vec![None; self.sections.len()];
         let all = (0..old.sections.len(), 0..self.sections.len());
         let name = |s: &'a Section| s.text.and(Some(s.name.as_str()));
         self.pair(old, all.clone(), 1, name, &mut before);
         self.pair(old, all.clone(), 1, |s| s.text, &mut before);
-        // Elements with the same name are clear too, if there are as many of them as before
-        // between the same two neighbors.
+        // Match repeated summaries in order if their counts agree between matched neighbors.
         let (olds, news) = all;
         let clear = before.clone();
         let (mut old_from, mut from) = (0, 0);
@@ -125,8 +122,8 @@ impl Details {
         before
     }
 
-    /// Pair the old and new elements that have the same key, in their order, if there are equally
-    /// many of them and not more than `most`. An element without a key has no pair.
+    /// Pair sections in order if their key occurs equally often in both ranges and at most
+    /// `most` times in each. Skip sections without a key.
     fn pair<'a, K: Eq + Hash>(
         &'a self,
         old: &'a Details,
@@ -153,7 +150,7 @@ impl Details {
     }
 }
 
-/// The tags in a piece of HTML. As in Rune, a tag that does not end in the same piece is none.
+/// Like Rune, recognize only tags that start and end in the same HTML fragment.
 fn tags(html: &str) -> impl Iterator<Item = Range<usize>> {
     let mut from = 0;
     std::iter::from_fn(move || {
@@ -188,12 +185,12 @@ mod tests {
                 vec![None, Some(0), None, Some(1), None],
             ),
             ("`<details>`\n\n    <details>\n\n> a", vec![None]),
-            // Rune ignores these tags.
+            // Only the final tag opens a section.
             (
                 "<details/>\n\n<details\nopen>\n\n<b a='<details>'>\n\n<details a='>'>",
                 vec![Some(0)],
             ),
-            // The footnotes are at the end, in the order of the first references.
+            // Rune moves footnotes to the end in order of first reference.
             (
                 "<details>\n\na[^c]\n\n[^a]: > a\n\n[^b]:\n    <details>\n\n    > b[^a]\n\n\
                  [^c]: > c[^b]\n\n    <details>\n\n[^c]: > d\n\n[^e]: > e\n\n<details>",
@@ -206,13 +203,13 @@ mod tests {
 
     #[test]
     fn a_tag_in_a_footnote_closes_no_element_around_the_footnotes() {
-        // In the file, the end tag of the footnote is in front of the other element.
+        // The footnote's closing tag precedes the body's opening tag in the source.
         let unfinished = "a[^a]\n\n[^a]: b\n\n    </details>\n\n<details><summary>c</summary>\n\nd";
         let new = read(unfinished);
         assert_eq!(new.quotes, [Some(0)]);
         let finished = format!("{unfinished}\n\n</details>");
         assert_eq!(read(&finished).before(&new), [Some(0)]);
-        // An element whose place is not known is not one of the old ones.
+        // A section with an unknown source range cannot match in either direction.
         let unknown = Details::new(unfinished, |_| None);
         assert_eq!(unknown.quotes, [Some(0)]);
         assert_eq!(unknown.before(&new), [None]);
@@ -232,13 +229,13 @@ mod tests {
             (&long[..], &long[..], &[0, 1, 2, 3, 4].map(Some)[..]),
             (&[], &long[..1], &[None]),
             (&long[..1], &[], &[]),
-            // A name that occurs once is enough. So is a text that occurs once.
+            // Either a unique summary or unique source text identifies a section.
             (
                 &long[..],
                 &[("b", "3"), ("c", "2"), ("a", "2"), ("b", "0")],
                 &[Some(4), Some(3), Some(0), None],
             ),
-            // The number of elements with this name between `a` and `c` is the same.
+            // Both versions have two sections named `b` between `a` and `c`.
             (
                 &long[..],
                 &[("a", "1"), ("b", "4"), ("b", "5"), ("c", "1")],
@@ -255,7 +252,7 @@ mod tests {
                 &[("c", "1"), ("b", "4"), ("b", "5"), ("a", "1")],
                 &[Some(3), None, None, Some(0)],
             ),
-            // The second one of two equal elements.
+            // Identical sections match in order only if the count stays the same.
             (
                 &[("b", "1"), ("b", "1")],
                 &[("b", "1"), ("b", "1")],

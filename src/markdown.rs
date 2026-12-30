@@ -35,12 +35,12 @@ use crate::source::{self, Loaded, Location};
 
 /// Rune key for the block list. Short documents have no list.
 const BLOCKS: &str = "vblocks";
-/// Rune keys for the summary and the content of a `<details>` element.
+/// Rune keys for the summary and body of a `<details>` section.
 const SUMMARY: &str = "details-summary";
 const DETAILS: &str = "details-body";
-/// Rune renders a document as a block list only if it has more blocks than this.
+/// Above this block count, Rune uses a virtual list for the document.
 const MOST_WITHOUT_LIST: usize = 32;
-/// Rune renders the rows of a table as a list only if it has more of them than this.
+/// Above this row count, Rune uses a virtual list for the table body.
 const MOST_ROWS_WITHOUT_LIST: usize = 32;
 /// Maximum number of candidate matches to compare per text element.
 const MOST_PLACES: usize = 100;
@@ -69,7 +69,7 @@ pub struct Rendered {
     top: Option<ScrollAnchor>,
     /// Set until the blocks exist again and the view scrolls to `top`.
     returning: bool,
-    /// The `<details>` elements that the user or a link opened or closed.
+    /// Open or closed state of sections that the user toggled or a link opened.
     folds: HashMap<usize, bool>,
     #[cfg(test)]
     gate: Gate,
@@ -88,7 +88,7 @@ struct Held {
 pub enum Target {
     Web,
     File(Location),
-    /// The ID of a heading or footnote in the same document.
+    /// ID of a heading, footnote, or footnote reference in this document.
     Anchor(String),
     /// Ignore other targets because opening them could launch another program.
     Refused,
@@ -128,7 +128,7 @@ impl Rendered {
 
     pub fn set_source(&mut self, source: &str) {
         let old = std::mem::replace(&mut self.preview, html::Preview::new(source));
-        // An element that is not clearly one of the old ones has the state that the file gives.
+        // New or ambiguous sections keep the open or closed state specified in the file.
         let before = self.preview.details.before(&old.details);
         let folds = before.into_iter().enumerate();
         self.folds = folds
@@ -220,9 +220,8 @@ impl Rendered {
         tx.scroll_to_anchor(ScrollAnchor::new(key, block.local_offset));
     }
 
-    /// Put the heading or footnote with this ID, or the block or table row that refers to the
-    /// footnote, at the top of the view, or as near to it as the end of the document allows. Do
-    /// nothing if there is no such ID.
+    /// Scroll the target as close to the top as possible. For a footnote reference, target
+    /// the enclosing block or table row. Ignore unknown IDs.
     pub fn go_to_anchor(&mut self, text: &Text, id: &str, tx: &mut Tx) {
         let blocks = parse_cached_with(self.preview.body(&text.body), dialect());
         let quotes = &self.preview.details.quotes;
@@ -580,18 +579,17 @@ fn dialect() -> Dialect {
         .details(true)
 }
 
-/// A block that a link leads to.
+/// The target of a link within the document.
 #[derive(Debug, PartialEq)]
 struct Found {
-    /// The keys that Rune gives to it and to the blocks around it, such as `b2/i1/b0`.
+    /// Rune key path to the target, such as `b2/i1/b0`.
     at: String,
-    /// The numbers of the `<details>` elements around it.
+    /// Indices of the enclosing `<details>` sections that must open to reveal the target.
     folds: Vec<usize>,
 }
 
-/// Find the first block in document order for which `find` returns something: the keys inside the
-/// block, or an empty string. `quotes` has the number of the `<details>` element for each quote
-/// that is one.
+/// Visit blocks in document order. Stop when `find` returns a key suffix or an empty string
+/// for the block itself. Use `quotes` to distinguish `<details>` sections from block quotes.
 fn find_block(
     blocks: &[Block],
     quotes: &mut impl Iterator<Item = Option<usize>>,
@@ -616,8 +614,7 @@ fn find_block(
                 let mut found = find_block(inner, quotes, find)?;
                 if let Some(fold) = fold {
                     found.folds.push(fold);
-                    // The first block can be the summary, which has another key. Both are at the
-                    // top of the element.
+                    // The summary has its own key. The section starts at the same position.
                     if found.at == "b0" {
                         found.at = format!("b{n}");
                         return Some(found);
@@ -641,11 +638,11 @@ fn find_block(
     })
 }
 
-/// Find the heading that a link with this ID leads to on GitHub.
+/// Find a heading by its GitHub ID.
 fn find_heading(blocks: &[Block], quotes: &[Option<usize>], id: &str) -> Option<Found> {
-    // GitHub also accepts capital letters in a link.
+    // GitHub accepts uppercase letters in heading links.
     let id = id.to_lowercase();
-    // The number added to the last repetition of each ID.
+    // Last numeric suffix used for each ID.
     let mut used: HashMap<String, usize> = HashMap::new();
     find_block(blocks, &mut quotes.iter().copied(), &mut |block| {
         let Block::Heading(_, t) = block else {
@@ -664,7 +661,7 @@ fn find_heading(blocks: &[Block], quotes: &[Option<usize>], id: &str) -> Option<
     })
 }
 
-/// Find the footnote with this ID, or the block or table row that refers to a footnote.
+/// Find a footnote or the block or table row that contains its reference.
 fn find_note(blocks: &[Block], quotes: &[Option<usize>], id: &str) -> Option<Found> {
     let is_note = id.starts_with(gfm::NOTE);
     let reference = match is_note {
@@ -681,7 +678,7 @@ fn find_note(blocks: &[Block], quotes: &[Option<usize>], id: &str) -> Option<Fou
     if !is_note {
         return Some(place);
     }
-    // Rune lists the footnotes in one block at the end.
+    // Rune groups all footnotes in a single list at the end of the document.
     let last = blocks.len().checked_sub(1)?;
     Some(Found {
         at: format!("b{last}/i{}", number?.checked_sub(1)?),
@@ -689,8 +686,7 @@ fn find_note(blocks: &[Block], quotes: &[Option<usize>], id: &str) -> Option<Fou
     })
 }
 
-/// Find a link in a paragraph, heading, or table. Return the key of its row in a table, or an
-/// empty string, and the text of the link.
+/// Return the key suffix and link text. Only table body rows need a suffix.
 fn find_link<'a>(block: &'a Block, link: &str) -> Option<(String, &'a str)> {
     let find = |t: &'a Inline| {
         let (start, end, _) = t.links.iter().find(|l| l.2 == link)?;
@@ -699,7 +695,7 @@ fn find_link<'a>(block: &'a Block, link: &str) -> Option<(String, &'a str)> {
     match block {
         Block::Para(t) | Block::Heading(_, t) => Some((String::new(), find(t)?)),
         Block::Table(table) => {
-            // The table starts with its head.
+            // A link in the header targets the table itself.
             let head = table.head.iter().find_map(find);
             let head = head.map(|text| (String::new(), text));
             head.or_else(|| {
@@ -982,7 +978,7 @@ mod tests {
         }
     }
 
-    /// Pieces of a document that is not finished, with `¦` for `|`.
+    /// Fragments of unfinished Markdown. Use `¦` for a literal `|` within a fragment.
     const PIECES: &str = "<details>|<details>|<details open>|</details>|</details>|<summary>|\
         </summary>|<details\n>|<details/>|<!--|-->|<img src=a alt=\"b\">|<img src='|'>|<p>|</p>|\
         <picture>|</picture>|<source srcset=b>|<pre>|</pre>|<br>|<b>|</b>|[^a]|[^a]|[^b]|![^a]|\
@@ -991,7 +987,7 @@ mod tests {
         \n\n¦ a ¦ b[^a] ¦\n¦ --- ¦ --- ¦\n|# |\n\n## |\n---\n|가|나 다|é|\t|\r\n|*|**|[|]|\
         (|)|](#a)|\\|\\[|\\]|!|&amp;|<|>|\"|'|https://a.example|\u{feff}|\0";
 
-    /// Short documents show that each piece is read the same with and without the others.
+    /// Test each pair in short documents so unrelated syntax cannot hide a missed edit.
     #[test]
     fn all_pairs_of_pieces_have_a_view_that_shows_all_their_text() {
         let mut pieces: Vec<_> = PIECES.split('|').map(|p| p.replace('¦', "|")).collect();
@@ -1019,16 +1015,16 @@ mod tests {
         }
     }
 
-    /// Most documents are not read for changes. That must not make a difference.
+    /// Skipping preprocessing must give the same result as running it.
     fn check_edits(doc: &str, body: &str) {
         assert_eq!(body, html::Preview::changed(doc).body(doc), "{doc:?}");
     }
 
-    /// An editor can save a document at any time, so each text must have a view.
+    /// Editors can save incomplete Markdown at any point. The preview must still render it.
     #[test]
     fn unfinished_documents_have_a_view_that_shows_all_their_text() {
         let pieces: Vec<_> = PIECES.split('|').map(|p| p.replace('¦', "|")).collect();
-        // The same random numbers in each run.
+        // A fixed seed makes failures reproducible.
         let mut state = 1_u64;
         let mut random = |most: usize| {
             state ^= state << 13;
@@ -1041,7 +1037,7 @@ mod tests {
             let count = 1 + random(24);
             let doc = (0..count).map(|_| pieces[random(pieces.len())].as_str());
             let doc: String = doc.collect();
-            // If the test fails, the last document is the one with the problem.
+            // Print the input before parsing so a panic identifies the failing document.
             println!("{doc:?}");
             let preview = html::Preview::new(&doc);
             let body = preview.body(&doc);
@@ -1057,7 +1053,7 @@ mod tests {
             assert!(olds.windows(2).all(|pair| pair[0] < pair[1]));
 
             let blocks = parse_cached_with(body, dialect());
-            // Rune finds the formulas by other rules than the parser.
+            // Rune and the parser can disagree on where a formula starts or ends.
             if !["$", "\\[", "\\("].iter().any(|mark| doc.contains(mark)) {
                 check_view(&doc, body, &blocks, &preview.details.quotes);
             }
@@ -1065,8 +1061,8 @@ mod tests {
         }
     }
 
-    /// The letters of the text and the code blocks, each with the quotes, list items, and
-    /// footnotes around it. Lists and items have numbers, so that two lists are not the same one.
+    /// Record each test letter and code block with its enclosing quotes, lists, and footnotes.
+    /// Number lists and items so the test can detect a move between them.
     fn letters(text: &str) -> Vec<(String, String)> {
         let mut around = Vec::new();
         let mut letters = Vec::new();
@@ -1108,8 +1104,7 @@ mod tests {
         letters
     }
 
-    /// Whether the text of the file is in the same quotes, list items, and footnotes in the view.
-    /// The view can have more text, because it shows HTML as text.
+    /// Test letters and code blocks must keep their order and nesting. HTML can add literal text.
     fn keeps_containers(doc: &str, body: &str) -> bool {
         let mut shown = letters(body).into_iter();
         letters(doc)
@@ -1117,8 +1112,7 @@ mod tests {
             .all(|letter| shown.any(|s| s == letter))
     }
 
-    /// Each group of quotes, lists, and footnotes around an image, with each start of the next
-    /// line.
+    /// Vary the nesting around an image or comment and the markup on the next line.
     #[test]
     fn the_line_behind_an_image_stays_where_it_is() {
         let marks = ["> ", "- ", "1. ", "[^a]: "];
@@ -1170,7 +1164,7 @@ mod tests {
             for (around, next) in around.iter().flat_map(|a| next.map(|n| (a, n))) {
                 for image in images {
                     let doc = format!("{front}{around}{image}\n{next}다\n\n라");
-                    // Without footnotes, two lists around a comment are one list in the view.
+                    // Without footnotes, removing a comment can still merge two lists.
                     if image == "<!-- c -->" && !doc.contains("[^") {
                         continue;
                     }
@@ -1220,7 +1214,7 @@ mod tests {
                 Event::Text(t) | Event::Code(t) => letters(&t),
                 _ => 0,
             });
-            assert!(shown >= written.sum(), "some text is missing");
+            assert!(shown >= written.sum(), "Preview omitted text from {text:?}");
         }
     }
 

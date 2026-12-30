@@ -1,4 +1,4 @@
-//! Test the parts of GitHub Flavored Markdown that the rendered view draws or links.
+//! Test how the preview renders GitHub Flavored Markdown and follows links.
 
 use rune::{ElementInfo, Runtime};
 
@@ -10,7 +10,7 @@ use crate::render::tests::TempDir;
 /// The height of the area above the document.
 const TOP: f32 = 80.0;
 
-/// The elements of the document that are at least partly visible.
+/// Return all fully or partially visible document elements with this role.
 fn shown(rt: &Runtime<App>, role: &str) -> Vec<ElementInfo> {
     let is_shown = |e: &ElementInfo| {
         let [_, y, _, h] = e.rect;
@@ -29,7 +29,7 @@ fn texts(rt: &Runtime<App>, role: &str) -> Vec<String> {
 fn find(rt: &Runtime<App>, role: &str, text: &str) -> ElementInfo {
     let is_it = |e: &ElementInfo| [&e.text, &e.label].into_iter().flatten().any(|t| t == text);
     let found = shown(rt, role).into_iter().find(is_it);
-    found.unwrap_or_else(|| panic!("no {role} {text}: {:?}", texts(rt, role)))
+    found.unwrap_or_else(|| panic!("No {role} matched {text:?} in {:?}", texts(rt, role)))
 }
 
 /// Click the middle of the first visible element with this text.
@@ -50,11 +50,11 @@ fn click_on(rt: &mut Runtime<App>, [x, y, w, h]: [f32; 4]) {
 #[track_caller]
 fn is_at_top(rt: &Runtime<App>, role: &str, text: &str) {
     let y = find(rt, role, text).rect[1];
-    // Rune puts a gap above each block of a long document.
+    // Allow for the gap that Rune adds above each block in long documents.
     assert!((-1.0..60.0).contains(&(y - TOP)), "{text}: {y}");
 }
 
-/// Rune uses a list for more than 32 blocks.
+/// Test both sides of Rune's 32-block threshold for virtual lists.
 const FILLERS: [usize; 2] = [8, 60];
 
 fn filler(paragraphs: usize) -> String {
@@ -71,7 +71,7 @@ fn footnotes_link_to_their_references() {
         );
         let (mut rt, _rx) = open(&dir, &format!("{paragraphs}.md"), &text);
         click(&mut rt, "link", "¹");
-        // The numbers follow the references.
+        // Footnote numbers follow the order of first reference.
         assert_eq!(texts(&rt, "list-marker"), ["1.", "2."], "{paragraphs}");
         let note = "둘째 설명 ↩ ↩²";
         assert!(find(&rt, "text", note).rect[1] < find(&rt, "text", "첫 설명 ↩").rect[1]);
@@ -79,7 +79,7 @@ fn footnotes_link_to_their_references() {
         is_at_top(&rt, "text", "다시¹");
         click(&mut rt, "link", "¹");
         find(&rt, "text", note);
-        // The first one is the link of the first footnote.
+        // The first return link leads to the first occurrence of `[^b]`.
         click(&mut rt, "link", "↩");
         find(&rt, "text", "처음¹");
         go_back_from(&mut rt, "첫 설명 ↩");
@@ -88,8 +88,7 @@ fn footnotes_link_to_their_references() {
     }
 }
 
-/// Go to the end of the document, and click the link that leads back from the footnote with this
-/// text.
+/// Scroll to the footnotes and click the return link for the specified note.
 #[track_caller]
 fn go_back_from(rt: &mut Runtime<App>, note: &str) {
     rt.wheel(400.0, 300.0, -1e6);
@@ -98,7 +97,7 @@ fn go_back_from(rt: &mut Runtime<App>, note: &str) {
     let links = shown(rt, "link").into_iter();
     let back = links.filter(|e| e.text.as_deref() == Some("↩") && e.rect[1] > top - 4.0);
     let back = back.min_by(|a, b| a.rect[1].total_cmp(&b.rect[1]));
-    click_on(rt, back.expect("no link back").rect);
+    click_on(rt, back.expect("Missing footnote return link").rect);
 }
 
 #[test]
@@ -106,7 +105,7 @@ fn footnotes_with_similar_names_lead_to_their_own_references() {
     let dir = TempDir::new("footnote-names");
     for paragraphs in FILLERS {
         let filler = filler(paragraphs);
-        // GitHub gives the same ID to the second reference to `a` and to the reference to `a-2`.
+        // IDs based on labels can collide for the second `[^a]` and the first `[^a-2]`.
         let text = format!(
             "하나[^a]\n\n{filler}둘[^a]\n\n{filler}셋[^a-2]\n\n{filler}[^a]: 첫 설명\n[^a-2]: 둘째 설명\n"
         );
@@ -126,14 +125,14 @@ fn footnotes_with_similar_names_lead_to_their_own_references() {
 #[test]
 fn a_footnote_leads_back_to_the_row_of_a_table() {
     let dir = TempDir::new("footnote-rows");
-    // Rune creates only the visible rows of a table with more than 32.
+    // In tables with more than 32 body rows, Rune creates only the visible rows.
     for (paragraphs, rows) in [(8, 5), (8, 33), (60, 32), (60, 91)] {
         let filler = filler(paragraphs);
         let others: String = (1..rows).map(|n| format!("| {n}행 | 값 |\n")).collect();
         let table = format!("| 이름[^b] | 값 |\n| --- | --- |\n{others}| 끝[^a] | 값 |\n");
         let quoted: String = table.lines().map(|line| format!("> {line}\n")).collect();
         let folded = format!("<details>\n<summary>표</summary>\n\n{table}\n</details>\n");
-        // This one is wider than the view.
+        // Add enough columns to exceed the viewport width.
         let wide = |line: &str| format!("{line}{}\n", " --- |".repeat(20));
         let wide: String = table.lines().map(wide).collect();
         for (name, table) in [
@@ -191,7 +190,7 @@ const DETAILS: &str = "\
 
 ";
 
-/// The names of the `<details>` elements, and whether they are open.
+/// Return the label and open state of each visible `<details>` section.
 fn details(rt: &Runtime<App>) -> Vec<(String, bool)> {
     let buttons = shown(rt, "button").into_iter();
     buttons
@@ -230,7 +229,7 @@ fn details_open_and_close() {
         ];
         assert_eq!(details(&rt), opened);
         assert!(!has(&rt, "열린 글") && has(&rt, "바깥 글") && !has(&rt, "안쪽 글"));
-        // A new version of the file does not close them.
+        // Reloading the file preserves both open and closed states.
         std::fs::write(dir.0.join(&name), format!("새 판\n\n{text}")).unwrap();
         let id = rt.state.here().shown().unwrap().id;
         until(&mut rt, &rx, |s| {
@@ -240,7 +239,7 @@ fn details_open_and_close() {
         assert!(has(&rt, "새 판"));
         assert_eq!(details(&rt), opened);
 
-        // A link to a heading opens everything around it.
+        // Following a heading link opens every enclosing section.
         click(&mut rt, "button", outer);
         assert_eq!(details(&rt)[1], state(outer, false));
         click(&mut rt, "link", "이동");
@@ -253,7 +252,7 @@ fn details_open_and_close() {
     }
 }
 
-/// A `<details>` element with a heading that has the same text as its summary.
+/// Use the section name in both the summary and the heading.
 fn section(name: &str) -> String {
     format!("<details>\n<summary>{name}</summary>\n\n## 제목 {name}\n\n</details>\n\n")
 }
@@ -269,8 +268,8 @@ fn a_link_opens_the_details_around_its_heading() {
         )
     };
     for paragraphs in FILLERS {
-        // Rune moves the footnotes to the end, in the order of the first references. It leaves out
-        // the second footnote with the same name.
+        // Rune displays footnotes at the end in order of first reference. It ignores
+        // duplicate definitions.
         let text = [
             "글[^나]\n\n".to_owned(),
             in_note("다", &section("다")),
@@ -290,7 +289,7 @@ fn a_link_opens_the_details_around_its_heading() {
             rt.update(|s, tx| s.follow(id, &format!("#제목-{}", name.replace(' ', "-")), tx));
             rest(&mut rt);
             find(&rt, "heading", &format!("제목 {name}"));
-            // A version with all the elements on one screen shows that no other one is open.
+            // Fit all sections on one screen to verify that only the target section is open.
             std::fs::write(dir.0.join(&file), names.map(section).concat()).unwrap();
             until(&mut rt, &rx, |s| {
                 s.shown_text(id).unwrap().top_line() == "<details>"
@@ -308,21 +307,21 @@ fn details_stay_open_when_the_file_changes() {
     let part = |name: &str, body: &str| {
         format!("<details>\n<summary>{name}</summary>\n\n{body}\n\n</details>\n\n")
     };
-    // Each case has the old and the new version. An element that the reader opened has `true`.
+    // Each case lists the sections before and after the edit. `true` marks an open section.
     type Parts<'a> = &'a [(&'a str, &'a str, bool)];
     let cases: &[(&str, Parts, Parts)] = &[
         (
-            "a new element in front",
+            "section inserted at the start",
             &[("가", "글", false), ("나", "글", true)],
             &[("새", "글", false), ("가", "글", false), ("나", "글", true)],
         ),
         (
-            "another order, and new text",
+            "sections reordered and text updated",
             &[("가", "글", false), ("나", "글", true)],
             &[("나", "새 글", true), ("가", "새 글", false)],
         ),
         (
-            "a new element with the same name",
+            "new section with the same summary",
             &[("풀이", "1", false), ("풀이", "2", true)],
             &[
                 ("풀이", "0", false),
@@ -331,7 +330,7 @@ fn details_stay_open_when_the_file_changes() {
             ],
         ),
         (
-            "new text between elements with the same name",
+            "middle section edited among three with the same summary",
             &[
                 ("풀이", "1", false),
                 ("풀이", "2", true),
@@ -344,7 +343,7 @@ fn details_stay_open_when_the_file_changes() {
             ],
         ),
         (
-            "it is not clear which element is new",
+            "two sections match the old summary but neither matches the old text",
             &[("풀이", "1", true), ("끝", "글", true)],
             &[
                 ("풀이", "가", false),
@@ -353,7 +352,7 @@ fn details_stay_open_when_the_file_changes() {
             ],
         ),
         (
-            "the open element is gone",
+            "open section removed",
             &[("풀이", "1", false), ("풀이", "2", true)],
             &[("풀이", "0", false), ("풀이", "1", false)],
         ),
@@ -405,7 +404,7 @@ fn an_unfinished_version_of_the_file_keeps_the_details() {
         click(&mut rt, "button", "본문");
         let is_open = [("본문".to_owned(), true)];
         assert_eq!(details(&rt), is_open);
-        // Tags without a partner, in the footnote and in the text around it.
+        // Unmatched tags in the footnote and the document body.
         for (i, unfinished) in [
             format!("    </details>\n\n{open_tag}"),
             format!("{in_note}{open_tag}"),

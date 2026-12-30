@@ -1,18 +1,17 @@
-//! Rewrite the parts of GitHub Flavored Markdown that Rune reads differently, for the rendered
-//! view only.
+//! Adapt GitHub Flavored Markdown syntax for Rune's preview without changing the source.
 use std::collections::HashMap;
 use std::ops::Range;
 
 use rune_markdown::{CodeBlockKind, Event, Options, Tag, TagEnd, normalize_label};
 
-/// Each reference to a footnote has a number. These IDs lead from the reference to its footnote
-/// and back. The IDs on GitHub are not unique: the second reference to `a` and the first one to
-/// `a-2` have the same one. The ID of a heading never has a colon.
+/// Each reference has a unique number for links to the footnote and back. IDs based on labels
+/// can collide for the second reference to `a` and the first to `a-2`. The colon in each prefix
+/// distinguishes these IDs from heading IDs.
 pub(super) const NOTE: &str = "nunjari-footnote:";
 pub(super) const PLACE: &str = "nunjari-reference:";
 
-/// Options that read a document as GitHub and Rune do. With math, a `~` in a formula is no
-/// strikethrough.
+/// Parse GitHub syntax before adapting it for Rune. Enable math so tildes in formulas
+/// cannot trigger strikethrough.
 pub(super) fn options() -> Options {
     let options = [
         Options::ENABLE_STRIKETHROUGH,
@@ -27,10 +26,10 @@ pub(super) fn options() -> Options {
     options.fold(Options::empty(), |all, option| all | option)
 }
 
-/// New text for a part of the source.
+/// Source byte range and replacement text for the preview.
 pub(super) type Edit = (Range<usize>, String);
 
-/// Whether a document can need any of the edits. Most documents do not.
+/// Look for signs that the preview needs Markdown edits.
 pub(super) fn is_needed<'a>(source: &'a str) -> bool {
     let bytes = source.as_bytes();
     let has_single_tilde = || {
@@ -55,12 +54,12 @@ pub(super) fn is_needed<'a>(source: &'a str) -> bool {
     source.contains("[^") || source.contains("$`") || has_single_tilde() || has_number()
 }
 
-/// The line without the marks of the quotes around it.
+/// Strip indentation and block quote markers from the start of a line.
 pub(super) fn without_marks(line: &str) -> &str {
     line.trim_start_matches([' ', '\t', '>'])
 }
 
-/// The length of the number in front of a list item such as `14. text`.
+/// Count the digits in a list marker such as `14.` followed by a space or tab.
 fn number(line: &str) -> Option<usize> {
     let length = line.bytes().take_while(u8::is_ascii_digit).count();
     let rest = line[length..].strip_prefix('.')?;
@@ -68,50 +67,50 @@ fn number(line: &str) -> Option<usize> {
     is_item.then_some(length)
 }
 
-/// Collects the edits while the events of a document pass by.
+/// Collect preview edits from parser events.
 pub(super) struct Reader<'a> {
     source: &'a str,
     edits: Vec<Edit>,
     /// The last event was a line break.
     is_new_line: bool,
-    /// The number of links and images around the current event.
+    /// Nesting depth of links and images.
     links: usize,
     /// The current event is in a code block.
     is_in_code: bool,
     is_in_table: bool,
     references: Vec<Reference>,
     notes: Vec<Note>,
-    /// The footnotes around the current event. One can start in another one.
+    /// Stack of open footnotes, outermost first.
     open: Vec<usize>,
 }
 
 struct Reference {
     span: Range<usize>,
     label: String,
-    /// Rune reads an image, because an exclamation mark is in front.
+    /// A preceding `!` can make Rune parse the reference as an image.
     has_mark: bool,
-    /// The footnote that contains it.
+    /// Index of the enclosing footnote, if any.
     note: Option<usize>,
 }
 
 struct Note {
     label: String,
     last: Last,
-    /// The number of blocks around the current event inside the footnote.
+    /// Block nesting depth within this footnote.
     depth: usize,
-    /// The end of the text in the last code block.
+    /// Byte offset just past the code, before any closing fence.
     code_end: usize,
-    /// The place for the links back to the references, and the text before and after them.
+    /// Insertion offset, prefix, and suffix for links back to the references.
     back: Option<(usize, String, String)>,
 }
 
 /// The last block of a footnote.
 enum Last {
-    /// The end of a paragraph that can have more text.
+    /// End offset of a paragraph that can hold the return links.
     Paragraph(usize),
-    /// Code without a closing fence, and the fence that it needs.
+    /// Closing fence to insert after an unfinished code block.
     Code(String),
-    /// HTML that can go on until the end of the footnote.
+    /// An HTML block that can extend to the end of the footnote.
     Html,
     Other,
 }
@@ -138,7 +137,7 @@ impl<'a> Reader<'a> {
             self.notes[note].read(event, text, span.start);
         }
         match event {
-            // Rune needs two tildes.
+            // Rune requires two tildes for strikethrough.
             Event::Start(Tag::Strikethrough) if !text.starts_with("~~") => {
                 for at in [span.start, span.end - 1] {
                     self.edits.push((at..at + 1, "~~".to_owned()));
@@ -149,19 +148,19 @@ impl<'a> Reader<'a> {
             Event::End(TagEnd::CodeBlock) => self.is_in_code = false,
             Event::Start(Tag::Table(_)) => self.is_in_table = true,
             Event::End(TagEnd::Table) => self.is_in_table = false,
-            // Rune loses the rest of a table cell with `<details>`. Show the tags as text instead.
+            // Escape these tags so Rune keeps the rest of the table cell.
             Event::InlineHtml(tag) if self.is_in_table => {
                 let name = tag.trim_start_matches(['<', '/']);
                 let name = name.split(|c: char| !c.is_ascii_alphanumeric()).next();
                 let is_it = |other| name.is_some_and(|n| n.eq_ignore_ascii_case(other));
                 if is_it("details") || is_it("summary") {
-                    // Replace a character, so that this follows the link of a footnote in front.
+                    // Replace `<` so a footnote link ending at this offset closes first.
                     let at = span.start;
                     self.edits.push((at..at + 1, "\\<".to_owned()));
                 }
             }
             Event::Text(_) if !self.is_in_code => {
-                // Rune starts a list here. GitHub does so only for the number 1.
+                // On GitHub, an ordered list can interrupt a paragraph only if it starts at 1.
                 if is_new_line && let Some(length) = number(&self.source[span.start..]) {
                     let dot = span.start + length;
                     self.edits.push((dot..dot, "\\".to_owned()));
@@ -174,7 +173,7 @@ impl<'a> Reader<'a> {
                     }
                 }
             }
-            // Rune does not know the form with backticks inside the dollar signs.
+            // Rune expects inline math without backticks inside the dollar signs.
             Event::InlineMath(math) => {
                 if let Some(math) = math.strip_prefix('`').and_then(|m| m.strip_suffix('`')) {
                     self.edits
@@ -203,24 +202,24 @@ impl<'a> Reader<'a> {
         }
     }
 
-    /// Find the place for the links back in the footnote at `span`: behind the last paragraph, or
-    /// in a paragraph of their own. `None` if Rune would not read them as links there.
+    /// Choose where to put return links, at the end of the last paragraph or on their own.
+    /// Return `None` if Rune cannot parse links at that position.
     fn place_back(&self, last: &Last, span: &Range<usize>) -> Option<(usize, String, String)> {
         let end = span.start + self.source[span.clone()].trim_end().len();
         let line = self.source[..span.start].rfind('\n').map_or(0, |i| i + 1);
         let marks = &self.source[line..span.start];
-        // Repeat the marks of the quotes around the footnote, and stay in the lists around it.
+        // Preserve block quote markers and list indentation on each inserted line.
         let is_kept = |c: char| c == '>' || c.is_ascii_whitespace();
         let marks: String = marks
             .chars()
             .map(|c| if is_kept(c) { c } else { ' ' })
             .collect();
         let gap = format!("\n{marks}\n{marks}    ");
-        // The next line of the file must not continue the new paragraph.
+        // Keep the next source line out of the paragraph with the return links.
         let after = format!("\n{marks}");
         match last {
             Last::Paragraph(end) => Some((*end, " ".to_owned(), String::new())),
-            // Another footnote starts in front of this one.
+            // A parent footnote starts on the same line.
             _ if self.source[line..span.start].contains('[') => None,
             Last::Code(fence) => Some((end, format!("\n{marks}    {fence}{gap}"), after)),
             Last::Html => None,
@@ -229,7 +228,7 @@ impl<'a> Reader<'a> {
     }
 
     fn refer(&mut self, span: Range<usize>, label: &str, has_mark: bool) {
-        // Rune finds a reference after an escaped mark.
+        // An escaped `!` can produce a second match for the same reference.
         self.references.pop_if(|r| r.span.start == span.start);
         // A link cannot contain another link.
         if self.links == 0
@@ -244,16 +243,16 @@ impl<'a> Reader<'a> {
         }
     }
 
-    /// Return the edits in the order of the source.
+    /// Return edits in source order.
     pub fn finish(mut self) -> Vec<Edit> {
         self.link_notes();
         self.edits.sort_by_key(|(span, _)| (span.start, span.end));
         self.edits
     }
 
-    /// Link each reference to its footnote, and the footnote back to each reference.
+    /// Link each reference to its footnote and back.
     fn link_notes(&mut self) {
-        // The first footnote with a label counts. Rune leaves out the others.
+        // Rune keeps only the first definition of each footnote label.
         let mut shown: HashMap<&str, usize> = HashMap::new();
         for (n, note) in self.notes.iter().enumerate() {
             shown.entry(&note.label).or_insert(n);
@@ -283,7 +282,7 @@ impl<'a> Reader<'a> {
             self.edits
                 .push((span.end..span.end, format!("](#{NOTE}{n})")));
         }
-        // A footnote inside another one can end at the same place. Its links come first.
+        // If nested footnotes end at the same offset, insert the inner links first.
         for (note, back) in self.notes.iter().zip(back).rev() {
             if let Some((end, before, after)) = &note.back
                 && !back.is_empty()
@@ -296,14 +295,13 @@ impl<'a> Reader<'a> {
 }
 
 impl Note {
-    /// Follow the blocks of the footnote. A footnote inside it is not one of them, because Rune
-    /// moves it away.
+    /// Track the last block in this footnote. Rune displays nested footnotes separately.
     fn read(&mut self, event: &Event, text: &str, at: usize) {
         match event {
             Event::Start(Tag::FootnoteDefinition(_)) | Event::End(TagEnd::FootnoteDefinition) => {}
-            // Only the start arrives here for some of these blocks.
+            // The HTML reader can consume the rest of the block after this event.
             Event::Start(Tag::HtmlBlock) => {
-                // The last lines can have only the marks of the quotes around the footnote.
+                // Skip trailing lines that contain only whitespace and block quote markers.
                 let mut lines = text.lines().rev().map(without_marks);
                 let last = lines.find(|line| !line.is_empty());
                 self.last = match last.is_some_and(|line| line.trim_end().ends_with('>')) {
@@ -328,7 +326,7 @@ impl Note {
             }
             Event::End(TagEnd::CodeBlock) => {
                 self.depth -= 1;
-                // Only a closing fence can follow the text.
+                // Look for a closing fence only after the last byte the parser read as code.
                 let rest = text.get(self.code_end.saturating_sub(at)..);
                 let mut lines = rest.unwrap_or_default().lines().map(without_marks);
                 if lines.any(|line| !line.is_empty()) {
@@ -338,7 +336,7 @@ impl Note {
             Event::End(tag) => {
                 self.depth -= 1;
                 let text = text.trim_end();
-                // A formula of its own must stay alone in its paragraph.
+                // Keep return links out of paragraphs that end in display math.
                 let is_formula = text.ends_with("$$") || text.ends_with("\\]");
                 let last = without_marks(text.lines().last().unwrap_or_default());
                 let can_go_on = !is_formula && !is_item_mark(last);
@@ -353,7 +351,7 @@ impl Note {
     }
 }
 
-/// Whether a line has only the mark of a list item. More text behind it would start the item.
+/// Appending a return link after a lone marker can turn the line into a list item.
 fn is_item_mark(line: &str) -> bool {
     let rest = line.trim_start_matches(|c: char| c.is_ascii_digit());
     match rest.len() < line.len() {
@@ -362,9 +360,8 @@ fn is_item_mark(line: &str) -> bool {
     }
 }
 
-/// The events of a document in the order in which Rune shows them: first the text outside the
-/// footnotes, then each footnote. The footnotes are in the order of the first references to them,
-/// and the others follow. If a label has more than one footnote, only the first one is shown.
+/// Yield the body first, then footnotes in order of first reference, as Rune displays them.
+/// Unreferenced footnotes follow in source order. Keep only the first definition of each label.
 pub(super) fn parts_in_shown_order<'a>(
     events: impl Iterator<Item = (Event<'a>, Range<usize>)>,
 ) -> impl Iterator<Item = Vec<(Event<'a>, Range<usize>)>> {
@@ -413,7 +410,7 @@ fn superscript(digit: char) -> char {
         .map_or(digit, |d| SUPERSCRIPTS[d as usize])
 }
 
-/// Read the number that Rune shows for a footnote.
+/// Parse the superscript digits of a footnote reference.
 pub(super) fn note_number(text: &str) -> Option<usize> {
     let digit = |c| SUPERSCRIPTS.iter().position(|&s| s == c);
     let mut digits = text.chars().map(digit).peekable();
@@ -450,7 +447,7 @@ mod tests {
             starts.push((start, format!("<{name}>")));
             ends.push((end, format!("</{name}>")));
         }
-        // The last style to start is the first one to end.
+        // Close nested styles in reverse order.
         ends.reverse();
         let mut marks = ends;
         marks.append(&mut starts);
@@ -487,13 +484,13 @@ mod tests {
         all.collect::<Vec<_>>().join(" / ")
     }
 
-    /// The blocks that the rendered view shows, in a short notation.
+    /// Describe the rendered blocks in a compact format.
     fn shown(source: &str) -> String {
         let preview = Preview::new(source);
         blocks(&parse_cached_with(preview.body(source), dialect()))
     }
 
-    /// Without the spaces and marks that Rune puts around code, and with short IDs.
+    /// Shorten link IDs and strip the spacing and direction markers around inline code.
     fn simple(source: &str) -> String {
         let shown = shown(source).replace(['\u{2066}', '\u{2069}', '\u{202f}'], "");
         shown.replace(NOTE, "note-").replace(PLACE, "ref-")
@@ -521,13 +518,13 @@ mod tests {
             (r"10\~20, 30\~40", "10~20, 30~40"),
             ("~~~\n~가~\n~~~", "code(~가~)"),
             ("$x~y~z$", "<math>$x~y~z$</math>"),
-            // A web address is a link without any marks.
+            // Bare URLs become links.
             (
                 "https://a.example/b, www.b.example.",
                 "<https://a.example/b|https://a.example/b>, <http://www.b.example|www.b.example>.",
             ),
             ("[가][나]\n\n[나]: /b", "</b|가>"),
-            // A list can follow a paragraph directly only if it starts with 1.
+            // An ordered list can interrupt a paragraph only if it starts at 1.
             ("앞\n14. 뒤\n15. 끝", "앞 14. 뒤 15. 끝"),
             ("앞\n1. 하나\n2. 둘", "앞 / list(하나; 둘)"),
             ("앞\n\n14. 하나\n15. 둘", "앞 / list(하나; 둘)"),
@@ -545,7 +542,7 @@ mod tests {
                 "table(가 | 나; a|b | <s>c</s>\nd; e)",
             ),
             ("앞\n| 가 |\n| --- |\n| 나 |", "앞 / table(가; 나)"),
-            // With another number of cells in the second line, it is no table.
+            // A table needs the same number of cells in its header and delimiter row.
             ("| 가 | 나 |\n| --- |\n| 다 |", "| 가 | 나 | | --- | | 다 |"),
             ("> [!TIP]\n> 가\n>\n> 나", "quote(가 / 나)"),
             ("> [!OTHER]\n> 가", "quote([!OTHER] 가)"),
@@ -553,7 +550,7 @@ mod tests {
                 "<details>\n<summary>*가*</summary>\n\n**나**\n\n</details>\n\n다",
                 "quote(<i>가</i> / <b>나</b>) / 다",
             ),
-            // Rune shows no `<details>` in a table cell, so the tags are text.
+            // Show the tags as text to preserve the rest of the cell.
             (
                 "| 가 |\n| --- |\n| 나 <details><summary>다</summary>라</details> `<details>` |",
                 "table(가; 나 <details><summary>다</summary>라</details> <code><details></code>)",
@@ -587,13 +584,13 @@ mod tests {
     #[test]
     fn links_footnotes_as_github_does() {
         check(&[
-            // The numbers follow the references. GitHub does not show the unused footnote.
+            // Number footnotes in order of first reference. GitHub omits the unused footnote.
             (
                 "가[^b] 나[^a] 다[^b]\n\n[^a]: 하나\n[^b]: 둘\n[^c]: 셋",
                 "가<#note-0|¹> 나<#note-1|²> 다<#note-2|¹> / --- / \
                  list(둘 <#ref-0|↩> <#ref-2|↩²>; 하나 <#ref-1|↩>; 셋)",
             ),
-            // The link back is behind the last paragraph.
+            // The return link goes at the end of the last paragraph.
             (
                 "가[^1]\n\n[^1]: 하나\n\n    둘\n",
                 "가<#note-0|¹> / --- / list(하나 / 둘 <#ref-0|↩>)",
@@ -606,7 +603,7 @@ mod tests {
                 "가[^한글.1]\n\n[^한글.1]: 하나",
                 "가<#note-0|¹> / --- / list(하나 <#ref-0|↩>)",
             ),
-            // The second footnote with a name is not shown.
+            // Ignore duplicate definitions and any references inside them.
             (
                 "가[^a]\n\n[^a]: 하나[^b]\n[^a]: 둘[^b]\n[^b]: 셋",
                 "가<#note-0|¹> / --- / list(하나<#note-1|²> <#ref-0|↩>; 셋 <#ref-1|↩>)",
@@ -615,12 +612,12 @@ mod tests {
                 "```\n![^a]\n```\n\n가[^a]\n\n[^a]: 하나",
                 "code(![^a]) / 가<#note-0|¹> / --- / list(하나 <#ref-0|↩>)",
             ),
-            // A comment that is not finished.
+            // Unclosed HTML comment.
             (
                 "가[^a]\n\n> [^a]: <!--\n> ",
                 "가<#note-0|¹> / quote() / --- / list(<!--)",
             ),
-            // The text behind a footnote with an image is not a part of it.
+            // The line after the image belongs to the document body.
             (
                 "가[^a]\n\n[^a]: 하나\n\n[^a]: <img src=a alt=\"나\">\n다",
                 "가<#note-0|¹> / 다 / --- / list(하나 <#ref-0|↩>)",
@@ -629,7 +626,7 @@ mod tests {
                 "가[^a]\n\n[^a]: 하나\n\n[^a]: <img src=a alt=\"나\">\n14. 다",
                 "가<#note-0|¹> / list(다) / --- / list(하나 <#ref-0|↩>)",
             ),
-            // A comment ends a footnote too.
+            // A comment can separate a footnote from the code or list that follows.
             (
                 "가[^a]\n\n[^a]: 하나\n<!-- -->\n    나\n\n다",
                 "가<#note-0|¹> / code(나) / 다 / --- / list(하나 <#ref-0|↩>)",
@@ -646,7 +643,7 @@ mod tests {
                 "가[^a]\n\n[^a]: 하나\n\n- 나\n<!-- -->\n    [^a]: 다",
                 "가<#note-0|¹> / list(나) / code([^a]: 다) / --- / list(하나 <#ref-0|↩>)",
             ),
-            // The end of `<details>` is not text.
+            // Keep the return link outside the collapsible section.
             (
                 "가[^a]\n\n[^a]: <details>\n\n    나\n\n    </details>\n\n다",
                 "가<#note-0|¹> / 다 / --- / list(quote(나) / <#ref-0|↩>)",
@@ -655,7 +652,7 @@ mod tests {
                 "가[^a]\n\n> [^a]: <details>\n>\n>     나\n>\n>     </details>\n>\n\n다",
                 "가<#note-0|¹> / quote() / 다 / --- / list(quote(나) / <#ref-0|↩>)",
             ),
-            // The last line of the code looks like the marks of a quote.
+            // The last line of code looks like a block quote marker.
             (
                 "가[^a]\n\n[^a]:\n        >>> 2 + 2\n        4\n        >>>",
                 "가<#note-0|¹> / --- / list(code(>>> 2 + 2\n4\n>>>) / <#ref-0|↩>)",
@@ -668,22 +665,22 @@ mod tests {
                 "가[^a]\n\n[^a]: ```\n    >>> 2\n    >",
                 "가<#note-0|¹> / --- / list(code(>>> 2\n>) / <#ref-0|↩>)",
             ),
-            // The last line has too many spaces for a closing fence.
+            // The last line is too deeply indented to close the code block.
             (
                 "가[^a]\n\n[^a]: ```\n    나\n        ```",
                 "가<#note-0|¹> / --- / list(code(나\n    ```) / <#ref-0|↩>)",
             ),
-            // The last line is text, and not a list item.
+            // Keep `2)` in the paragraph.
             (
                 "가[^a]\n\n[^a]: 나\n    2)",
                 "가<#note-0|¹> / --- / list(나 2) / <#ref-0|↩>)",
             ),
-            // The next line is another list, and not the next item.
+            // The next line starts a new list outside the footnote.
             (
                 "가[^a]\n\n[^a]: 하나\n\n[^a]: - <img src=a alt=\"나\">\n2. 다\n\n라",
                 "가<#note-0|¹> / list(다) / 라 / --- / list(하나 <#ref-0|↩>)",
             ),
-            // No footnotes.
+            // Undefined references, escaped references, and references in code stay literal.
             ("가[^없음] 나", "가[^없음] 나"),
             (
                 "`[^a]` \\[^a]\n\n[^a]: 하나",
@@ -697,7 +694,7 @@ mod tests {
         for (note, shown) in [
             ("```\n둘\n```", "code(둘)"),
             ("~~~~ a\n둘\n~~~\n~~~~~", "code(둘\n~~~)"),
-            // Without the fence at the end, all that follows would be code.
+            // Close the code block before inserting return links.
             ("```\n둘", "code(둘)"),
             ("하나\n\n    둘", "하나 / code(둘)"),
             ("- 둘\n- 셋", "list(둘; 셋)"),
@@ -736,19 +733,19 @@ mod tests {
             }
         }
         check(&[
-            // The next line is not a part of the new paragraph.
+            // The next line stays outside the paragraph with the return link.
             (
                 "[^a]:\n    ```\n    하나\n    ```\n가[^a]",
                 "가<#note-0|¹> / --- / list(code(하나) / <#ref-0|↩>)",
             ),
-            // The end of the first footnote is also the end of the one inside it.
+            // Both footnotes end at the same offset.
             (
                 "가[^a] 나[^b]\n\n[^a]:\n    ```\n    하나\n    ```\n\n    [^b]: 둘\n",
                 "가<#note-0|¹> 나<#note-1|²> / --- / \
                  list(code(하나) / <#ref-0|↩>; 둘 <#ref-1|↩>)",
             ),
         ]);
-        // The links would not be read as links here, so there are none.
+        // Omit return links where Rune cannot parse them.
         check(&[
             (
                 "가[^a] 나[^b]\n\n[^a]: [^b]: ```\n    하나",
