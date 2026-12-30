@@ -389,6 +389,48 @@ fn details_stay_open_when_the_file_changes() {
 }
 
 #[test]
+fn an_unfinished_version_of_the_file_keeps_the_details() {
+    let dir = TempDir::new("details-unfinished");
+    for paragraphs in FILLERS {
+        let filler = filler(paragraphs);
+        let part = |front: &str, body: &str| {
+            format!("{front}\n\n글[^a]\n\n[^a]: 설명\n\n{body}\n\n{filler}")
+        };
+        let open_tag = "<details>\n<summary>본문</summary>\n\n숨은 글";
+        let in_note = "    <details>\n    <summary>각주</summary>\n\n    각주 글\n\n";
+        let finished = format!("{in_note}    </details>\n\n{open_tag}\n\n</details>");
+        let name = format!("{paragraphs}.md");
+        let (mut rt, rx) = open(&dir, &name, &part("처음", &finished));
+        let id = rt.state.here().shown().unwrap().id;
+        click(&mut rt, "button", "본문");
+        let is_open = [("본문".to_owned(), true)];
+        assert_eq!(details(&rt), is_open);
+        // Tags without a partner, in the footnote and in the text around it.
+        for (i, unfinished) in [
+            format!("    </details>\n\n{open_tag}"),
+            format!("{in_note}{open_tag}"),
+            format!("{in_note}    </details>\n\n    </details>\n\n{open_tag}"),
+            format!("    <details\n\n{open_tag}\n\n</details"),
+        ]
+        .iter()
+        .enumerate()
+        {
+            for (front, body) in [("미완성", unfinished), ("완성", &finished)] {
+                let front = format!("{front} {i}");
+                std::fs::write(dir.0.join(&name), part(&front, body)).unwrap();
+                until(&mut rt, &rx, |s| {
+                    s.shown_text(id).unwrap().top_line() == front
+                });
+                rest(&mut rt);
+                find(&rt, "text", &front);
+                assert_eq!(details(&rt), is_open, "{front}");
+                find(&rt, "text", "숨은 글");
+            }
+        }
+    }
+}
+
+#[test]
 fn alerts_have_a_title_in_a_color_of_the_theme() {
     let dir = TempDir::new("alerts");
     let names = ["Note", "Tip", "Important", "Warning", "Caution"];

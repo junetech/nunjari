@@ -843,6 +843,8 @@ fn decode(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use rune_markdown::{Event, Parser};
+
     use super::*;
 
     #[test]
@@ -978,6 +980,93 @@ mod tests {
         ] {
             assert_eq!(key_of(&body, id).as_deref(), key, "{id}");
         }
+    }
+
+    /// Pieces of a document that is not finished, with `¦` for `|`.
+    const PIECES: &str = "<details>|<details>|<details open>|</details>|</details>|<summary>|\
+        </summary>|<details\n>|<details/>|<!--|-->|<img src=a alt=\"b\">|<img src='|'>|<p>|</p>|\
+        <picture>|</picture>|<source srcset=b>|<pre>|</pre>|<br>|<b>|</b>|[^a]|[^a]|[^b]|![^a]|\
+        [^a-2]|\\[^a]|[^a]: |\n[^a]: |\n[^a]:|\n[^b]: |\n[^a-2]: |\n    |\n    |\n\n    |\n\n    |\n|\
+        \n\n|> |\n> |- |\n- |\n  |1. |\n14. |```|\n```\n|\n    ```\n|~~~|~|~~|$|$$|$`|`$|`|``|\
+        \n\n¦ a ¦ b[^a] ¦\n¦ --- ¦ --- ¦\n|# |\n\n## |\n---\n|가|나 다|é|\t|\r\n|*|**|[|]|\
+        (|)|](#a)|\\|\\[|\\]|!|&amp;|<|>|\"|'|https://a.example|\u{feff}|\0";
+
+    /// An editor can save a document at any time, so each text must have a view.
+    #[test]
+    fn unfinished_documents_have_a_view_that_shows_all_their_text() {
+        let pieces: Vec<_> = PIECES.split('|').map(|p| p.replace('¦', "|")).collect();
+        // The same random numbers in each run.
+        let mut state = 1_u64;
+        let mut random = |most: usize| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state % most as u64) as usize
+        };
+        let mut old = html::Preview::default();
+        for _ in 0..5000 {
+            let count = 1 + random(24);
+            let doc = (0..count).map(|_| pieces[random(pieces.len())].as_str());
+            let doc: String = doc.collect();
+            // If the test fails, the last document is the one with the problem.
+            println!("{doc:?}");
+            let preview = html::Preview::new(&doc);
+            let body = preview.body(&doc);
+            let places = (0..=body.len()).filter(|&at| body.is_char_boundary(at));
+            let places: Vec<_> = places.map(|at| preview.original(at)).collect();
+            assert!(places.is_sorted() && places.iter().all(|&at| doc.is_char_boundary(at)));
+
+            let before = preview.details.before(&old.details);
+            let mut olds: Vec<_> = before.iter().flatten().collect();
+            olds.sort_unstable();
+            assert!(olds.windows(2).all(|pair| pair[0] < pair[1]));
+
+            let blocks = parse_cached_with(body, dialect());
+            // Rune finds the formulas by other rules than the parser.
+            if !["$", "\\[", "\\("].iter().any(|mark| doc.contains(mark)) {
+                check_view(body, &blocks, &preview.details.quotes);
+            }
+            old = preview;
+        }
+    }
+
+    fn check_view(body: &str, blocks: &[Block], quotes: &[Option<usize>]) {
+        let mut count = 0;
+        let mut links = Vec::new();
+        find_block(blocks, &mut std::iter::empty(), &mut |block| {
+            count += usize::from(matches!(block, Block::Quote(_)));
+            let texts: Vec<&Inline> = match block {
+                Block::Para(t) | Block::Heading(_, t) => vec![t],
+                Block::Table(t) => t.head.iter().chain(t.rows.iter().flatten()).collect(),
+                _ => Vec::new(),
+            };
+            links.extend(
+                texts
+                    .into_iter()
+                    .flat_map(|t| &t.links)
+                    .map(|l| l.2.clone()),
+            );
+            None
+        });
+        assert!(quotes.is_empty() || quotes.len() == count);
+        for link in links {
+            let id = link.trim_start_matches('#');
+            if id.starts_with(gfm::NOTE) || id.starts_with(gfm::PLACE) {
+                assert!(find_note(blocks, quotes, id).is_some(), "{link}");
+            }
+        }
+
+        let letters = |t: &str| t.chars().filter(|c| "가나다é".contains(*c)).count();
+        let mut leaves = Vec::new();
+        add_leaves(blocks, "", &mut leaves);
+        let shown: usize = leaves.iter().map(|leaf| letters(leaf.text)).sum();
+        let events = Parser::new_ext(body, gfm::options()).into_offset_iter();
+        let events = gfm::parts_in_shown_order(events).flatten();
+        let written = events.map(|(event, _)| match event {
+            Event::Text(t) | Event::Code(t) => letters(&t),
+            _ => 0,
+        });
+        assert!(shown >= written.sum(), "some text is missing");
     }
 
     #[test]

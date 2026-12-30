@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::Range;
 
-use rune_markdown::{Event, Parser, Tag};
+use rune_markdown::{Event, Options, Parser, Tag};
 
 use super::gfm;
 
@@ -21,65 +21,71 @@ pub(super) struct Details {
 struct Section {
     /// The text of the `<summary>` element.
     name: String,
-    /// The hash of the source.
-    text: u64,
+    /// The hash of the source. `None` if its place in the file is not known.
+    text: Option<u64>,
 }
 
 impl Details {
     /// Read the text that Rune reads. `source` returns the part of the file for a range of it.
-    pub fn new<'a>(body: &str, source: impl Fn(Range<usize>) -> &'a str) -> Self {
+    pub fn new<'a>(body: &str, source: impl Fn(Range<usize>) -> Option<&'a str>) -> Self {
         let mut details = Details::default();
-        // The numbers of the elements that are not closed yet, and where they start.
-        let mut open: Vec<(usize, usize)> = Vec::new();
-        let mut end = 0;
-        // The element with an open `<summary>`.
-        let mut named = None;
         let hash = |range| {
             let mut hasher = DefaultHasher::new();
-            source(range).hash(&mut hasher);
-            hasher.finish()
+            source(range)?.hash(&mut hasher);
+            Some(hasher.finish())
         };
-        let events = Parser::new_ext(body, gfm::options()).into_offset_iter();
-        for (event, span) in gfm::in_shown_order(events) {
-            end = span.end;
-            match event {
-                Event::Start(Tag::BlockQuote(_)) => details.quotes.push(None),
-                Event::Text(text) | Event::Code(text) => details.add_name(named, &text),
-                Event::Html(html) | Event::InlineHtml(html) => {
-                    let mut from = 0;
-                    for tag in tags(&html) {
-                        details.add_name(named, &html[from..tag.start]);
-                        from = tag.end;
-                        let tag = html[tag.start + 1..tag.end - 1].trim();
-                        let name = tag.split_ascii_whitespace().next().unwrap_or_default();
-                        match name.to_ascii_lowercase().as_str() {
-                            // Rune ignores an empty element.
-                            _ if tag.ends_with('/') => {}
-                            "details" => {
-                                let n = details.sections.len();
-                                details.quotes.push(Some(n));
-                                details.sections.push(Section::default());
-                                open.push((n, span.start));
-                                named = None;
-                            }
-                            "summary" => named = open.last().map(|(n, _)| *n),
-                            "/summary" => named = None,
-                            "/details" => {
-                                if let Some((n, start)) = open.pop() {
-                                    details.sections[n].text = hash(start..end);
+        // Rune finds the formulas by other rules, and it reads a tag between dollar signs.
+        let options = gfm::options() - Options::ENABLE_MATH;
+        let events = Parser::new_ext(body, options).into_offset_iter();
+        // As in Rune, an element ends at the latest where the footnote or the text around the
+        // footnotes ends. A tag in another part does not close it.
+        for part in gfm::parts_in_shown_order(events) {
+            // The numbers of the elements that are not closed yet, and where they start.
+            let mut open: Vec<(usize, usize)> = Vec::new();
+            let mut end = 0;
+            // The element with an open `<summary>`.
+            let mut named = None;
+            for (event, span) in part {
+                end = span.end;
+                match event {
+                    Event::Start(Tag::BlockQuote(_)) => details.quotes.push(None),
+                    Event::Text(text) | Event::Code(text) => details.add_name(named, &text),
+                    Event::Html(html) | Event::InlineHtml(html) => {
+                        let mut from = 0;
+                        for tag in tags(&html) {
+                            details.add_name(named, &html[from..tag.start]);
+                            from = tag.end;
+                            let tag = html[tag.start + 1..tag.end - 1].trim();
+                            let name = tag.split_ascii_whitespace().next().unwrap_or_default();
+                            match name.to_ascii_lowercase().as_str() {
+                                // Rune ignores an empty element.
+                                _ if tag.ends_with('/') => {}
+                                "details" => {
+                                    let n = details.sections.len();
+                                    details.quotes.push(Some(n));
+                                    details.sections.push(Section::default());
+                                    open.push((n, span.start));
+                                    named = None;
                                 }
-                                named = None;
+                                "summary" => named = open.last().map(|(n, _)| *n),
+                                "/summary" => named = None,
+                                "/details" => {
+                                    if let Some((n, start)) = open.pop() {
+                                        details.sections[n].text = hash(start..end);
+                                    }
+                                    named = None;
+                                }
+                                _ => {}
                             }
-                            _ => {}
                         }
+                        details.add_name(named, &html[from..]);
                     }
-                    details.add_name(named, &html[from..]);
+                    _ => {}
                 }
-                _ => {}
             }
-        }
-        for (n, start) in open {
-            details.sections[n].text = hash(start.min(end)..end);
+            for (n, start) in open {
+                details.sections[n].text = hash(start..end);
+            }
         }
         details
     }
@@ -92,10 +98,11 @@ impl Details {
 
     /// For each element, the number that it had in the old version. `None` if it is new, or if it
     /// is not clear which one it was.
-    pub fn before(&self, old: &Details) -> Vec<Option<usize>> {
+    pub fn before<'a>(&'a self, old: &'a Details) -> Vec<Option<usize>> {
         let mut before = vec![None; self.sections.len()];
         let all = (0..old.sections.len(), 0..self.sections.len());
-        self.pair(old, all.clone(), 1, |s| s.name.as_str(), &mut before);
+        let name = |s: &'a Section| s.text.and(Some(s.name.as_str()));
+        self.pair(old, all.clone(), 1, name, &mut before);
         self.pair(old, all.clone(), 1, |s| s.text, &mut before);
         // Elements with the same name are clear too, if there are as many of them as before
         // between the same two neighbors.
@@ -111,7 +118,7 @@ impl Details {
             let between = old_from..neighbor;
             if from < n && !between.clone().any(|o| clear.contains(&Some(o))) {
                 let between = (between, from..n);
-                self.pair(old, between, usize::MAX, |s| s.name.as_str(), &mut before);
+                self.pair(old, between, usize::MAX, name, &mut before);
             }
             (old_from, from) = (neighbor + 1, n + 1);
         }
@@ -119,22 +126,23 @@ impl Details {
     }
 
     /// Pair the old and new elements that have the same key, in their order, if there are equally
-    /// many of them and not more than `most`.
+    /// many of them and not more than `most`. An element without a key has no pair.
     fn pair<'a, K: Eq + Hash>(
         &'a self,
         old: &'a Details,
         (olds, news): (Range<usize>, Range<usize>),
         most: usize,
-        key: impl Fn(&'a Section) -> K,
+        key: impl Fn(&'a Section) -> Option<K>,
         before: &mut [Option<usize>],
     ) {
         let mut same: HashMap<K, [Vec<usize>; 2]> = HashMap::new();
-        for n in olds {
-            same.entry(key(&old.sections[n])).or_default()[0].push(n);
-        }
-        for n in news {
-            same.entry(key(&self.sections[n])).or_default()[1].push(n);
-        }
+        let mut add = |side: usize, n: usize, key: Option<K>| {
+            if let Some(key) = key {
+                same.entry(key).or_default()[side].push(n);
+            }
+        };
+        olds.for_each(|n| add(0, n, key(&old.sections[n])));
+        news.for_each(|n| add(1, n, key(&self.sections[n])));
         for [olds, news] in same.into_values() {
             if olds.len() == news.len() && olds.len() <= most {
                 for (o, n) in olds.into_iter().zip(news) {
@@ -169,7 +177,7 @@ mod tests {
     use super::*;
 
     fn read(source: &str) -> Details {
-        Details::new(source, |range| &source[range])
+        Details::new(source, |range| source.get(range))
     }
 
     #[test]
@@ -194,6 +202,21 @@ mod tests {
         ] {
             assert_eq!(read(doc).quotes, expected, "{doc}");
         }
+    }
+
+    #[test]
+    fn a_tag_in_a_footnote_closes_no_element_around_the_footnotes() {
+        // In the file, the end tag of the footnote is in front of the other element.
+        let unfinished = "a[^a]\n\n[^a]: b\n\n    </details>\n\n<details><summary>c</summary>\n\nd";
+        let new = read(unfinished);
+        assert_eq!(new.quotes, [Some(0)]);
+        let finished = format!("{unfinished}\n\n</details>");
+        assert_eq!(read(&finished).before(&new), [Some(0)]);
+        // An element whose place is not known is not one of the old ones.
+        let unknown = Details::new(unfinished, |_| None);
+        assert_eq!(unknown.quotes, [Some(0)]);
+        assert_eq!(unknown.before(&new), [None]);
+        assert_eq!(new.before(&unknown), [None]);
     }
 
     #[test]

@@ -43,14 +43,15 @@ impl Preview {
                 names.iter().any(starts)
             })
         };
+        let has_details = has(&["details"]);
         // Most documents need neither a second parse nor a copy of the source.
-        let mut preview = match has(&["!--", "img"]) || gfm::is_needed(source) {
+        let mut preview = match has_details || has(&["!--", "img"]) || gfm::is_needed(source) {
             true => Self::changed(source),
             false => Self::default(),
         };
-        if has(&["details"]) {
+        if has_details {
             preview.details = Details::new(preview.body(source), |range| {
-                &source[preview.original(range.start)..preview.original(range.end)]
+                source.get(preview.original(range.start)..preview.original(range.end))
             });
         }
         preview

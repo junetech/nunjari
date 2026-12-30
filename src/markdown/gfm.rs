@@ -69,6 +69,9 @@ pub(super) struct Reader<'a> {
     is_new_line: bool,
     /// The number of links and images around the current event.
     links: usize,
+    /// The current event is in a code block.
+    is_in_code: bool,
+    is_in_table: bool,
     references: Vec<Reference>,
     notes: Vec<Note>,
     /// The footnotes around the current event. One can start in another one.
@@ -111,6 +114,8 @@ impl<'a> Reader<'a> {
             edits: Vec::new(),
             is_new_line: false,
             links: 0,
+            is_in_code: false,
+            is_in_table: false,
             references: Vec::new(),
             notes: Vec::new(),
             open: Vec::new(),
@@ -131,7 +136,22 @@ impl<'a> Reader<'a> {
                 }
             }
             Event::SoftBreak | Event::HardBreak => self.is_new_line = true,
-            Event::Text(_) => {
+            Event::Start(Tag::CodeBlock(_)) => self.is_in_code = true,
+            Event::End(TagEnd::CodeBlock) => self.is_in_code = false,
+            Event::Start(Tag::Table(_)) => self.is_in_table = true,
+            Event::End(TagEnd::Table) => self.is_in_table = false,
+            // Rune loses the rest of a table cell with `<details>`. Show the tags as text instead.
+            Event::InlineHtml(tag) if self.is_in_table => {
+                let name = tag.trim_start_matches(['<', '/']);
+                let name = name.split(|c: char| !c.is_ascii_alphanumeric()).next();
+                let is_it = |other| name.is_some_and(|n| n.eq_ignore_ascii_case(other));
+                if is_it("details") || is_it("summary") {
+                    // Replace a character, so that this follows the link of a footnote in front.
+                    let at = span.start;
+                    self.edits.push((at..at + 1, "\\<".to_owned()));
+                }
+            }
+            Event::Text(_) if !self.is_in_code => {
                 // Rune starts a list here. GitHub does so only for the number 1.
                 if is_new_line && let Some(length) = number(&self.source[span.start..]) {
                     let dot = span.start + length;
@@ -312,13 +332,12 @@ fn open_fence(code: &str) -> Option<String> {
     (!is_closed).then_some(fence)
 }
 
-/// The events of a document in the order in which Rune shows them. The footnotes are at the end,
-/// in the order of the first references to them, and the others follow. If a label has more than
-/// one footnote, only the first one is shown.
-pub(super) fn in_shown_order<'a>(
+/// The events of a document in the order in which Rune shows them: first the text outside the
+/// footnotes, then each footnote. The footnotes are in the order of the first references to them,
+/// and the others follow. If a label has more than one footnote, only the first one is shown.
+pub(super) fn parts_in_shown_order<'a>(
     events: impl Iterator<Item = (Event<'a>, Range<usize>)>,
-) -> impl Iterator<Item = (Event<'a>, Range<usize>)> {
-    // The text outside the footnotes, and each footnote.
+) -> impl Iterator<Item = Vec<(Event<'a>, Range<usize>)>> {
     let mut parts = vec![Vec::new()];
     let mut notes: HashMap<String, usize> = HashMap::new();
     let mut open = vec![0];
@@ -353,7 +372,7 @@ pub(super) fn in_shown_order<'a>(
     others.sort_unstable();
     order.append(&mut others);
     let shown = order.into_iter();
-    shown.flat_map(move |part| std::mem::take(&mut parts[part]))
+    shown.map(move |part| std::mem::take(&mut parts[part]))
 }
 
 const SUPERSCRIPTS: [char; 10] = ['⁰', '¹', '²', '³', '⁴', '⁵', '⁶', '⁷', '⁸', '⁹'];
@@ -504,6 +523,15 @@ mod tests {
                 "<details>\n<summary>*가*</summary>\n\n**나**\n\n</details>\n\n다",
                 "quote(<i>가</i> / <b>나</b>) / 다",
             ),
+            // Rune shows no `<details>` in a table cell, so the tags are text.
+            (
+                "| 가 |\n| --- |\n| 나 <details><summary>다</summary>라</details> `<details>` |",
+                "table(가; 나 <details><summary>다</summary>라</details> <code><details></code>)",
+            ),
+            (
+                "| 가 |\n| --- |\n| 나[^a]<details>다</details> |\n\n[^a]: 라",
+                "table(가; 나<#note-0|¹><details>다</details>) / --- / list(라 <#ref-0|↩>)",
+            ),
             ("$`a_1 + b`$ $c$", "<math>$a_1 + b$</math> <math>$c$</math>"),
             ("```math\na^2\n```", "code(a^2)"),
             ("`` $`a`$ ``", "<code>$`a`$</code>"),
@@ -536,6 +564,10 @@ mod tests {
             (
                 "가[^a]\n\n[^a]: 하나[^b]\n[^a]: 둘[^b]\n[^b]: 셋",
                 "가<#note-0|¹> / --- / list(하나<#note-1|²> <#ref-0|↩>; 셋 <#ref-1|↩>)",
+            ),
+            (
+                "```\n![^a]\n```\n\n가[^a]\n\n[^a]: 하나",
+                "code(![^a]) / 가<#note-0|¹> / --- / list(하나 <#ref-0|↩>)",
             ),
             // No footnotes.
             ("가[^없음] 나", "가[^없음] 나"),
