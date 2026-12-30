@@ -60,17 +60,6 @@ pub(super) fn without_marks(line: &str) -> &str {
     line.trim_start_matches([' ', '\t', '>'])
 }
 
-/// The text without the empty lines at its end. They can have the marks of the quotes around it.
-pub(super) fn without_empty_lines(text: &str) -> &str {
-    let mut text = text.trim_end();
-    while let Some((rest, last)) = text.rsplit_once('\n')
-        && without_marks(last).is_empty()
-    {
-        text = rest.trim_end();
-    }
-    text
-}
-
 /// The length of the number in front of a list item such as `14. text`.
 fn number(line: &str) -> Option<usize> {
     let length = line.bytes().take_while(u8::is_ascii_digit).count();
@@ -110,6 +99,8 @@ struct Note {
     last: Last,
     /// The number of blocks around the current event inside the footnote.
     depth: usize,
+    /// The end of the text in the last code block.
+    code_end: usize,
     /// The place for the links back to the references, and the text before and after them.
     back: Option<(usize, String, String)>,
 }
@@ -199,6 +190,7 @@ impl<'a> Reader<'a> {
                     label: normalize_label(label).unwrap_or_default(),
                     last: Last::Other,
                     depth: 0,
+                    code_end: 0,
                     back: None,
                 });
             }
@@ -214,7 +206,7 @@ impl<'a> Reader<'a> {
     /// Find the place for the links back in the footnote at `span`: behind the last paragraph, or
     /// in a paragraph of their own. `None` if Rune would not read them as links there.
     fn place_back(&self, last: &Last, span: &Range<usize>) -> Option<(usize, String, String)> {
-        let end = span.start + without_empty_lines(&self.source[span.clone()]).len();
+        let end = span.start + self.source[span.clone()].trim_end().len();
         let line = self.source[..span.start].rfind('\n').map_or(0, |i| i + 1);
         let marks = &self.source[line..span.start];
         // Repeat the marks of the quotes around the footnote, and stay in the lists around it.
@@ -311,7 +303,10 @@ impl Note {
             Event::Start(Tag::FootnoteDefinition(_)) | Event::End(TagEnd::FootnoteDefinition) => {}
             // Only the start arrives here for some of these blocks.
             Event::Start(Tag::HtmlBlock) => {
-                self.last = match without_empty_lines(text).ends_with('>') {
+                // The last lines can have only the marks of the quotes around the footnote.
+                let mut lines = text.lines().rev().map(without_marks);
+                let last = lines.find(|line| !line.is_empty());
+                self.last = match last.is_some_and(|line| line.trim_end().ends_with('>')) {
                     true => Last::Other,
                     false => Last::Html,
                 };
@@ -319,20 +314,38 @@ impl Note {
             Event::End(TagEnd::HtmlBlock) => {}
             Event::Start(tag) => {
                 let is_fenced = matches!(tag, Tag::CodeBlock(CodeBlockKind::Fenced(_)));
-                let fence = open_fence(text).filter(|_| is_fenced && self.depth == 0);
-                self.last = fence.map_or(Last::Other, Last::Code);
+                self.last = Last::Other;
+                if is_fenced && self.depth == 0 {
+                    let mark = text.chars().next();
+                    let fence = text.chars().take_while(|&c| Some(c) == mark).collect();
+                    self.last = Last::Code(fence);
+                    self.code_end = at + text.lines().next().unwrap_or_default().len();
+                }
                 self.depth += 1;
+            }
+            Event::Text(_) if matches!(self.last, Last::Code(_)) => {
+                self.code_end = at + text.len();
+            }
+            Event::End(TagEnd::CodeBlock) => {
+                self.depth -= 1;
+                // Only a closing fence can follow the text.
+                let rest = text.get(self.code_end.saturating_sub(at)..);
+                let mut lines = rest.unwrap_or_default().lines().map(without_marks);
+                if lines.any(|line| !line.is_empty()) {
+                    self.last = Last::Other;
+                }
             }
             Event::End(tag) => {
                 self.depth -= 1;
                 let text = text.trim_end();
                 // A formula of its own must stay alone in its paragraph.
                 let is_formula = text.ends_with("$$") || text.ends_with("\\]");
-                if *tag == TagEnd::Paragraph && self.depth == 0 && !is_formula {
-                    self.last = Last::Paragraph(at + text.len());
-                } else if *tag != TagEnd::CodeBlock {
-                    self.last = Last::Other;
-                }
+                let last = without_marks(text.lines().last().unwrap_or_default());
+                let can_go_on = !is_formula && !is_item_mark(last);
+                self.last = match *tag == TagEnd::Paragraph && self.depth == 0 && can_go_on {
+                    true => Last::Paragraph(at + text.len()),
+                    false => Last::Other,
+                };
             }
             Event::Rule => self.last = Last::Other,
             _ => {}
@@ -340,14 +353,13 @@ impl Note {
     }
 }
 
-/// The fence that closes this code, if it has none.
-fn open_fence(code: &str) -> Option<String> {
-    let mark = code.chars().next()?;
-    let fence: String = code.chars().take_while(|&c| c == mark).collect();
-    let last = code.trim_end().lines().skip(1).last().unwrap_or_default();
-    let last = last.trim_start_matches([' ', '\t', '>']);
-    let is_closed = last.starts_with(&fence) && last.chars().all(|c| c == mark);
-    (!is_closed).then_some(fence)
+/// Whether a line has only the mark of a list item. More text behind it would start the item.
+fn is_item_mark(line: &str) -> bool {
+    let rest = line.trim_start_matches(|c: char| c.is_ascii_digit());
+    match rest.len() < line.len() {
+        true => matches!(rest, "." | ")"),
+        false => matches!(rest, "-" | "+" | "*"),
+    }
 }
 
 /// The events of a document in the order in which Rune shows them: first the text outside the
@@ -642,6 +654,29 @@ mod tests {
             (
                 "가[^a]\n\n> [^a]: <details>\n>\n>     나\n>\n>     </details>\n>\n\n다",
                 "가<#note-0|¹> / quote() / 다 / --- / list(quote(나) / <#ref-0|↩>)",
+            ),
+            // The last line of the code looks like the marks of a quote.
+            (
+                "가[^a]\n\n[^a]:\n        >>> 2 + 2\n        4\n        >>>",
+                "가<#note-0|¹> / --- / list(code(>>> 2 + 2\n4\n>>>) / <#ref-0|↩>)",
+            ),
+            (
+                "가[^a]\n\n> [^a]:\n>         >>> 2\n>         >\n>\n\n나",
+                "가<#note-0|¹> / quote() / 나 / --- / list(code(>>> 2\n>) / <#ref-0|↩>)",
+            ),
+            (
+                "가[^a]\n\n[^a]: ```\n    >>> 2\n    >",
+                "가<#note-0|¹> / --- / list(code(>>> 2\n>) / <#ref-0|↩>)",
+            ),
+            // The last line has too many spaces for a closing fence.
+            (
+                "가[^a]\n\n[^a]: ```\n    나\n        ```",
+                "가<#note-0|¹> / --- / list(code(나\n    ```) / <#ref-0|↩>)",
+            ),
+            // The last line is text, and not a list item.
+            (
+                "가[^a]\n\n[^a]: 나\n    2)",
+                "가<#note-0|¹> / --- / list(나 2) / <#ref-0|↩>)",
             ),
             // The next line is another list, and not the next item.
             (

@@ -1008,6 +1008,8 @@ mod tests {
                 format!("> 1. 가{a}나{b}다"),
                 format!("é[^a]\n\n[^a]: 가\n\n[^a]: {a}나{b}\n다"),
                 format!("é[^a]\n\n> [^a]: {a}{b}\n> "),
+                format!("é[^a]\n\n[^a]:\n        가{a}\n        {b}\n\n다"),
+                format!("é[^a]\n\n[^a]: ```\n    가{a}\n    {b}"),
             ] {
                 let preview = html::Preview::new(&doc);
                 let body = preview.body(&doc);
@@ -1063,11 +1065,12 @@ mod tests {
         }
     }
 
-    /// The letters of the text, each with the quotes, list items, and footnotes around it. Lists
-    /// and items have numbers, so that two lists are not the same one.
-    fn letters(text: &str) -> Vec<(char, String)> {
+    /// The letters of the text and the code blocks, each with the quotes, list items, and
+    /// footnotes around it. Lists and items have numbers, so that two lists are not the same one.
+    fn letters(text: &str) -> Vec<(String, String)> {
         let mut around = Vec::new();
         let mut letters = Vec::new();
+        let mut code: Option<String> = None;
         let (mut lists, mut items) = (0, 0);
         for (event, _) in Parser::new_ext(text, gfm::options()).into_offset_iter() {
             match event {
@@ -1089,9 +1092,15 @@ mod tests {
                 ) => {
                     around.pop();
                 }
+                Event::Start(Tag::CodeBlock(_)) => code = Some(String::new()),
+                Event::End(TagEnd::CodeBlock) => {
+                    let code = code.take().unwrap_or_default();
+                    letters.push((format!("code {}", code.trim_end()), around.join(" ")));
+                }
+                Event::Text(t) if let Some(code) = &mut code => code.push_str(&t),
                 Event::Text(t) | Event::Code(t) => {
                     let found = t.chars().filter(|c| "가나다라é".contains(*c));
-                    letters.extend(found.map(|c| (c, around.join(" "))));
+                    letters.extend(found.map(|c| (c.to_string(), around.join(" "))));
                 }
                 _ => {}
             }

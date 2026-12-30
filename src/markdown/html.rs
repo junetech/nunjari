@@ -84,8 +84,8 @@ impl Preview {
                 writer.change(span.end, change);
             }
             // The last picture can end in this block. The links of a footnote can follow it.
-            let end = gfm::without_empty_lines(&source[block.span.clone()]).len();
-            let end = block.span.start + end;
+            let last = block.lines.last().unwrap_or(&block.span);
+            let end = last.start + source[last.clone()].trim_end().len();
             if writer.from < block.span.end
                 && (writer.from > block.span.start
                     || changes.peek().is_some_and(|c| c.0.start < end))
