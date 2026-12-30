@@ -81,12 +81,10 @@ impl Preview {
                 writer.copy(span.start);
                 writer.change(span.end, change);
             }
-            // A picture can end inside this block. Leave any trailing return links outside it.
-            let last = block.lines.last().unwrap_or(&block.span);
-            let end = last.start + source[last.clone()].trim_end().len();
+            // A picture can end inside this block.
             if writer.from < block.span.end
                 && (writer.from > block.span.start
-                    || changes.peek().is_some_and(|c| c.0.start < end))
+                    || changes.peek().is_some_and(|c| c.0.start < block.span.end))
             {
                 writer.block(block, &mut changes);
             }
@@ -412,7 +410,7 @@ struct Parts {
 /// escaped text, code spans, and fenced code. Parse raw HTML blocks separately to find
 /// individual tags.
 fn read(source: &str) -> Parts {
-    let mut reader = gfm::Reader::new(source);
+    let mut reader = gfm::Reader::default();
     let mut tags = Vec::new();
     let mut blocks: Vec<Block> = Vec::new();
     let mut is_behind_block = false;

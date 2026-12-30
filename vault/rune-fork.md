@@ -11,25 +11,26 @@ Nunjari는 [Rune 원본](https://github.com/anomalyco/rune)의 `dev`를 수정�
 | 구분 | 커밋 또는 태그 |
 | --- | --- |
 | 원본 기준 커밋 | [`0c0db417a7116d16287d5206efd3328509090cb4`](https://github.com/anomalyco/rune/commit/0c0db417a7116d16287d5206efd3328509090cb4) |
-| Nunjari에서 사용하는 커밋 | [`0b0737ab1cd52c5a7fcde6d9dc4f9b4e104b08be`](https://github.com/junetech/rune/commit/0b0737ab1cd52c5a7fcde6d9dc4f9b4e104b08be) |
-| 포크의 브랜치 | `feat/markdown-dialect-options` |
-| 보존 태그 | [`nunjari-0b0737ab1`](https://github.com/junetech/rune/tree/nunjari-0b0737ab1) |
-| 이전 보존 태그 | [`nunjari-fc4f42d7c`](https://github.com/junetech/rune/tree/nunjari-fc4f42d7c), [`nunjari-314f9991f`](https://github.com/junetech/rune/tree/nunjari-314f9991f), [`nunjari-206b7f8c2`](https://github.com/junetech/rune/tree/nunjari-206b7f8c2) |
+| Nunjari에서 사용하는 커밋 | [`b80d674efd92ffa5fd0eea08bdaac3aa8bdf43d4`](https://github.com/junetech/rune/commit/b80d674efd92ffa5fd0eea08bdaac3aa8bdf43d4) |
+| 포크의 브랜치 | `feat/markdown-footnote-links` |
+| 보존 태그 | [`nunjari-b80d674ef`](https://github.com/junetech/rune/tree/nunjari-b80d674ef) |
+| 이전 보존 태그 | [`nunjari-0b0737ab1`](https://github.com/junetech/rune/tree/nunjari-0b0737ab1), [`nunjari-fc4f42d7c`](https://github.com/junetech/rune/tree/nunjari-fc4f42d7c), [`nunjari-314f9991f`](https://github.com/junetech/rune/tree/nunjari-314f9991f), [`nunjari-206b7f8c2`](https://github.com/junetech/rune/tree/nunjari-206b7f8c2) |
 
 ## 포크에 남겨 둔 변경
 
-이전 포크의 세 커밋을 유지하고 Markdown 옵션을 추가했습니다.
+원본에 다음 변경을 순서대로 적용했습니다.
 
 | 커밋 | 변경한 이유 | 원본으로 대체하기 전에 확인할 사항 |
 | --- | --- | --- |
 | [`1d7cd954a`](https://github.com/junetech/rune/commit/1d7cd954a025cbfcb0e53a53b5a521195b89ad9c) | Windows에서 수식 이미지를 CPU 메모리에도 보관해 [반복 요청](https://github.com/anomalyco/rune/issues/12023)을 막습니다. | 서로 다른 수식이 20개인 Markdown 문서와 250개인 문서를 각각 엽니다. 수식을 모두 표시한 뒤 이미지 요청이 멈추고 화면에 빈칸이 없는지 확인합니다. |
 | [`17babedb7`](https://github.com/junetech/rune/commit/17babedb7d7f5e33431e9083a15bdd9acf4a6a73) | Windows 보조 창이 받은 닫기 요청을 앱 창에 전달합니다. | 최소화한 창을 다른 프로그램에서 닫았을 때 앱이 종료되고 다시 열면 탭과 읽던 위치가 복원되는지 확인합니다. |
 | [`fc4f42d7c`](https://github.com/junetech/rune/commit/fc4f42d7c53a08f51d609e6325749438389eb9cd) | Markdown 표의 열 너비를 계산할 때 줄 나눔 기준을 적용하는지 확인합니다. 테스트만 추가했습니다. | 원본에서도 표의 열 너비를 테스트하면 이 커밋을 뺍니다. |
-| [`0b0737ab1`](https://github.com/junetech/rune/commit/0b0737ab1cd52c5a7fcde6d9dc4f9b4e104b08be) | 문서 구조를 유지하면서 HTML 주석을 숨기고 취소선과 번호 목록을 처리합니다. | 아래 세 옵션의 동작과 참조 복사의 줄 번호를 확인합니다. |
+| [`0b0737ab1`](https://github.com/junetech/rune/commit/0b0737ab1cd52c5a7fcde6d9dc4f9b4e104b08be) | 문서 구조를 유지하면서 HTML 주석을 숨기고 취소선과 번호 목록을 처리합니다. | 아래 첫 세 옵션의 동작과 참조 복사의 줄 번호를 확인합니다. |
+| [`b80d674ef`](https://github.com/junetech/rune/commit/b80d674efd92ffa5fd0eea08bdaac3aa8bdf43d4) | 문서를 파싱할 때 각주 번호와 복귀 링크를 연결합니다. | 같은 각주를 여러 번 참조해도 각 링크가 올바른 위치로 돌아가는지 확인합니다. 코드나 표로 끝나는 각주와 작성 중인 표도 검사합니다. |
 
 ### Markdown 옵션
 
-세 옵션은 기본으로 꺼져 있습니다. 눈자리에서는 모두 켭니다.
+네 옵션은 기본으로 꺼져 있습니다. 눈자리에서는 모두 켭니다.
 
 - `hide_html_comments`는 블록의 경계를 정한 뒤 주석을 숨깁니다. 주석으로 나뉜
   두 목록이 합쳐지거나 각주 뒤의 코드가 각주에 들어가면 안 됩니다.
@@ -39,6 +40,24 @@ Nunjari는 [Rune 원본](https://github.com/anomalyco/rune)의 `dev`를 수정�
   `[~]` 안에 있는 물결표는 취소선의 시작이나 끝으로 해석하지 않습니다.
 - `commonmark_list_interrupts`는 문단 중간에서 1로 시작하는 번호 목록만
   허용합니다. 빈 줄 다음에는 다른 번호로도 목록을 시작할 수 있습니다.
+- `footnote_links`는 각주 번호를 해당 각주에 연결합니다. 각주 끝에는 참조한
+  곳으로 돌아가는 링크를 하나씩 붙입니다. 각주가 코드나 표, 블록 수식 등으로
+  끝나면 복귀 링크를 새 문단에 넣습니다.
+
+### 각주 링크
+
+눈자리에서는 `footnotes`와 `footnote_links`를 함께 켭니다.
+`markdown::FootnoteLink::parse`로 링크 주소에서 각주 번호와 참조 순번을
+읽습니다. 두 번호는 모두 1부터 셉니다. 예를 들어 첫 번째 각주 뒤의 `↩²`를
+누르면 그 각주를 두 번째로 참조한 곳으로 돌아갑니다. Rune이 추가한 복귀
+링크는 검색 결과에서 빠지며 원문의 어느 위치에도 대응하지 않습니다.
+
+이미지가 아닌 `![^a]`에서 각주 `a`에 정의가 있으면 `!` 뒤에 각주 번호를
+표시합니다. 링크나 이미지 설명, 수식 안의 각주 번호에는 링크를 걸지 않습니다.
+
+Rune은 문서 마지막 줄이 `| 가 | 나 |`이면 구분행이 없어도 표로 표시합니다.
+이 줄에 각주 링크가 있으면 구분행을 완성할 때까지 문단으로 표시합니다.
+그래야 각주로 이동했다가 같은 참조로 돌아올 수 있습니다.
 
 ## 원본에서 가져온 변경
 
@@ -95,7 +114,18 @@ cargo tree --locked -e normal --target x86_64-pc-windows-msvc `
 
 ## 포크와 원본의 테스트 결과
 
-### Markdown 옵션 추가 전후
+### 각주 링크 추가 전후
+
+같은 Windows 11 PC에서 `rune-kit-core`의 라이브러리 테스트를 12개 스레드로
+실행했습니다. `0b0737ab1`에서는 1,927개가 통과하고 13개가 실패했습니다.
+`b80d674ef`에서는 1,939개가 통과하고 11개가 실패했습니다. 새로 추가한 각주
+테스트 10개는 모두 통과했습니다.
+
+두 버전에서 모두 실패한 11개를 한 스레드로 다시 실행했습니다. 두 버전 모두
+코드 편집기 테스트 9개는 통과했고 숫자 표시와 표 애니메이션 테스트는
+실패했습니다.
+
+### HTML 주석, 취소선, 번호 목록 옵션 추가 전후
 
 같은 Windows 11 PC에서 `rune-kit-core`의 Markdown 테스트를 실행했습니다.
 옵션을 추가하기 전(`fc4f42d7c`)에는 589개, 추가한 뒤(`0b0737ab1`)에는
@@ -149,9 +179,9 @@ cargo tree --locked -e normal --target x86_64-pc-windows-msvc `
    ```powershell
    git fetch upstream dev:refs/remotes/upstream/dev
    git fetch origin dev:refs/remotes/origin/dev nunjari:refs/remotes/origin/nunjari
-   git fetch origin tag nunjari-0b0737ab1
+   git fetch origin tag nunjari-b80d674ef
    git log --oneline 0c0db417a..upstream/dev
-   git log --reverse --oneline 0c0db417a..nunjari-0b0737ab1
+   git log --reverse --oneline 0c0db417a..nunjari-b80d674ef
    ```
 
 2. `upstream/dev`에서 임시 브랜치를 만듭니다. 원본에서 해결된 변경은 위 표의
@@ -165,7 +195,9 @@ cargo tree --locked -e normal --target x86_64-pc-windows-msvc `
    cargo test --locked -p rune-unicode --test ucd_conformance
    cargo test --locked -p rune-window --features windows --lib wm_close_on_helper_window
    cargo test --locked -p rune-el --lib text_spec::storage
-   cargo test --locked -p rune-kit-core --features syntax,markdown,mermaid,math --lib markdown::dialect_tests
+   cargo test --locked -p rune-kit-core --features syntax,markdown,mermaid,math --lib -- `
+     markdown::dialect_tests markdown::footnote_links_tests
+   cargo test --locked -p rune-markdown
    cargo test --locked -p rune-kit-core --features math,code-editor --lib -- `
      diff:: math:: inline_code_and_hanja syntax_session_for_path_highlights_bib `
      cached_digest_populates_clones_and_invalidates_on_builders code_editor::source_tests `

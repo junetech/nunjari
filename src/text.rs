@@ -20,7 +20,7 @@ use crate::document::{Event, Loader, Text, without_tabs};
 use crate::image::ImageView;
 use crate::language;
 use crate::look::{scroll_bar, scroll_bars, sized};
-use crate::markdown::Rendered;
+use crate::markdown::{Anchor, Rendered};
 use crate::reference;
 use crate::search::{SearchBar, search_button};
 use crate::session::{Place, View};
@@ -314,11 +314,11 @@ impl TextView {
     }
 
     /// Scroll to a heading, footnote, or footnote reference in the rendered document.
-    pub fn go_to_anchor(&mut self, id: &str, tx: &mut Tx) {
+    pub fn go_to_anchor(&mut self, anchor: &Anchor, tx: &mut Tx) {
         if let Some(text) = self.text.clone()
             && let Some(r) = self.rendered()
         {
-            r.go_to_anchor(&text, id, tx);
+            r.go_to_anchor(&text, anchor, tx);
         }
     }
 
