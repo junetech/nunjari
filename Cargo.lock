@@ -565,7 +565,7 @@ dependencies = [
 [[package]]
 name = "procwatch"
 version = "0.1.0"
-source = "git+https://github.com/junetech/rune?rev=314f9991fd1dfb5cb5f97343d990bfb1ab3cab70#314f9991fd1dfb5cb5f97343d990bfb1ab3cab70"
+source = "git+https://github.com/junetech/rune?rev=fc4f42d7c53a08f51d609e6325749438389eb9cd#fc4f42d7c53a08f51d609e6325749438389eb9cd"
 dependencies = [
  "libc",
 ]
@@ -608,7 +608,7 @@ dependencies = [
 [[package]]
 name = "rune"
 version = "0.0.1"
-source = "git+https://github.com/junetech/rune?rev=314f9991fd1dfb5cb5f97343d990bfb1ab3cab70#314f9991fd1dfb5cb5f97343d990bfb1ab3cab70"
+source = "git+https://github.com/junetech/rune?rev=fc4f42d7c53a08f51d609e6325749438389eb9cd#fc4f42d7c53a08f51d609e6325749438389eb9cd"
 dependencies = [
  "bytemuck",
  "js-sys",
@@ -655,7 +655,7 @@ dependencies = [
 [[package]]
 name = "rune-a11y"
 version = "0.0.1"
-source = "git+https://github.com/junetech/rune?rev=314f9991fd1dfb5cb5f97343d990bfb1ab3cab70#314f9991fd1dfb5cb5f97343d990bfb1ab3cab70"
+source = "git+https://github.com/junetech/rune?rev=fc4f42d7c53a08f51d609e6325749438389eb9cd#fc4f42d7c53a08f51d609e6325749438389eb9cd"
 dependencies = [
  "rune-core",
  "rune-dbus",
@@ -667,12 +667,12 @@ dependencies = [
 [[package]]
 name = "rune-alloc"
 version = "0.1.0"
-source = "git+https://github.com/junetech/rune?rev=314f9991fd1dfb5cb5f97343d990bfb1ab3cab70#314f9991fd1dfb5cb5f97343d990bfb1ab3cab70"
+source = "git+https://github.com/junetech/rune?rev=fc4f42d7c53a08f51d609e6325749438389eb9cd#fc4f42d7c53a08f51d609e6325749438389eb9cd"
 
 [[package]]
 name = "rune-codecs"
 version = "0.1.0"
-source = "git+https://github.com/junetech/rune?rev=314f9991fd1dfb5cb5f97343d990bfb1ab3cab70#314f9991fd1dfb5cb5f97343d990bfb1ab3cab70"
+source = "git+https://github.com/junetech/rune?rev=fc4f42d7c53a08f51d609e6325749438389eb9cd#fc4f42d7c53a08f51d609e6325749438389eb9cd"
 dependencies = [
  "rune-deflate",
 ]
@@ -680,7 +680,7 @@ dependencies = [
 [[package]]
 name = "rune-core"
 version = "0.0.1"
-source = "git+https://github.com/junetech/rune?rev=314f9991fd1dfb5cb5f97343d990bfb1ab3cab70#314f9991fd1dfb5cb5f97343d990bfb1ab3cab70"
+source = "git+https://github.com/junetech/rune?rev=fc4f42d7c53a08f51d609e6325749438389eb9cd#fc4f42d7c53a08f51d609e6325749438389eb9cd"
 dependencies = [
  "js-sys",
  "libc",
@@ -696,7 +696,7 @@ dependencies = [
 [[package]]
 name = "rune-cpu-boot"
 version = "0.0.1"
-source = "git+https://github.com/junetech/rune?rev=314f9991fd1dfb5cb5f97343d990bfb1ab3cab70#314f9991fd1dfb5cb5f97343d990bfb1ab3cab70"
+source = "git+https://github.com/junetech/rune?rev=fc4f42d7c53a08f51d609e6325749438389eb9cd#fc4f42d7c53a08f51d609e6325749438389eb9cd"
 dependencies = [
  "bytemuck",
  "procwatch",
@@ -709,7 +709,7 @@ dependencies = [
 [[package]]
 name = "rune-dbus"
 version = "0.0.1"
-source = "git+https://github.com/junetech/rune?rev=314f9991fd1dfb5cb5f97343d990bfb1ab3cab70#314f9991fd1dfb5cb5f97343d990bfb1ab3cab70"
+source = "git+https://github.com/junetech/rune?rev=fc4f42d7c53a08f51d609e6325749438389eb9cd#fc4f42d7c53a08f51d609e6325749438389eb9cd"
 dependencies = [
  "libc",
  "rune-core",
@@ -718,12 +718,12 @@ dependencies = [
 [[package]]
 name = "rune-deflate"
 version = "0.1.0"
-source = "git+https://github.com/junetech/rune?rev=314f9991fd1dfb5cb5f97343d990bfb1ab3cab70#314f9991fd1dfb5cb5f97343d990bfb1ab3cab70"
+source = "git+https://github.com/junetech/rune?rev=fc4f42d7c53a08f51d609e6325749438389eb9cd#fc4f42d7c53a08f51d609e6325749438389eb9cd"
 
 [[package]]
 name = "rune-devtools"
 version = "0.0.1"
-source = "git+https://github.com/junetech/rune?rev=314f9991fd1dfb5cb5f97343d990bfb1ab3cab70#314f9991fd1dfb5cb5f97343d990bfb1ab3cab70"
+source = "git+https://github.com/junetech/rune?rev=fc4f42d7c53a08f51d609e6325749438389eb9cd#fc4f42d7c53a08f51d609e6325749438389eb9cd"
 dependencies = [
  "bytemuck",
  "libc",
@@ -750,7 +750,7 @@ dependencies = [
 [[package]]
 name = "rune-edit"
 version = "0.0.1"
-source = "git+https://github.com/junetech/rune?rev=314f9991fd1dfb5cb5f97343d990bfb1ab3cab70#314f9991fd1dfb5cb5f97343d990bfb1ab3cab70"
+source = "git+https://github.com/junetech/rune?rev=fc4f42d7c53a08f51d609e6325749438389eb9cd#fc4f42d7c53a08f51d609e6325749438389eb9cd"
 dependencies = [
  "js-sys",
  "rune-core",
@@ -761,7 +761,7 @@ dependencies = [
 [[package]]
 name = "rune-el"
 version = "0.0.1"
-source = "git+https://github.com/junetech/rune?rev=314f9991fd1dfb5cb5f97343d990bfb1ab3cab70#314f9991fd1dfb5cb5f97343d990bfb1ab3cab70"
+source = "git+https://github.com/junetech/rune?rev=fc4f42d7c53a08f51d609e6325749438389eb9cd#fc4f42d7c53a08f51d609e6325749438389eb9cd"
 dependencies = [
  "procwatch",
  "rune-a11y",
@@ -782,7 +782,7 @@ dependencies = [
 [[package]]
 name = "rune-font"
 version = "0.1.0"
-source = "git+https://github.com/junetech/rune?rev=314f9991fd1dfb5cb5f97343d990bfb1ab3cab70#314f9991fd1dfb5cb5f97343d990bfb1ab3cab70"
+source = "git+https://github.com/junetech/rune?rev=fc4f42d7c53a08f51d609e6325749438389eb9cd#fc4f42d7c53a08f51d609e6325749438389eb9cd"
 dependencies = [
  "rune-alloc",
  "rune-unicode",
@@ -791,7 +791,7 @@ dependencies = [
 [[package]]
 name = "rune-fs-watch"
 version = "0.1.0"
-source = "git+https://github.com/junetech/rune?rev=314f9991fd1dfb5cb5f97343d990bfb1ab3cab70#314f9991fd1dfb5cb5f97343d990bfb1ab3cab70"
+source = "git+https://github.com/junetech/rune?rev=fc4f42d7c53a08f51d609e6325749438389eb9cd#fc4f42d7c53a08f51d609e6325749438389eb9cd"
 dependencies = [
  "libc",
  "rune-win32",
@@ -800,7 +800,7 @@ dependencies = [
 [[package]]
 name = "rune-gpu"
 version = "0.0.1"
-source = "git+https://github.com/junetech/rune?rev=314f9991fd1dfb5cb5f97343d990bfb1ab3cab70#314f9991fd1dfb5cb5f97343d990bfb1ab3cab70"
+source = "git+https://github.com/junetech/rune?rev=fc4f42d7c53a08f51d609e6325749438389eb9cd#fc4f42d7c53a08f51d609e6325749438389eb9cd"
 dependencies = [
  "bytemuck",
  "js-sys",
@@ -821,7 +821,7 @@ dependencies = [
 [[package]]
 name = "rune-headless"
 version = "0.0.1"
-source = "git+https://github.com/junetech/rune?rev=314f9991fd1dfb5cb5f97343d990bfb1ab3cab70#314f9991fd1dfb5cb5f97343d990bfb1ab3cab70"
+source = "git+https://github.com/junetech/rune?rev=fc4f42d7c53a08f51d609e6325749438389eb9cd#fc4f42d7c53a08f51d609e6325749438389eb9cd"
 dependencies = [
  "rune",
 ]
@@ -829,7 +829,7 @@ dependencies = [
 [[package]]
 name = "rune-highlights"
 version = "0.0.1"
-source = "git+https://github.com/junetech/rune?rev=314f9991fd1dfb5cb5f97343d990bfb1ab3cab70#314f9991fd1dfb5cb5f97343d990bfb1ab3cab70"
+source = "git+https://github.com/junetech/rune?rev=fc4f42d7c53a08f51d609e6325749438389eb9cd#fc4f42d7c53a08f51d609e6325749438389eb9cd"
 dependencies = [
  "js-sys",
  "procwatch",
@@ -842,7 +842,7 @@ dependencies = [
 [[package]]
 name = "rune-host"
 version = "0.0.1"
-source = "git+https://github.com/junetech/rune?rev=314f9991fd1dfb5cb5f97343d990bfb1ab3cab70#314f9991fd1dfb5cb5f97343d990bfb1ab3cab70"
+source = "git+https://github.com/junetech/rune?rev=fc4f42d7c53a08f51d609e6325749438389eb9cd#fc4f42d7c53a08f51d609e6325749438389eb9cd"
 dependencies = [
  "bytemuck",
  "js-sys",
@@ -858,6 +858,8 @@ dependencies = [
  "rune-gpu",
  "rune-image",
  "rune-json",
+ "rune-media-av",
+ "rune-media-surface",
  "rune-motion",
  "rune-objc",
  "rune-paint",
@@ -878,7 +880,7 @@ dependencies = [
 [[package]]
 name = "rune-image"
 version = "0.0.1"
-source = "git+https://github.com/junetech/rune?rev=314f9991fd1dfb5cb5f97343d990bfb1ab3cab70#314f9991fd1dfb5cb5f97343d990bfb1ab3cab70"
+source = "git+https://github.com/junetech/rune?rev=fc4f42d7c53a08f51d609e6325749438389eb9cd#fc4f42d7c53a08f51d609e6325749438389eb9cd"
 dependencies = [
  "procwatch",
  "rune-codecs",
@@ -895,22 +897,22 @@ dependencies = [
 [[package]]
 name = "rune-jpeg"
 version = "0.1.0"
-source = "git+https://github.com/junetech/rune?rev=314f9991fd1dfb5cb5f97343d990bfb1ab3cab70#314f9991fd1dfb5cb5f97343d990bfb1ab3cab70"
+source = "git+https://github.com/junetech/rune?rev=fc4f42d7c53a08f51d609e6325749438389eb9cd#fc4f42d7c53a08f51d609e6325749438389eb9cd"
 
 [[package]]
 name = "rune-json"
 version = "0.1.0"
-source = "git+https://github.com/junetech/rune?rev=314f9991fd1dfb5cb5f97343d990bfb1ab3cab70#314f9991fd1dfb5cb5f97343d990bfb1ab3cab70"
+source = "git+https://github.com/junetech/rune?rev=fc4f42d7c53a08f51d609e6325749438389eb9cd#fc4f42d7c53a08f51d609e6325749438389eb9cd"
 
 [[package]]
 name = "rune-justify"
 version = "0.1.0"
-source = "git+https://github.com/junetech/rune?rev=314f9991fd1dfb5cb5f97343d990bfb1ab3cab70#314f9991fd1dfb5cb5f97343d990bfb1ab3cab70"
+source = "git+https://github.com/junetech/rune?rev=fc4f42d7c53a08f51d609e6325749438389eb9cd#fc4f42d7c53a08f51d609e6325749438389eb9cd"
 
 [[package]]
 name = "rune-kit"
 version = "0.0.1"
-source = "git+https://github.com/junetech/rune?rev=314f9991fd1dfb5cb5f97343d990bfb1ab3cab70#314f9991fd1dfb5cb5f97343d990bfb1ab3cab70"
+source = "git+https://github.com/junetech/rune?rev=fc4f42d7c53a08f51d609e6325749438389eb9cd#fc4f42d7c53a08f51d609e6325749438389eb9cd"
 dependencies = [
  "rune-kit-core",
 ]
@@ -918,7 +920,7 @@ dependencies = [
 [[package]]
 name = "rune-kit-core"
 version = "0.0.1"
-source = "git+https://github.com/junetech/rune?rev=314f9991fd1dfb5cb5f97343d990bfb1ab3cab70#314f9991fd1dfb5cb5f97343d990bfb1ab3cab70"
+source = "git+https://github.com/junetech/rune?rev=fc4f42d7c53a08f51d609e6325749438389eb9cd#fc4f42d7c53a08f51d609e6325749438389eb9cd"
 dependencies = [
  "js-sys",
  "procwatch",
@@ -941,17 +943,17 @@ dependencies = [
 [[package]]
 name = "rune-layout"
 version = "0.0.1"
-source = "git+https://github.com/junetech/rune?rev=314f9991fd1dfb5cb5f97343d990bfb1ab3cab70#314f9991fd1dfb5cb5f97343d990bfb1ab3cab70"
+source = "git+https://github.com/junetech/rune?rev=fc4f42d7c53a08f51d609e6325749438389eb9cd#fc4f42d7c53a08f51d609e6325749438389eb9cd"
 
 [[package]]
 name = "rune-markdown"
 version = "0.1.0"
-source = "git+https://github.com/junetech/rune?rev=314f9991fd1dfb5cb5f97343d990bfb1ab3cab70#314f9991fd1dfb5cb5f97343d990bfb1ab3cab70"
+source = "git+https://github.com/junetech/rune?rev=fc4f42d7c53a08f51d609e6325749438389eb9cd#fc4f42d7c53a08f51d609e6325749438389eb9cd"
 
 [[package]]
 name = "rune-media-av"
 version = "0.0.1"
-source = "git+https://github.com/junetech/rune?rev=314f9991fd1dfb5cb5f97343d990bfb1ab3cab70#314f9991fd1dfb5cb5f97343d990bfb1ab3cab70"
+source = "git+https://github.com/junetech/rune?rev=fc4f42d7c53a08f51d609e6325749438389eb9cd#fc4f42d7c53a08f51d609e6325749438389eb9cd"
 dependencies = [
  "bytemuck",
  "libc",
@@ -968,7 +970,7 @@ dependencies = [
 [[package]]
 name = "rune-media-surface"
 version = "0.0.1"
-source = "git+https://github.com/junetech/rune?rev=314f9991fd1dfb5cb5f97343d990bfb1ab3cab70#314f9991fd1dfb5cb5f97343d990bfb1ab3cab70"
+source = "git+https://github.com/junetech/rune?rev=fc4f42d7c53a08f51d609e6325749438389eb9cd#fc4f42d7c53a08f51d609e6325749438389eb9cd"
 dependencies = [
  "bytemuck",
  "libc",
@@ -984,7 +986,7 @@ dependencies = [
 [[package]]
 name = "rune-motion"
 version = "0.1.0"
-source = "git+https://github.com/junetech/rune?rev=314f9991fd1dfb5cb5f97343d990bfb1ab3cab70#314f9991fd1dfb5cb5f97343d990bfb1ab3cab70"
+source = "git+https://github.com/junetech/rune?rev=fc4f42d7c53a08f51d609e6325749438389eb9cd#fc4f42d7c53a08f51d609e6325749438389eb9cd"
 dependencies = [
  "rune-alloc",
 ]
@@ -992,12 +994,12 @@ dependencies = [
 [[package]]
 name = "rune-objc"
 version = "0.1.0"
-source = "git+https://github.com/junetech/rune?rev=314f9991fd1dfb5cb5f97343d990bfb1ab3cab70#314f9991fd1dfb5cb5f97343d990bfb1ab3cab70"
+source = "git+https://github.com/junetech/rune?rev=fc4f42d7c53a08f51d609e6325749438389eb9cd#fc4f42d7c53a08f51d609e6325749438389eb9cd"
 
 [[package]]
 name = "rune-paint"
 version = "0.0.1"
-source = "git+https://github.com/junetech/rune?rev=314f9991fd1dfb5cb5f97343d990bfb1ab3cab70#314f9991fd1dfb5cb5f97343d990bfb1ab3cab70"
+source = "git+https://github.com/junetech/rune?rev=fc4f42d7c53a08f51d609e6325749438389eb9cd#fc4f42d7c53a08f51d609e6325749438389eb9cd"
 dependencies = [
  "bytemuck",
  "rune-core",
@@ -1007,7 +1009,7 @@ dependencies = [
 [[package]]
 name = "rune-present"
 version = "0.0.1"
-source = "git+https://github.com/junetech/rune?rev=314f9991fd1dfb5cb5f97343d990bfb1ab3cab70#314f9991fd1dfb5cb5f97343d990bfb1ab3cab70"
+source = "git+https://github.com/junetech/rune?rev=fc4f42d7c53a08f51d609e6325749438389eb9cd#fc4f42d7c53a08f51d609e6325749438389eb9cd"
 dependencies = [
  "rune-core",
  "rune-motion",
@@ -1016,7 +1018,7 @@ dependencies = [
 [[package]]
 name = "rune-preview"
 version = "0.0.1"
-source = "git+https://github.com/junetech/rune?rev=314f9991fd1dfb5cb5f97343d990bfb1ab3cab70#314f9991fd1dfb5cb5f97343d990bfb1ab3cab70"
+source = "git+https://github.com/junetech/rune?rev=fc4f42d7c53a08f51d609e6325749438389eb9cd#fc4f42d7c53a08f51d609e6325749438389eb9cd"
 dependencies = [
  "libc",
  "rune-json",
@@ -1025,7 +1027,7 @@ dependencies = [
 [[package]]
 name = "rune-rand"
 version = "0.1.0"
-source = "git+https://github.com/junetech/rune?rev=314f9991fd1dfb5cb5f97343d990bfb1ab3cab70#314f9991fd1dfb5cb5f97343d990bfb1ab3cab70"
+source = "git+https://github.com/junetech/rune?rev=fc4f42d7c53a08f51d609e6325749438389eb9cd#fc4f42d7c53a08f51d609e6325749438389eb9cd"
 dependencies = [
  "libc",
 ]
@@ -1033,7 +1035,7 @@ dependencies = [
 [[package]]
 name = "rune-render-core"
 version = "0.0.1"
-source = "git+https://github.com/junetech/rune?rev=314f9991fd1dfb5cb5f97343d990bfb1ab3cab70#314f9991fd1dfb5cb5f97343d990bfb1ab3cab70"
+source = "git+https://github.com/junetech/rune?rev=fc4f42d7c53a08f51d609e6325749438389eb9cd#fc4f42d7c53a08f51d609e6325749438389eb9cd"
 dependencies = [
  "bytemuck",
  "libc",
@@ -1053,7 +1055,7 @@ dependencies = [
 [[package]]
 name = "rune-render-fx"
 version = "0.0.1"
-source = "git+https://github.com/junetech/rune?rev=314f9991fd1dfb5cb5f97343d990bfb1ab3cab70#314f9991fd1dfb5cb5f97343d990bfb1ab3cab70"
+source = "git+https://github.com/junetech/rune?rev=fc4f42d7c53a08f51d609e6325749438389eb9cd#fc4f42d7c53a08f51d609e6325749438389eb9cd"
 dependencies = [
  "bytemuck",
  "procwatch",
@@ -1073,7 +1075,7 @@ dependencies = [
 [[package]]
 name = "rune-runtime"
 version = "0.0.1"
-source = "git+https://github.com/junetech/rune?rev=314f9991fd1dfb5cb5f97343d990bfb1ab3cab70#314f9991fd1dfb5cb5f97343d990bfb1ab3cab70"
+source = "git+https://github.com/junetech/rune?rev=fc4f42d7c53a08f51d609e6325749438389eb9cd#fc4f42d7c53a08f51d609e6325749438389eb9cd"
 dependencies = [
  "bytemuck",
  "procwatch",
@@ -1095,7 +1097,7 @@ dependencies = [
 [[package]]
 name = "rune-runtime-a11y"
 version = "0.0.1"
-source = "git+https://github.com/junetech/rune?rev=314f9991fd1dfb5cb5f97343d990bfb1ab3cab70#314f9991fd1dfb5cb5f97343d990bfb1ab3cab70"
+source = "git+https://github.com/junetech/rune?rev=fc4f42d7c53a08f51d609e6325749438389eb9cd#fc4f42d7c53a08f51d609e6325749438389eb9cd"
 dependencies = [
  "procwatch",
  "rune-a11y",
@@ -1111,7 +1113,7 @@ dependencies = [
 [[package]]
 name = "rune-runtime-paint"
 version = "0.0.1"
-source = "git+https://github.com/junetech/rune?rev=314f9991fd1dfb5cb5f97343d990bfb1ab3cab70#314f9991fd1dfb5cb5f97343d990bfb1ab3cab70"
+source = "git+https://github.com/junetech/rune?rev=fc4f42d7c53a08f51d609e6325749438389eb9cd#fc4f42d7c53a08f51d609e6325749438389eb9cd"
 dependencies = [
  "bytemuck",
  "procwatch",
@@ -1125,18 +1127,19 @@ dependencies = [
  "rune-present",
  "rune-render-core",
  "rune-runtime",
+ "rune-svg",
  "rune-text",
 ]
 
 [[package]]
 name = "rune-sha"
 version = "0.1.0"
-source = "git+https://github.com/junetech/rune?rev=314f9991fd1dfb5cb5f97343d990bfb1ab3cab70#314f9991fd1dfb5cb5f97343d990bfb1ab3cab70"
+source = "git+https://github.com/junetech/rune?rev=fc4f42d7c53a08f51d609e6325749438389eb9cd#fc4f42d7c53a08f51d609e6325749438389eb9cd"
 
 [[package]]
 name = "rune-shape"
 version = "0.0.1"
-source = "git+https://github.com/junetech/rune?rev=314f9991fd1dfb5cb5f97343d990bfb1ab3cab70#314f9991fd1dfb5cb5f97343d990bfb1ab3cab70"
+source = "git+https://github.com/junetech/rune?rev=fc4f42d7c53a08f51d609e6325749438389eb9cd#fc4f42d7c53a08f51d609e6325749438389eb9cd"
 dependencies = [
  "rune-core",
 ]
@@ -1144,7 +1147,7 @@ dependencies = [
 [[package]]
 name = "rune-shell"
 version = "0.0.1"
-source = "git+https://github.com/junetech/rune?rev=314f9991fd1dfb5cb5f97343d990bfb1ab3cab70#314f9991fd1dfb5cb5f97343d990bfb1ab3cab70"
+source = "git+https://github.com/junetech/rune?rev=fc4f42d7c53a08f51d609e6325749438389eb9cd#fc4f42d7c53a08f51d609e6325749438389eb9cd"
 dependencies = [
  "js-sys",
  "libc",
@@ -1171,7 +1174,7 @@ dependencies = [
 [[package]]
 name = "rune-staging"
 version = "0.0.1"
-source = "git+https://github.com/junetech/rune?rev=314f9991fd1dfb5cb5f97343d990bfb1ab3cab70#314f9991fd1dfb5cb5f97343d990bfb1ab3cab70"
+source = "git+https://github.com/junetech/rune?rev=fc4f42d7c53a08f51d609e6325749438389eb9cd#fc4f42d7c53a08f51d609e6325749438389eb9cd"
 dependencies = [
  "rune-core",
  "rune-gpu",
@@ -1180,7 +1183,7 @@ dependencies = [
 [[package]]
 name = "rune-svg"
 version = "0.0.1"
-source = "git+https://github.com/junetech/rune?rev=314f9991fd1dfb5cb5f97343d990bfb1ab3cab70#314f9991fd1dfb5cb5f97343d990bfb1ab3cab70"
+source = "git+https://github.com/junetech/rune?rev=fc4f42d7c53a08f51d609e6325749438389eb9cd#fc4f42d7c53a08f51d609e6325749438389eb9cd"
 dependencies = [
  "rune-core",
  "rune-deflate",
@@ -1190,7 +1193,7 @@ dependencies = [
 [[package]]
 name = "rune-text"
 version = "0.0.1"
-source = "git+https://github.com/junetech/rune?rev=314f9991fd1dfb5cb5f97343d990bfb1ab3cab70#314f9991fd1dfb5cb5f97343d990bfb1ab3cab70"
+source = "git+https://github.com/junetech/rune?rev=fc4f42d7c53a08f51d609e6325749438389eb9cd#fc4f42d7c53a08f51d609e6325749438389eb9cd"
 dependencies = [
  "libc",
  "procwatch",
@@ -1213,7 +1216,7 @@ dependencies = [
 [[package]]
 name = "rune-text-fonts"
 version = "0.0.1"
-source = "git+https://github.com/junetech/rune?rev=314f9991fd1dfb5cb5f97343d990bfb1ab3cab70#314f9991fd1dfb5cb5f97343d990bfb1ab3cab70"
+source = "git+https://github.com/junetech/rune?rev=fc4f42d7c53a08f51d609e6325749438389eb9cd#fc4f42d7c53a08f51d609e6325749438389eb9cd"
 dependencies = [
  "libc",
  "procwatch",
@@ -1229,7 +1232,7 @@ dependencies = [
 [[package]]
 name = "rune-text-raster"
 version = "0.0.1"
-source = "git+https://github.com/junetech/rune?rev=314f9991fd1dfb5cb5f97343d990bfb1ab3cab70#314f9991fd1dfb5cb5f97343d990bfb1ab3cab70"
+source = "git+https://github.com/junetech/rune?rev=fc4f42d7c53a08f51d609e6325749438389eb9cd#fc4f42d7c53a08f51d609e6325749438389eb9cd"
 dependencies = [
  "bytemuck",
  "libc",
@@ -1250,7 +1253,7 @@ dependencies = [
 [[package]]
 name = "rune-text-types"
 version = "0.0.1"
-source = "git+https://github.com/junetech/rune?rev=314f9991fd1dfb5cb5f97343d990bfb1ab3cab70#314f9991fd1dfb5cb5f97343d990bfb1ab3cab70"
+source = "git+https://github.com/junetech/rune?rev=fc4f42d7c53a08f51d609e6325749438389eb9cd#fc4f42d7c53a08f51d609e6325749438389eb9cd"
 dependencies = [
  "rune-core",
  "rune-motion",
@@ -1261,12 +1264,12 @@ dependencies = [
 [[package]]
 name = "rune-time"
 version = "0.1.0"
-source = "git+https://github.com/junetech/rune?rev=314f9991fd1dfb5cb5f97343d990bfb1ab3cab70#314f9991fd1dfb5cb5f97343d990bfb1ab3cab70"
+source = "git+https://github.com/junetech/rune?rev=fc4f42d7c53a08f51d609e6325749438389eb9cd#fc4f42d7c53a08f51d609e6325749438389eb9cd"
 
 [[package]]
 name = "rune-transfer"
 version = "0.0.1"
-source = "git+https://github.com/junetech/rune?rev=314f9991fd1dfb5cb5f97343d990bfb1ab3cab70#314f9991fd1dfb5cb5f97343d990bfb1ab3cab70"
+source = "git+https://github.com/junetech/rune?rev=fc4f42d7c53a08f51d609e6325749438389eb9cd#fc4f42d7c53a08f51d609e6325749438389eb9cd"
 dependencies = [
  "js-sys",
  "libc",
@@ -1283,12 +1286,12 @@ dependencies = [
 [[package]]
 name = "rune-unicode"
 version = "0.1.0"
-source = "git+https://github.com/junetech/rune?rev=314f9991fd1dfb5cb5f97343d990bfb1ab3cab70#314f9991fd1dfb5cb5f97343d990bfb1ab3cab70"
+source = "git+https://github.com/junetech/rune?rev=fc4f42d7c53a08f51d609e6325749438389eb9cd#fc4f42d7c53a08f51d609e6325749438389eb9cd"
 
 [[package]]
 name = "rune-unix"
 version = "0.1.0"
-source = "git+https://github.com/junetech/rune?rev=314f9991fd1dfb5cb5f97343d990bfb1ab3cab70#314f9991fd1dfb5cb5f97343d990bfb1ab3cab70"
+source = "git+https://github.com/junetech/rune?rev=fc4f42d7c53a08f51d609e6325749438389eb9cd#fc4f42d7c53a08f51d609e6325749438389eb9cd"
 dependencies = [
  "libc",
 ]
@@ -1296,7 +1299,7 @@ dependencies = [
 [[package]]
 name = "rune-vector"
 version = "0.0.1"
-source = "git+https://github.com/junetech/rune?rev=314f9991fd1dfb5cb5f97343d990bfb1ab3cab70#314f9991fd1dfb5cb5f97343d990bfb1ab3cab70"
+source = "git+https://github.com/junetech/rune?rev=fc4f42d7c53a08f51d609e6325749438389eb9cd#fc4f42d7c53a08f51d609e6325749438389eb9cd"
 dependencies = [
  "rune-core",
  "rune-deflate",
@@ -1308,7 +1311,7 @@ dependencies = [
 [[package]]
 name = "rune-vk-ffi"
 version = "0.0.1"
-source = "git+https://github.com/junetech/rune?rev=314f9991fd1dfb5cb5f97343d990bfb1ab3cab70#314f9991fd1dfb5cb5f97343d990bfb1ab3cab70"
+source = "git+https://github.com/junetech/rune?rev=fc4f42d7c53a08f51d609e6325749438389eb9cd#fc4f42d7c53a08f51d609e6325749438389eb9cd"
 dependencies = [
  "libc",
 ]
@@ -1316,7 +1319,7 @@ dependencies = [
 [[package]]
 name = "rune-wayland"
 version = "0.0.1"
-source = "git+https://github.com/junetech/rune?rev=314f9991fd1dfb5cb5f97343d990bfb1ab3cab70#314f9991fd1dfb5cb5f97343d990bfb1ab3cab70"
+source = "git+https://github.com/junetech/rune?rev=fc4f42d7c53a08f51d609e6325749438389eb9cd#fc4f42d7c53a08f51d609e6325749438389eb9cd"
 dependencies = [
  "libc",
 ]
@@ -1324,17 +1327,17 @@ dependencies = [
 [[package]]
 name = "rune-webp"
 version = "0.1.0"
-source = "git+https://github.com/junetech/rune?rev=314f9991fd1dfb5cb5f97343d990bfb1ab3cab70#314f9991fd1dfb5cb5f97343d990bfb1ab3cab70"
+source = "git+https://github.com/junetech/rune?rev=fc4f42d7c53a08f51d609e6325749438389eb9cd#fc4f42d7c53a08f51d609e6325749438389eb9cd"
 
 [[package]]
 name = "rune-wgsl"
 version = "0.0.1"
-source = "git+https://github.com/junetech/rune?rev=314f9991fd1dfb5cb5f97343d990bfb1ab3cab70#314f9991fd1dfb5cb5f97343d990bfb1ab3cab70"
+source = "git+https://github.com/junetech/rune?rev=fc4f42d7c53a08f51d609e6325749438389eb9cd#fc4f42d7c53a08f51d609e6325749438389eb9cd"
 
 [[package]]
 name = "rune-wgsl-gpu"
 version = "0.0.1"
-source = "git+https://github.com/junetech/rune?rev=314f9991fd1dfb5cb5f97343d990bfb1ab3cab70#314f9991fd1dfb5cb5f97343d990bfb1ab3cab70"
+source = "git+https://github.com/junetech/rune?rev=fc4f42d7c53a08f51d609e6325749438389eb9cd#fc4f42d7c53a08f51d609e6325749438389eb9cd"
 dependencies = [
  "rune-gpu",
  "rune-wgsl",
@@ -1343,7 +1346,7 @@ dependencies = [
 [[package]]
 name = "rune-win-com"
 version = "0.0.1"
-source = "git+https://github.com/junetech/rune?rev=314f9991fd1dfb5cb5f97343d990bfb1ab3cab70#314f9991fd1dfb5cb5f97343d990bfb1ab3cab70"
+source = "git+https://github.com/junetech/rune?rev=fc4f42d7c53a08f51d609e6325749438389eb9cd#fc4f42d7c53a08f51d609e6325749438389eb9cd"
 dependencies = [
  "rune-core",
  "rune-win32",
@@ -1352,12 +1355,12 @@ dependencies = [
 [[package]]
 name = "rune-win32"
 version = "0.1.0"
-source = "git+https://github.com/junetech/rune?rev=314f9991fd1dfb5cb5f97343d990bfb1ab3cab70#314f9991fd1dfb5cb5f97343d990bfb1ab3cab70"
+source = "git+https://github.com/junetech/rune?rev=fc4f42d7c53a08f51d609e6325749438389eb9cd#fc4f42d7c53a08f51d609e6325749438389eb9cd"
 
 [[package]]
 name = "rune-window"
 version = "0.0.1"
-source = "git+https://github.com/junetech/rune?rev=314f9991fd1dfb5cb5f97343d990bfb1ab3cab70#314f9991fd1dfb5cb5f97343d990bfb1ab3cab70"
+source = "git+https://github.com/junetech/rune?rev=fc4f42d7c53a08f51d609e6325749438389eb9cd#fc4f42d7c53a08f51d609e6325749438389eb9cd"
 dependencies = [
  "js-sys",
  "libc",
@@ -1375,7 +1378,7 @@ dependencies = [
 [[package]]
 name = "rune-xkb"
 version = "0.1.0"
-source = "git+https://github.com/junetech/rune?rev=314f9991fd1dfb5cb5f97343d990bfb1ab3cab70#314f9991fd1dfb5cb5f97343d990bfb1ab3cab70"
+source = "git+https://github.com/junetech/rune?rev=fc4f42d7c53a08f51d609e6325749438389eb9cd#fc4f42d7c53a08f51d609e6325749438389eb9cd"
 dependencies = [
  "libc",
 ]

@@ -1,11 +1,14 @@
-//! Transform HTML comments and images only for the rendered view. Source view and search use the
-//! original file.
+//! Hide HTML comments, convert images, and apply [`super::gfm`] edits to the preview.
+//! Source view and search use the original file.
 use std::fmt::Write;
 use std::iter::Peekable;
 use std::ops::Range;
 use std::rc::Rc;
 
 use rune_markdown::{Event, Options, Parser, Tag, TagEnd};
+
+use super::details::Details;
+use super::gfm;
 
 /// Keep attribute values out of Markdown link syntax. The image callback looks up
 /// the actual source at draw time, so changing the theme needs no new parse.
@@ -21,6 +24,7 @@ pub(super) struct Preview {
     body: String,
     edits: Vec<Edit>,
     pub images: Rc<[Picture]>,
+    pub details: Details,
 }
 
 struct Edit {
@@ -30,37 +34,67 @@ struct Edit {
 
 impl Preview {
     pub fn new(source: &str) -> Self {
-        let result = Self::default();
+        let has = |names: &[&str]| {
+            source.split('<').skip(1).any(|s| {
+                let starts = |name: &&str| {
+                    s.get(..name.len())
+                        .is_some_and(|n| n.eq_ignore_ascii_case(name))
+                };
+                names.iter().any(starts)
+            })
+        };
+        let has_details = has(&["details"]);
+        // Escape these tags in table cells even when the opening tag is missing.
+        let has_tag = has_details || has(&["/details", "summary", "/summary"]);
         // Most documents need neither a second parse nor a copy of the source.
-        if !source.split('<').skip(1).any(|s| {
-            s.starts_with("!--") || s.get(..3).is_some_and(|n| n.eq_ignore_ascii_case("img"))
-        }) {
-            return result;
+        let mut preview = match has_tag || has(&["!--", "img"]) || gfm::is_needed(source) {
+            true => Self::changed(source),
+            false => Self::default(),
+        };
+        if has_details {
+            preview.details = Details::new(preview.body(source), |range| {
+                source.get(preview.original(range.start)..preview.original(range.end))
+            });
         }
-        let (tags, blocks) = read_html(source);
+        preview
+    }
+
+    /// Scan the full document for edits. If none apply, the preview uses the original text.
+    pub(super) fn changed(source: &str) -> Self {
+        let Parts {
+            tags,
+            blocks,
+            edits,
+        } = read(source);
         let mut writer = Writer {
             source,
             from: 0,
-            preview: result,
+            preview: Self::default(),
             images: Vec::new(),
+            has_notes: source.contains("[^"),
         };
-        let mut hidden = hidden(source, &tags).into_iter().peekable();
+        let mut changes = hidden(source, &tags);
+        changes.extend(edits.into_iter().map(|(span, t)| (span, Change::Text(t))));
+        changes.sort_by_key(|(span, _)| (span.start, span.end));
+        let mut changes = changes.into_iter().peekable();
         for block in &blocks {
-            while let Some((span, image)) = hidden.next_if(|h| h.0.start < block.span.start) {
+            while let Some((span, change)) = changes.next_if(|c| c.0.start < block.span.start) {
                 writer.copy(span.start);
-                writer.hide(span.end, image);
+                writer.change(span.end, change);
             }
-            // The last picture can end in this block.
+            // A picture can end inside this block. Leave any trailing return links outside it.
+            let last = block.lines.last().unwrap_or(&block.span);
+            let end = last.start + source[last.clone()].trim_end().len();
             if writer.from < block.span.end
                 && (writer.from > block.span.start
-                    || hidden.peek().is_some_and(|h| h.0.start < block.span.end))
+                    || changes.peek().is_some_and(|c| c.0.start < end))
             {
-                writer.block(block, &mut hidden);
+                writer.block(block, &mut changes);
             }
         }
-        for (span, image) in hidden {
+        for (span, change) in changes {
             writer.copy(span.start);
-            writer.hide(span.end, image);
+            writer.change(span.end, change);
         }
         if !writer.preview.edits.is_empty() {
             writer.copy(source.len());
@@ -92,7 +126,16 @@ impl Preview {
     }
 }
 
-type Hidden<'a> = (Range<usize>, Option<(Picture, &'a str)>);
+/// Preserve the block boundary. Rune hides this tag when no `<summary>` is open.
+const NOTHING: &str = "</summary>";
+
+/// Replacement for a source range in the preview.
+enum Change<'a> {
+    Nothing,
+    /// A picture and its alternative text.
+    Image(Picture, &'a str),
+    Text(String),
+}
 
 struct Writer<'a> {
     source: &'a str,
@@ -100,15 +143,21 @@ struct Writer<'a> {
     from: usize,
     preview: Preview,
     images: Vec<Picture>,
+    /// The source contains a possible footnote marker.
+    has_notes: bool,
 }
 
+/// Edits can overlap in unfinished documents. Apply each edit after the text already written.
 impl Writer<'_> {
     fn copy(&mut self, to: usize) {
-        self.preview.body.push_str(&self.source[self.from..to]);
-        self.from = to;
+        if self.from < to {
+            self.preview.body.push_str(&self.source[self.from..to]);
+            self.from = to;
+        }
     }
 
     fn replace(&mut self, to: usize, text: &str) {
+        let to = to.max(self.from);
         if self.from == to && text.is_empty() {
             return;
         }
@@ -121,9 +170,11 @@ impl Writer<'_> {
         self.from = to;
     }
 
-    fn hide(&mut self, to: usize, image: Option<(Picture, &str)>) {
+    fn change(&mut self, to: usize, change: Change) {
         let mut link = String::new();
-        if let Some((pic, alt)) = image {
+        if let Change::Text(text) = change {
+            link = text;
+        } else if let Change::Image(pic, alt) = change {
             link.push_str("![");
             for ch in alt.chars() {
                 if ch.is_ascii_punctuation() {
@@ -142,7 +193,7 @@ impl Writer<'_> {
     fn block<'a>(
         &mut self,
         block: &Block,
-        hidden: &mut Peekable<impl Iterator<Item = Hidden<'a>>>,
+        changes: &mut Peekable<impl Iterator<Item = (Range<usize>, Change<'a>)>>,
     ) {
         let source = self.source;
         if self.from < block.span.start {
@@ -150,17 +201,23 @@ impl Writer<'_> {
         }
         let mut before = Before::Nothing;
         let mut at = self.from;
+        let start = self.from;
         for line in &block.lines {
             // A comment or picture can end in a later line.
             at = at.max(line.start);
             while at < line.end {
-                if let Some((span, image)) = hidden.next_if(|h| h.0.start <= at) {
+                if let Some((span, change)) = changes.next_if(|c| c.0.start <= at) {
                     at = span.end;
-                    if image.is_some() {
-                        let gap = self.gap(block, before, true);
-                        self.replace(span.start, &gap);
-                        self.hide(span.end, image);
-                        before = Before::Image;
+                    match change {
+                        Change::Nothing => {}
+                        Change::Image(..) => {
+                            let gap = self.gap(block, before, true);
+                            self.replace(span.start, &gap);
+                            self.change(span.end, change);
+                            before = Before::Image;
+                        }
+                        // Return links for a footnote that ends with this block.
+                        Change::Text(_) => self.change(span.end, change),
                     }
                     continue;
                 }
@@ -194,8 +251,47 @@ impl Writer<'_> {
         let end = source[..block.span.end]
             .trim_end_matches(['\r', '\n'])
             .len();
+        // Removing the entire block can move the next line into a duplicate footnote,
+        // which Rune omits from the preview.
+        let is_mark = self.has_notes && before == Before::Nothing && self.from == start;
         if self.from < end {
-            self.replace(end, "");
+            self.replace(end, if is_mark { NOTHING } else { "" });
+        }
+        if is_mark || before != Before::Nothing {
+            self.end_block(block, changes);
+        }
+    }
+
+    /// An HTML block ends when its block quote, list item, or footnote ends. Insert a blank
+    /// line if the replacement can continue past that boundary.
+    fn end_block<'a>(
+        &mut self,
+        block: &Block,
+        changes: &mut Peekable<impl Iterator<Item = (Range<usize>, Change<'a>)>>,
+    ) {
+        let next = block.span.end;
+        let line = self.source[next..].lines().next().unwrap_or_default();
+        // Use the parser's offset to distinguish quote markers from literal `>` in code.
+        let marks = match &block.next {
+            Some(part) if part.start < next + line.len() => {
+                // A blank line between items can turn a tight list into a loose list.
+                if part.is_next_item {
+                    return;
+                }
+                &line[..part.start.saturating_sub(next)]
+            }
+            _ => &line[..line.len() - gfm::without_marks(line).len()],
+        };
+        if marks == line || !self.source[..next].ends_with('\n') {
+            return;
+        }
+        while let Some((span, change)) = changes.next_if(|c| c.0.start < next) {
+            self.copy(span.start);
+            self.change(span.end, change);
+        }
+        self.copy(next);
+        if self.from == next {
+            self.replace(next, &format!("{marks}\n"));
         }
     }
 
@@ -233,8 +329,8 @@ enum Before {
     Break,
 }
 
-/// Comments, pictures, and the tags around pictures, in the order of the source.
-fn hidden<'a>(source: &'a str, tags: &[Range<usize>]) -> Vec<Hidden<'a>> {
+/// Find comments, images, and the tags that wrap images.
+fn hidden<'a>(source: &'a str, tags: &[Range<usize>]) -> Vec<(Range<usize>, Change<'a>)> {
     let mut found = Vec::new();
     // For each element, its open tags and the number of pictures before them.
     let mut open: [Vec<(Range<usize>, usize)>; AROUND.len()] = Default::default();
@@ -246,9 +342,9 @@ fn hidden<'a>(source: &'a str, tags: &[Range<usize>]) -> Vec<Hidden<'a>> {
         }
         let raw = &source[span.clone()];
         if raw.starts_with("<!--") {
-            found.push((span.clone(), None));
+            found.push((span.clone(), Change::Nothing));
         } else if let Some((pic, alt, end)) = picture(source, &tags[i..]) {
-            found.push((span.start..end, Some((pic, alt))));
+            found.push((span.start..end, Change::Image(pic, alt)));
             pictures += 1;
             from = end;
         } else {
@@ -262,12 +358,11 @@ fn hidden<'a>(source: &'a str, tags: &[Range<usize>]) -> Vec<Hidden<'a>> {
             } else if let Some((start, before)) = open[n].pop()
                 && before < pictures
             {
-                found.push((start, None));
-                found.push((span.clone(), None));
+                found.push((start, Change::Nothing));
+                found.push((span.clone(), Change::Nothing));
             }
         }
     }
-    found.sort_by_key(|h| h.0.start);
     found
 }
 
@@ -275,18 +370,46 @@ struct Block {
     span: Range<usize>,
     /// The text of the block without the marks of the quotes and lists around it.
     lines: Vec<Range<usize>>,
+    next: Option<Next>,
 }
 
-/// Finds the comments and tags, and the HTML blocks they can be in. Rune distinguishes
-/// HTML from escaped text, code spans and fenced code. It emits whole blocks for raw
-/// HTML, so tokenize their contents separately.
-fn read_html(source: &str) -> (Vec<Range<usize>>, Vec<Block>) {
-    let options =
-        Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TABLES | Options::ENABLE_TASKLISTS;
+/// What follows an HTML block.
+struct Next {
+    start: usize,
+    /// The next item belongs to a list that already contains the HTML block.
+    is_next_item: bool,
+}
+
+struct Parts {
+    /// Comments and tags.
+    tags: Vec<Range<usize>>,
+    /// HTML blocks that can contain comments and tags.
+    blocks: Vec<Block>,
+    /// Edits from the Markdown parser.
+    edits: Vec<gfm::Edit>,
+}
+
+/// Collect HTML tags and Markdown edits for the preview. Rune distinguishes HTML from
+/// escaped text, code spans, and fenced code. Parse raw HTML blocks separately to find
+/// individual tags.
+fn read(source: &str) -> Parts {
+    let mut reader = gfm::Reader::new(source);
     let mut tags = Vec::new();
-    let mut blocks = Vec::new();
-    let mut events = Parser::new_ext(source, options).into_offset_iter();
+    let mut blocks: Vec<Block> = Vec::new();
+    let mut is_behind_block = false;
+    let mut events = Parser::new_ext(source, gfm::options()).into_offset_iter();
     while let Some((event, span)) = events.next() {
+        reader.read(&event, &span);
+        if is_behind_block && !matches!(event, Event::End(_)) {
+            is_behind_block = false;
+            if let Some(block) = blocks.last_mut() {
+                block.next = Some(Next {
+                    start: span.start,
+                    // A new list emits a list start event before its first item.
+                    is_next_item: matches!(event, Event::Start(Tag::Item)),
+                });
+            }
+        }
         match event {
             Event::InlineHtml(_) => tags.push(span),
             Event::Start(Tag::HtmlBlock) => {
@@ -313,12 +436,21 @@ fn read_html(source: &str) -> (Vec<Range<usize>>, Vec<Block>) {
                     .take_while(|(e, _)| !matches!(e, Event::End(TagEnd::HtmlBlock)))
                     .map(|(_, range)| range)
                     .collect();
-                blocks.push(Block { span, lines });
+                blocks.push(Block {
+                    span,
+                    lines,
+                    next: None,
+                });
+                is_behind_block = true;
             }
             _ => {}
         }
     }
-    (tags, blocks)
+    Parts {
+        tags,
+        blocks,
+        edits: reader.finish(),
+    }
 }
 
 /// Accept a standalone img, or a complete picture containing sources and one img.
@@ -527,6 +659,12 @@ mod tests {
                 "- a\n\n  <p>\n  <img src=a alt=logo>\n  </p>\n- b",
                 "- a\n\n  IMAGE\n- b",
             ),
+            // End the quote before the next line. Keep adjacent list items together.
+            ("> <img src=a alt=logo>\nnext", "> IMAGE\n\nnext"),
+            ("> > <img src=a alt=logo>\n> next", "> > IMAGE\n> \n> next"),
+            ("> <p>text<!-- c -->\nnext", "> <p>text\n\nnext"),
+            ("- <img src=a alt=logo>\n- next", "- IMAGE\n- next"),
+            ("1. <img src=a alt=logo>\n2. next", "1. IMAGE\n2. next"),
             // Other tags, and tags that are not a pair around the image.
             (
                 "<details>\n<img src=a alt=logo>\n</details>",

@@ -1,0 +1,479 @@
+//! Test how the preview renders GitHub Flavored Markdown and follows links.
+
+use rune::{ElementInfo, Runtime};
+
+use super::heading_tests::{open, rest};
+use super::tests::{prose, until};
+use super::*;
+use crate::render::tests::TempDir;
+
+/// The height of the area above the document.
+const TOP: f32 = 80.0;
+
+/// Return all fully or partially visible document elements with this role.
+fn shown(rt: &Runtime<App>, role: &str) -> Vec<ElementInfo> {
+    let is_shown = |e: &ElementInfo| {
+        let [_, y, _, h] = e.rect;
+        e.path.contains("-rendered/") && y + h > TOP && y < 600.0
+    };
+    let elements = rt.elements().into_iter();
+    elements.filter(|e| e.role == role && is_shown(e)).collect()
+}
+
+fn texts(rt: &Runtime<App>, role: &str) -> Vec<String> {
+    let texts = shown(rt, role).into_iter().filter_map(|e| e.text);
+    texts.collect()
+}
+
+#[track_caller]
+fn find(rt: &Runtime<App>, role: &str, text: &str) -> ElementInfo {
+    let is_it = |e: &ElementInfo| [&e.text, &e.label].into_iter().flatten().any(|t| t == text);
+    let found = shown(rt, role).into_iter().find(is_it);
+    found.unwrap_or_else(|| panic!("No {role} matched {text:?} in {:?}", texts(rt, role)))
+}
+
+/// Click the middle of the first visible element with this text.
+#[track_caller]
+fn click(rt: &mut Runtime<App>, role: &str, text: &str) {
+    let place = find(rt, role, text).rect;
+    click_on(rt, place);
+}
+
+fn click_on(rt: &mut Runtime<App>, [x, y, w, h]: [f32; 4]) {
+    let (x, y) = (x + w / 2.0, y + h / 2.0);
+    rt.pointer_move(x, y);
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rest(rt);
+}
+
+#[track_caller]
+fn is_at_top(rt: &Runtime<App>, role: &str, text: &str) {
+    let y = find(rt, role, text).rect[1];
+    // Allow for the gap that Rune adds above each block in long documents.
+    assert!((-1.0..60.0).contains(&(y - TOP)), "{text}: {y}");
+}
+
+/// Test both sides of Rune's 32-block threshold for virtual lists.
+const FILLERS: [usize; 2] = [8, 60];
+
+fn filler(paragraphs: usize) -> String {
+    format!("{}\n\n", prose(300)).repeat(paragraphs)
+}
+
+#[test]
+fn footnotes_link_to_their_references() {
+    let dir = TempDir::new("footnotes");
+    for paragraphs in FILLERS {
+        let filler = filler(paragraphs);
+        let text = format!(
+            "처음[^b]\n\n{filler}다시[^b]\n\n{filler}- 항목\n\n  안쪽[^a]\n\n{filler}[^a]: 첫 설명\n[^b]: 둘째 설명\n"
+        );
+        let (mut rt, _rx) = open(&dir, &format!("{paragraphs}.md"), &text);
+        click(&mut rt, "link", "¹");
+        // Footnote numbers follow the order of first reference.
+        assert_eq!(texts(&rt, "list-marker"), ["1.", "2."], "{paragraphs}");
+        let note = "둘째 설명 ↩ ↩²";
+        assert!(find(&rt, "text", note).rect[1] < find(&rt, "text", "첫 설명 ↩").rect[1]);
+        click(&mut rt, "link", "↩²");
+        is_at_top(&rt, "text", "다시¹");
+        click(&mut rt, "link", "¹");
+        find(&rt, "text", note);
+        // The first return link leads to the first occurrence of `[^b]`.
+        click(&mut rt, "link", "↩");
+        find(&rt, "text", "처음¹");
+        go_back_from(&mut rt, "첫 설명 ↩");
+        is_at_top(&rt, "text", "안쪽²");
+        assert!(rt.state.notice.is_none());
+    }
+}
+
+/// Scroll to the footnotes and click the return link for the specified note.
+#[track_caller]
+fn go_back_from(rt: &mut Runtime<App>, note: &str) {
+    rt.wheel(400.0, 300.0, -1e6);
+    rest(rt);
+    let top = find(rt, "text", note).rect[1];
+    let links = shown(rt, "link").into_iter();
+    let back = links.filter(|e| e.text.as_deref() == Some("↩") && e.rect[1] > top - 4.0);
+    let back = back.min_by(|a, b| a.rect[1].total_cmp(&b.rect[1]));
+    click_on(rt, back.expect("Missing footnote return link").rect);
+}
+
+#[test]
+fn footnotes_with_similar_names_lead_to_their_own_references() {
+    let dir = TempDir::new("footnote-names");
+    for paragraphs in FILLERS {
+        let filler = filler(paragraphs);
+        // IDs based on labels can collide for the second `[^a]` and the first `[^a-2]`.
+        let text = format!(
+            "하나[^a]\n\n{filler}둘[^a]\n\n{filler}셋[^a-2]\n\n{filler}[^a]: 첫 설명\n[^a-2]: 둘째 설명\n"
+        );
+        let (mut rt, _rx) = open(&dir, &format!("{paragraphs}.md"), &text);
+        go_back_from(&mut rt, "둘째 설명 ↩");
+        is_at_top(&rt, "text", "셋²");
+        click(&mut rt, "link", "²");
+        find(&rt, "text", "둘째 설명 ↩");
+        go_back_from(&mut rt, "첫 설명 ↩ ↩²");
+        is_at_top(&rt, "text", "하나¹");
+        click(&mut rt, "link", "¹");
+        click(&mut rt, "link", "↩²");
+        is_at_top(&rt, "text", "둘¹");
+    }
+}
+
+#[test]
+fn a_footnote_leads_back_to_the_row_of_a_table() {
+    let dir = TempDir::new("footnote-rows");
+    // In tables with more than 32 body rows, Rune creates only the visible rows.
+    for (paragraphs, rows) in [(8, 5), (8, 33), (60, 32), (60, 91)] {
+        let filler = filler(paragraphs);
+        let others: String = (1..rows).map(|n| format!("| {n}행 | 값 |\n")).collect();
+        let table = format!("| 이름[^b] | 값 |\n| --- | --- |\n{others}| 끝[^a] | 값 |\n");
+        let quoted: String = table.lines().map(|line| format!("> {line}\n")).collect();
+        let folded = format!("<details>\n<summary>표</summary>\n\n{table}\n</details>\n");
+        // Add enough columns to exceed the viewport width.
+        let wide = |line: &str| format!("{line}{}\n", " --- |".repeat(20));
+        let wide: String = table.lines().map(wide).collect();
+        for (name, table) in [
+            ("table", table),
+            ("quote", quoted),
+            ("details", folded),
+            ("wide", wide),
+        ] {
+            let notes = "[^a]: 끝 설명\n[^b]: 머리글 설명\n";
+            let text = format!("{filler}{table}\n{filler}{notes}");
+            let name = format!("{name}-{paragraphs}-{rows}.md");
+            let (mut rt, _rx) = open(&dir, &name, &text);
+            go_back_from(&mut rt, "끝 설명 ↩");
+            assert!(!texts(&rt, "text").iter().any(|t| t == "이름¹"), "{name}");
+            is_at_top(&rt, "text", "끝²");
+            go_back_from(&mut rt, "머리글 설명 ↩");
+            find(&rt, "text", "이름¹");
+        }
+    }
+}
+
+const DETAILS: &str = "\
+[이동](#숨은-제목)
+
+> 인용
+
+<details open>
+<summary>열림</summary>
+
+열린 글
+
+</details>
+
+<details>
+<summary>**바깥** `a`</summary>
+
+바깥 글
+
+> <details>
+> <summary>안쪽</summary>
+>
+> ## 숨은 제목
+>
+> 안쪽 글
+>
+> </details>
+
+</details>
+
+<details>
+
+## 첫 제목
+
+</details>
+
+";
+
+/// Return the label and open state of each visible `<details>` section.
+fn details(rt: &Runtime<App>) -> Vec<(String, bool)> {
+    let buttons = shown(rt, "button").into_iter();
+    buttons
+        .map(|e| (e.label.unwrap(), e.expanded.unwrap()))
+        .collect()
+}
+
+#[test]
+fn details_open_and_close() {
+    let dir = TempDir::new("details");
+    for paragraphs in FILLERS {
+        let name = format!("{paragraphs}.md");
+        let text = format!("{DETAILS}{}", filler(paragraphs));
+        let (mut rt, rx) = open(&dir, &name, &text);
+        let state = |name: &str, is_open| (name.to_owned(), is_open);
+        let has = |rt: &Runtime<App>, text: &str| texts(rt, "text").iter().any(|t| t == text);
+        let outer = "바깥 a";
+        let without = "Details";
+        assert_eq!(
+            details(&rt),
+            [
+                state("열림", true),
+                state(outer, false),
+                state(without, false)
+            ]
+        );
+        assert!(has(&rt, "열린 글") && !has(&rt, "바깥 글"));
+
+        click(&mut rt, "button", "열림");
+        click(&mut rt, "button", outer);
+        let opened = [
+            state("열림", false),
+            state(outer, true),
+            state("안쪽", false),
+            state(without, false),
+        ];
+        assert_eq!(details(&rt), opened);
+        assert!(!has(&rt, "열린 글") && has(&rt, "바깥 글") && !has(&rt, "안쪽 글"));
+        // Reloading the file preserves both open and closed states.
+        std::fs::write(dir.0.join(&name), format!("새 판\n\n{text}")).unwrap();
+        let id = rt.state.here().shown().unwrap().id;
+        until(&mut rt, &rx, |s| {
+            s.shown_text(id).unwrap().top_line() == "새 판"
+        });
+        rest(&mut rt);
+        assert!(has(&rt, "새 판"));
+        assert_eq!(details(&rt), opened);
+
+        // Following a heading link opens every enclosing section.
+        click(&mut rt, "button", outer);
+        assert_eq!(details(&rt)[1], state(outer, false));
+        click(&mut rt, "link", "이동");
+        is_at_top(&rt, "heading", "숨은 제목");
+        assert!(has(&rt, "안쪽 글"));
+        rt.update(|s, tx| s.follow(id, "#첫-제목", tx));
+        rest(&mut rt);
+        is_at_top(&rt, "button", without);
+        find(&rt, "heading", "첫 제목");
+    }
+}
+
+/// Use the section name in both the summary and the heading.
+fn section(name: &str) -> String {
+    format!("<details>\n<summary>{name}</summary>\n\n## 제목 {name}\n\n</details>\n\n")
+}
+
+#[test]
+fn a_link_opens_the_details_around_its_heading() {
+    let dir = TempDir::new("details-order");
+    let in_note = |label: &str, section: &str| {
+        let lines = section.lines().map(|line| format!("    {line}\n"));
+        format!(
+            "[^{label}]: 설명 {label}\n\n{}\n",
+            lines.collect::<String>()
+        )
+    };
+    for paragraphs in FILLERS {
+        // Rune displays footnotes at the end in order of first reference. It ignores
+        // duplicate definitions.
+        let text = [
+            "글[^나]\n\n".to_owned(),
+            in_note("다", &section("다")),
+            in_note("가", &section("가")),
+            in_note("나", &format!("더[^가]\n\n{}", section("나"))),
+            in_note("나", &section("버림")),
+            section("본문 1"),
+            "<details\n>\n\n<details/>\n\n".to_owned(),
+            section("본문 2"),
+            filler(paragraphs),
+        ];
+        let names = ["본문 1", "본문 2", "나", "가", "다"];
+        for name in names {
+            let file = format!("{name}-{paragraphs}.md");
+            let (mut rt, rx) = open(&dir, &file, &text.concat());
+            let id = rt.state.here().shown().unwrap().id;
+            rt.update(|s, tx| s.follow(id, &format!("#제목-{}", name.replace(' ', "-")), tx));
+            rest(&mut rt);
+            find(&rt, "heading", &format!("제목 {name}"));
+            // Fit all sections on one screen to verify that only the target section is open.
+            std::fs::write(dir.0.join(&file), names.map(section).concat()).unwrap();
+            until(&mut rt, &rx, |s| {
+                s.shown_text(id).unwrap().top_line() == "<details>"
+            });
+            rest(&mut rt);
+            let expected = names.map(|other| (other.to_owned(), other == name));
+            assert_eq!(details(&rt), expected);
+        }
+    }
+}
+
+#[test]
+fn details_stay_open_when_the_file_changes() {
+    let dir = TempDir::new("details-changes");
+    let part = |name: &str, body: &str| {
+        format!("<details>\n<summary>{name}</summary>\n\n{body}\n\n</details>\n\n")
+    };
+    // Each case lists the sections before and after the edit. `true` marks an open section.
+    type Parts<'a> = &'a [(&'a str, &'a str, bool)];
+    let cases: &[(&str, Parts, Parts)] = &[
+        (
+            "section inserted at the start",
+            &[("가", "글", false), ("나", "글", true)],
+            &[("새", "글", false), ("가", "글", false), ("나", "글", true)],
+        ),
+        (
+            "sections reordered and text updated",
+            &[("가", "글", false), ("나", "글", true)],
+            &[("나", "새 글", true), ("가", "새 글", false)],
+        ),
+        (
+            "new section with the same summary",
+            &[("풀이", "1", false), ("풀이", "2", true)],
+            &[
+                ("풀이", "0", false),
+                ("풀이", "1", false),
+                ("풀이", "2", true),
+            ],
+        ),
+        (
+            "middle section edited among three with the same summary",
+            &[
+                ("풀이", "1", false),
+                ("풀이", "2", true),
+                ("풀이", "3", false),
+            ],
+            &[
+                ("풀이", "1", false),
+                ("풀이", "다시", true),
+                ("풀이", "3", false),
+            ],
+        ),
+        (
+            "two sections match the old summary but neither matches the old text",
+            &[("풀이", "1", true), ("끝", "글", true)],
+            &[
+                ("풀이", "가", false),
+                ("풀이", "나", false),
+                ("끝", "글", true),
+            ],
+        ),
+        (
+            "open section removed",
+            &[("풀이", "1", false), ("풀이", "2", true)],
+            &[("풀이", "0", false), ("풀이", "1", false)],
+        ),
+    ];
+    for paragraphs in FILLERS {
+        for (n, (what, old, new)) in cases.iter().enumerate() {
+            let document = |parts: Parts| -> String {
+                let parts = parts.iter().map(|(name, body, _)| part(name, body));
+                parts.collect::<String>() + &filler(paragraphs)
+            };
+            let states = |parts: Parts| -> Vec<(String, bool)> {
+                let states = parts.iter();
+                states
+                    .map(|(name, _, is_open)| ((*name).to_owned(), *is_open))
+                    .collect()
+            };
+            let name = format!("{paragraphs}-{n}.md");
+            let (mut rt, rx) = open(&dir, &name, &document(old));
+            for (i, _) in old.iter().enumerate().filter(|(_, part)| part.2) {
+                let place = shown(&rt, "button")[i].rect;
+                click_on(&mut rt, place);
+            }
+            assert_eq!(details(&rt), states(old), "{what}");
+            std::fs::write(dir.0.join(&name), format!("새 판\n\n{}", document(new))).unwrap();
+            let id = rt.state.here().shown().unwrap().id;
+            until(&mut rt, &rx, |s| {
+                s.shown_text(id).unwrap().top_line() == "새 판"
+            });
+            rest(&mut rt);
+            assert_eq!(details(&rt), states(new), "{what}");
+        }
+    }
+}
+
+#[test]
+fn an_unfinished_version_of_the_file_keeps_the_details() {
+    let dir = TempDir::new("details-unfinished");
+    for paragraphs in FILLERS {
+        let filler = filler(paragraphs);
+        let part = |front: &str, body: &str| {
+            format!("{front}\n\n글[^a]\n\n[^a]: 설명\n\n{body}\n\n{filler}")
+        };
+        let open_tag = "<details>\n<summary>본문</summary>\n\n숨은 글";
+        let in_note = "    <details>\n    <summary>각주</summary>\n\n    각주 글\n\n";
+        let finished = format!("{in_note}    </details>\n\n{open_tag}\n\n</details>");
+        let name = format!("{paragraphs}.md");
+        let (mut rt, rx) = open(&dir, &name, &part("처음", &finished));
+        let id = rt.state.here().shown().unwrap().id;
+        click(&mut rt, "button", "본문");
+        let is_open = [("본문".to_owned(), true)];
+        assert_eq!(details(&rt), is_open);
+        // Unmatched tags in the footnote and the document body.
+        for (i, unfinished) in [
+            format!("    </details>\n\n{open_tag}"),
+            format!("{in_note}{open_tag}"),
+            format!("{in_note}    </details>\n\n    </details>\n\n{open_tag}"),
+            format!("    <details\n\n{open_tag}\n\n</details"),
+        ]
+        .iter()
+        .enumerate()
+        {
+            for (front, body) in [("미완성", unfinished), ("완성", &finished)] {
+                let front = format!("{front} {i}");
+                std::fs::write(dir.0.join(&name), part(&front, body)).unwrap();
+                until(&mut rt, &rx, |s| {
+                    s.shown_text(id).unwrap().top_line() == front
+                });
+                rest(&mut rt);
+                find(&rt, "text", &front);
+                assert_eq!(details(&rt), is_open, "{front}");
+                find(&rt, "text", "숨은 글");
+            }
+        }
+    }
+}
+
+#[test]
+fn alerts_have_a_title_in_a_color_of_the_theme() {
+    let dir = TempDir::new("alerts");
+    let names = ["Note", "Tip", "Important", "Warning", "Caution"];
+    let alerts = names.map(|name| format!("> [!{}]\n> 글 {name}\n\n", name.to_uppercase()));
+    let text = format!("{}> 인용\n", alerts.concat());
+    let (mut rt, _rx) = open(&dir, "a.md", &text);
+    let mut before = Vec::new();
+    for theme in [Theme::Light, Theme::Dark] {
+        rt.update(|s, _| s.settings.theme = theme);
+        rest(&mut rt);
+        let mut colors = Vec::new();
+        for name in names {
+            assert_eq!(find(&rt, "note", name).label.as_deref(), Some(name));
+            colors.push(find(&rt, "text", name).text_color);
+            let body = find(&rt, "text", &format!("글 {name}")).text_color;
+            assert_eq!(body, find(&rt, "text", "인용").text_color, "{name}");
+            assert!(!colors.contains(&body), "{name}");
+        }
+        assert_ne!(colors, before);
+        before = colors;
+    }
+}
+
+#[test]
+fn tasks_show_their_state_but_do_not_change() {
+    let dir = TempDir::new("tasks");
+    let text = "- [x] 끝낸 일\n- [ ] 남은 일\n\n| 가 |\n| --- |\n| 첫 줄<br>둘째 줄 |\n";
+    let (mut rt, _rx) = open(&dir, "a.md", text);
+    let state = |rt: &Runtime<App>, name: &str| {
+        let tree = rt.accessibility_json().to_string();
+        let start = tree.find(&format!(r#""name":"{name}","role":"check-box""#));
+        let states = tree[start.unwrap()..]
+            .split_once(r#""states":["#)
+            .unwrap()
+            .1;
+        states.split_once(']').unwrap().0.to_owned()
+    };
+    for _ in 0..2 {
+        assert_eq!(state(&rt, "끝낸 일"), r#""read-only","checked""#);
+        assert_eq!(state(&rt, "남은 일"), r#""read-only","unchecked""#);
+        click(&mut rt, "checkbox", "남은 일");
+    }
+    assert_eq!(std::fs::read_to_string(dir.0.join("a.md")).unwrap(), text);
+    let [_, _, _, one] = find(&rt, "text", "남은 일").rect;
+    let [_, _, _, two] = find(&rt, "text", "첫 줄\n둘째 줄").rect;
+    assert!((two / one - 2.0).abs() < 0.1, "{one} {two}");
+}

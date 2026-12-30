@@ -9,6 +9,8 @@ mod drag_tests;
 #[cfg(test)]
 mod filter_tests;
 mod forward;
+#[cfg(test)]
+mod gfm_tests;
 mod halves;
 #[cfg(test)]
 mod heading_tests;
@@ -1148,7 +1150,7 @@ impl App {
             return;
         };
         match document.target(link) {
-            Target::Heading(heading) => text.go_to_heading(&heading, tx),
+            Target::Anchor(id) => text.go_to_anchor(&id, tx),
             Target::Web => {
                 // A malformed address opens nothing.
                 let _ = tx.open_url(link);

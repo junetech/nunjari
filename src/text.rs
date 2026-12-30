@@ -313,12 +313,12 @@ impl TextView {
         self.markdown.as_mut().filter(|_| !self.source)
     }
 
-    /// Scroll the rendered document to the heading with this ID.
-    pub fn go_to_heading(&mut self, id: &str, tx: &mut Tx) {
+    /// Scroll to a heading, footnote, or footnote reference in the rendered document.
+    pub fn go_to_anchor(&mut self, id: &str, tx: &mut Tx) {
         if let Some(text) = self.text.clone()
             && let Some(r) = self.rendered()
         {
-            r.go_to_heading(&text, id, tx);
+            r.go_to_anchor(&text, id, tx);
         }
     }
 
