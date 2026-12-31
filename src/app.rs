@@ -10,6 +10,9 @@ mod compat_tests;
 mod details_tests;
 #[cfg(test)]
 mod drag_tests;
+mod external;
+#[cfg(test)]
+mod external_tests;
 #[cfg(test)]
 mod filter_tests;
 mod forward;
@@ -62,6 +65,7 @@ use crate::source::Location;
 use crate::synctex::{Around, Links};
 use crate::text::TextView;
 use crate::watch;
+use external::{External, Opener};
 use halves::{Dragged, Half, beside, takes_tabs};
 use windows::Windows;
 
@@ -188,12 +192,13 @@ enum Aim {
     Page { line: usize, pdf: Option<u64> },
 }
 
-/// Overlay above the document area, either a searchable picker or the About dialog.
+/// A picker, the About dialog or a link confirmation dialog over the document.
 enum Panel {
     Files(Files),
     Pdfs(forward::Pdfs),
     Fonts(Fonts),
     About,
+    External(External),
 }
 
 /// The state of one window.
@@ -236,6 +241,7 @@ pub struct App {
     over: Option<usize>,
     /// Current window title.
     title: String,
+    /// Unique ID for the next tab or link confirmation dialog in this window.
     next_id: u64,
     /// The last server and folder the user viewed.
     server: Option<(String, String)>,
@@ -803,7 +809,7 @@ impl App {
                 fonts.list.scroll_to_chosen(tx);
                 return self.try_font(tx);
             }
-            Some(Panel::About) | None => {}
+            Some(Panel::About | Panel::External(_)) | None => {}
         }
         for viewer in self.viewers() {
             if let Viewer::Pdf(p) = viewer {
@@ -842,7 +848,7 @@ impl App {
             Panel::Files(files) => Some(&files.list),
             Panel::Pdfs(pdfs) => Some(&pdfs.list),
             Panel::Fonts(fonts) => Some(&fonts.list),
-            Panel::About => None,
+            Panel::About | Panel::External(_) => None,
         }
     }
 
@@ -851,7 +857,7 @@ impl App {
             Panel::Files(files) => Some(&mut files.list),
             Panel::Pdfs(pdfs) => Some(&mut pdfs.list),
             Panel::Fonts(fonts) => Some(&mut fonts.list),
-            Panel::About => None,
+            Panel::About | Panel::External(_) => None,
         }
     }
 
@@ -896,7 +902,7 @@ impl App {
                 self.close_panel();
                 self.write_settings();
             }
-            Some(Panel::Fonts(_) | Panel::About) | None => {}
+            Some(Panel::Fonts(_) | Panel::About | Panel::External(_)) | None => {}
         }
     }
 
@@ -1147,8 +1153,8 @@ impl App {
         }
     }
 
-    /// Follow a heading, footnote or return link in this document. Open relative document
-    /// links in a tab and HTTP or HTTPS links in the default browser.
+    /// Jump within this document or open a relative link in a tab.
+    /// Ask before opening a link in the browser or mail app.
     pub fn follow(&mut self, id: u64, link: &str, tx: &mut Tx) {
         let Some(text) = self.text_in(id) else {
             return;
@@ -1158,9 +1164,10 @@ impl App {
         };
         match document.target(link) {
             Target::Anchor(anchor) => text.go_to_anchor(&anchor, tx),
-            Target::Web => {
-                // A malformed address opens nothing.
-                let _ = tx.open_url(link);
+            Target::Web(address) => self.ask_external(Opener::Browser, address, tx),
+            Target::Mail(address) => self.ask_external(Opener::Mail, address, tx),
+            Target::UnsupportedMail => {
+                self.notice = Some(language::mail_not_supported().to_owned());
             }
             Target::File(path) if !matches!(&path, Location::Local(p) if p.is_dir()) => {
                 self.open_file(path, tx);
@@ -1830,6 +1837,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
             ),
             Panel::Fonts(fonts) => fonts.view(&k, dark),
             Panel::About => about::view(s.kept.as_ref().map(settings::Store::path), &k),
+            Panel::External(asked) => asked.view(&k),
         }
     }))
 }

@@ -196,6 +196,19 @@ texts! {
     selection_changed() "메뉴를 연 뒤 문서나 선택한 내용이 바뀌었습니다.", "The document or selection changed after you opened the menu.";
     path_not_written() "파일 경로에 텍스트로 표현할 수 없는 문자가 있습니다.", "Cannot represent this file path as text.";
 
+    // Links to web pages and mail addresses.
+    ask_browser() "이 주소를 브라우저에서 열까요?", "Open this address in your browser?";
+    open_browser() "브라우저에서 열기", "Open in browser";
+    browser_not_opened() "브라우저를 열 수 없습니다.", "Couldn’t open the browser.";
+    ask_mail() "이 주소로 메일을 작성할까요?", "Compose an email to this address?";
+    open_mail() "메일 앱 열기", "Open mail app";
+    mail_not_opened() "메일 앱을 열 수 없습니다.", "Couldn’t open the mail app.";
+    mail_not_supported() "받는 사람의 주소 하나만 있는 메일 링크를 열 수 있습니다.", "Email links must contain just one address and no other fields.";
+    copy_address() "주소 복사", "Copy address";
+    address_copied() "주소를 복사했습니다.", "Address copied.";
+    address_not_copied() "주소를 클립보드에 복사하지 못했습니다.", "Could not copy the address to the clipboard.";
+    cancel() "취소", "Cancel";
+
     // About this program.
     about() "Nunjari 정보", "About Nunjari";
     version(number: &str) "버전 {number}", "Version {number}";

@@ -23,25 +23,14 @@ struct Edit {
 
 impl Preview {
     pub fn new(source: &str) -> Self {
-        let has = |names: &[&str]| {
-            source.split('<').skip(1).any(|s| {
-                let starts = |name: &&str| {
-                    s.get(..name.len())
-                        .is_some_and(|n| n.eq_ignore_ascii_case(name))
-                };
-                names.iter().any(starts)
-            })
-        };
-        let has_details = has(&["details"]);
-        // Escape these tags in table cells even when the opening tag is missing.
-        let has_tag = has_details || has(&["/details", "summary", "/summary"]);
         // Most documents need neither a second parse nor a copy of the source.
-        let mut preview = match has_tag || gfm::is_needed(source) {
+        let mut preview = match gfm::is_needed(source) {
             true => Self::changed(source),
             false => Self::default(),
         };
         // Skip the metadata lookup unless the source contains a possible opening tag.
-        if has_details {
+        let mut tags = source.split('<').skip(1).filter_map(|s| s.get(..7));
+        if tags.any(|name| name.eq_ignore_ascii_case("details")) {
             preview.details = Details::new(preview.body(source), |range| {
                 source.get(preview.original(range.start)..preview.original(range.end))
             });
@@ -223,6 +212,7 @@ mod tests {
         let folder = Location::parse("server:/project".as_ref(), None);
         let (dark, light, _) = images(doc).remove(0);
         assert_eq!(target(&folder, &dark), Target::Refused);
-        assert_eq!(target(&folder, &light), Target::Web);
+        let page = "https://example.org/a.png".to_owned();
+        assert_eq!(target(&folder, &light), Target::Web(page));
     }
 }
