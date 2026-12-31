@@ -791,7 +791,7 @@ impl App {
     fn typed(&mut self, tx: &mut Tx) {
         match &mut self.panel {
             Some(Panel::Files(files)) => {
-                files.search(self.folder.as_ref(), None);
+                files.typed(self.folder.as_ref());
                 return files.list.scroll_to_chosen(tx);
             }
             Some(Panel::Pdfs(pdfs)) => {
@@ -875,11 +875,9 @@ impl App {
     /// Open the selected file or save the selected font.
     pub fn take_chosen(&mut self, tx: &mut Tx) {
         self.try_font(tx);
-        match &self.panel {
+        match &mut self.panel {
             Some(Panel::Files(files)) => {
-                let folder = self.folder.as_ref();
-                let path = files.list.chosen().zip(folder).map(|(c, f)| f.full_path(c));
-                if let Some(path) = path {
+                if let Some(path) = files.submit(self.folder.as_ref()) {
                     self.close_panel();
                     self.open_file(path, tx);
                 }
@@ -975,10 +973,13 @@ impl App {
         if self.panel.is_some() {
             return;
         }
+        let Some(wake) = self.wake.clone() else {
+            return;
+        };
         if let Some(folder) = &mut self.folder {
             folder.find_files();
         }
-        self.panel = Some(Panel::Files(Files::new(self.folder.as_ref())));
+        self.panel = Some(Panel::Files(Files::new(self.folder.as_ref(), wake)));
     }
 
     /// Access the Git diff even when another tab is active.
@@ -1540,6 +1541,16 @@ pub fn poll(s: &mut App, _: f64, tx: &mut Tx) -> bool {
         s.update_finder(tx);
     }
     let mut shown = false;
+    if let Some(Panel::Files(files)) = &mut s.panel
+        && let Some(open) = files.poll()
+    {
+        shown = true;
+        if open {
+            s.take_chosen(tx);
+        } else {
+            files.list.scroll_to_chosen(tx);
+        }
+    }
     for tab in s.halves.iter_mut().filter_map(Half::shown_mut) {
         shown |= match &mut tab.viewer {
             Some(Viewer::Pdf(p)) => {
@@ -3822,7 +3833,7 @@ pub mod tests {
         assert!(rt.state.panel.is_none());
         press(&mut rt, Key::Command('w'));
         assert_eq!(names(&rt.state), ["domain.txt"]);
-        // Without a folder there is nothing to find.
+        // Without a folder, an empty query has no results.
         rt.update(|s, tx| s.close_folder(tx));
         press(&mut rt, Key::Command('p'));
         press(&mut rt, Key::Enter);
