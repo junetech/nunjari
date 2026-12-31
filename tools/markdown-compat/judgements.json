@@ -1,0 +1,34 @@
+{
+ "gfm": {
+  "49": {"verdict": "mismatch", "class": "app or Rune error: empty heading", "note": "Rune drops a heading without text (flush_inline in parser/builder.rs). No text is lost.", "shown": ["4f53cda18c2b"]},
+  "279": {"verdict": "match", "class": "checked in a window", "note": "Block values leave out the state. The window test task_examples_show_their_boxes checks it.", "shown": ["3e1f3fc5742c"]},
+  "280": {"verdict": "match", "class": "checked in a window", "note": "Block values leave out the state. The window test task_examples_show_their_boxes checks it.", "shown": ["060b0bd9ccb8"]},
+  "288": {"verdict": "mismatch", "class": "app or Rune error: comment between blocks", "note": "PR #5 removed the comment before it parsed the document, so the blocks around it became one.", "shown": ["ea7c2da05e5c"]},
+  "289": {"verdict": "mismatch", "class": "app or Rune error: comment between blocks", "note": "PR #5 removed the comment before it parsed the document, so the blocks around it became one.", "shown": ["1d0bc9cf934f"]},
+  "308": {"verdict": "mismatch", "class": "intended: math", "note": "Rune documents \\[...\\] as display math (parser/math.rs). The example escapes the brackets.", "shown": ["c47016315d8a"]},
+  "335": {"verdict": "mismatch", "class": "app or Rune error: line breaks from references", "note": "A browser shows the line feeds from &#10; as one space. Rune starts new lines.", "shown": ["7c321bedc230"]},
+  "484": {"verdict": "mismatch", "class": "intended: html image", "note": "The preview shows HTML images as blocks and does not read the title.", "shown": ["a1c767440061", "fea2393b9e75"]},
+  "583": {"verdict": "mismatch", "class": "app or Rune error: image in an image description", "note": "The outer image is lost. The inner image and the text around it appear instead.", "shown": ["d064339d9b9d"]},
+  "611": {"verdict": "mismatch", "class": "intended: extended autolink", "note": "The parser of GitHub (cmark-gfm 0.29.0.gfm.13) also links this address with its extensions.", "shown": ["6568722238b6"]},
+  "613": {"verdict": "mismatch", "class": "app or Rune error: mail link without mailto:", "note": "The link leads to a relative file with the name of the address.", "shown": ["d7158b4418e9"]},
+  "614": {"verdict": "mismatch", "class": "app or Rune error: mail link without mailto:", "note": "The link leads to a relative file with the name of the address.", "shown": ["0d5abb431b1c"]},
+  "617": {"verdict": "mismatch", "class": "intended: extended autolink", "note": "The example shows the rules without extensions. Section 6.9 of GFM links the address, and so does cmark-gfm.", "shown": ["2e679d5eeb39"]},
+  "620": {"verdict": "mismatch", "class": "intended: extended autolink", "note": "The example shows the rules without extensions. Section 6.9 of GFM links the address, and so does cmark-gfm.", "shown": ["a2a77e4f3795"]},
+  "649": {"verdict": "mismatch", "class": "intended: comments of CommonMark 0.31", "note": "CommonMark 0.31.2 allows this comment. Rune follows that version, and so does cmark-gfm 0.29.0.gfm.13.", "shown": ["2cb708707ec2"]},
+  "650": {"verdict": "mismatch", "class": "intended: comments of CommonMark 0.31", "note": "CommonMark 0.31.2 allows both comments, and Rune follows that version. cmark-gfm 0.29.0.gfm.13 allows only the first.", "shown": ["358be9249936"]}
+ },
+ "commonmark": {
+  "12": {"verdict": "mismatch", "class": "intended: math", "note": "Rune documents \\[...\\] as display math (parser/math.rs). The example escapes the brackets.", "shown": ["c47016315d8a"]},
+  "39": {"verdict": "mismatch", "class": "app or Rune error: line breaks from references", "note": "A browser shows the line feeds from &#10; as one space. Rune starts new lines.", "shown": ["7c321bedc230"]},
+  "79": {"verdict": "mismatch", "class": "app or Rune error: empty heading", "note": "Rune drops a heading without text (flush_inline in parser/builder.rs). No text is lost.", "shown": ["4f53cda18c2b"]},
+  "308": {"verdict": "mismatch", "class": "app or Rune error: comment between blocks", "note": "PR #5 removed the comment before it parsed the document, so the blocks around it became one.", "shown": ["ea7c2da05e5c"]},
+  "309": {"verdict": "mismatch", "class": "app or Rune error: comment between blocks", "note": "PR #5 removed the comment before it parsed the document, so the blocks around it became one.", "shown": ["1d0bc9cf934f"]},
+  "475": {"verdict": "mismatch", "class": "intended: html image", "note": "The preview shows HTML images as blocks and does not read the title.", "shown": ["a1c767440061", "fea2393b9e75"]},
+  "574": {"verdict": "mismatch", "class": "app or Rune error: image in an image description", "note": "The outer image is lost. The inner image and the text around it appear instead.", "shown": ["d064339d9b9d"]},
+  "602": {"verdict": "mismatch", "class": "intended: extended autolink", "note": "The parser of GitHub (cmark-gfm 0.29.0.gfm.13) also links this address with its extensions.", "shown": ["e81fcc5cad41"]},
+  "604": {"verdict": "mismatch", "class": "app or Rune error: mail link without mailto:", "note": "The link leads to a relative file with the name of the address.", "shown": ["d7158b4418e9"]},
+  "605": {"verdict": "mismatch", "class": "app or Rune error: mail link without mailto:", "note": "The link leads to a relative file with the name of the address.", "shown": ["0d5abb431b1c"]},
+  "608": {"verdict": "mismatch", "class": "intended: extended autolink", "note": "The example shows the rules without extensions. Section 6.9 of GFM links the address, and so does cmark-gfm.", "shown": ["5e0b07b03060"]},
+  "611": {"verdict": "mismatch", "class": "intended: extended autolink", "note": "The example shows the rules without extensions. Section 6.9 of GFM links the address, and so does cmark-gfm.", "shown": ["1d7285e1dc30"]}
+ }
+}

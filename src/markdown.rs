@@ -1,6 +1,8 @@
 //! Render only the Markdown blocks in or near the viewport. This keeps selection responsive and
 //! limits the number of formulas rendered at once.
 
+#[cfg(test)]
+mod compat_tests;
 mod details;
 mod gfm;
 mod html;
