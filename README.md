@@ -72,6 +72,7 @@ Nunjari does almost nothing when idle.
 ### Markdown, PDF & TeX
 
 - Switch between Markdown source and a rendered view with tables and math.
+- In the Markdown preview, check the address before opening a web or email link. You can also copy the address or cancel.
 - Select and search for text in PDFs. When you rebuild a PDF, Nunjari reloads it and keeps your place.
 - `Ctrl`-click to jump between TeX and PDF with SyncTeX.
   - Compile your TeX document with `-synctex=1`.
@@ -229,7 +230,7 @@ After your agent updates the file, click **Refresh** or reopen `Ctrl+P`.
 
 Nunjari is available under the [MIT License](LICENSE).
 
-The [test data](src/app.rs#L3934-L3949) includes three sentences quoted verbatim from [정동경's 2025 article](https://doi.org/10.25024/ksq.48.3.202509.166).
+The [test data](https://github.com/junetech/nunjari/blob/7094545a08d0fecc9608555ff0ba015e48463416/src/app.rs#L4162-L4177) includes three sentences quoted verbatim from [정동경's 2025 article](https://doi.org/10.25024/ksq.48.3.202509.166).
 Nunjari's MIT license does not cover these sentences.
 [CC BY-ND 4.0](https://creativecommons.org/licenses/by-nd/4.0/) allows you to share those sentences unchanged with attribution.
 
