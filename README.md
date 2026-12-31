@@ -191,6 +191,21 @@ If you close them one at a time, only the last window reopens.
 | Reset zoom | `Ctrl+0` |
 | Jump between TeX and PDF | `Ctrl` + click |
 
+### File actions
+
+Right-click a file in **Files** or **Changed** to see the available actions. The shortcuts below work while a file in either list has focus.
+
+| Action | Shortcut | Availability |
+| --- | --- | --- |
+| Open to the Side | `Ctrl+Enter` | Local and SSH |
+| Open with Default App | `Alt+Enter` | Local only |
+| Reveal in File Manager | `Shift+Alt+R` | Local only |
+| Download a local copy | | SSH only |
+| Copy Relative Path | `Ctrl+C` | Local and SSH |
+| Copy Absolute Path | `Ctrl+Shift+C` | Local and SSH |
+
+Relative paths start at the folder you opened. Over SSH, Nunjari copies the path on the server without the host name. For deleted files, you can still copy either path.
+
 ## Settings
 
 Open the **View** menu to change the theme and fonts or switch between English and Korean.

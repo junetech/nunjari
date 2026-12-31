@@ -8,11 +8,15 @@ mod changes_tests;
 mod compat_tests;
 #[cfg(test)]
 mod details_tests;
+mod download;
 #[cfg(test)]
 mod drag_tests;
 mod external;
 #[cfg(test)]
 mod external_tests;
+mod file_actions;
+#[cfg(test)]
+mod file_actions_tests;
 #[cfg(test)]
 mod filter_tests;
 mod forward;
@@ -253,6 +257,7 @@ pub struct App {
     math: math::Client,
     /// Receiver for errors from the external editor launcher.
     opening: Option<Receiver<String>>,
+    downloads: Vec<Receiver<String>>,
 }
 
 /// The name of something that the user can open.
@@ -330,6 +335,7 @@ impl App {
             notice: None,
             math: math::Client::default(),
             opening: None,
+            downloads: Vec::new(),
         }
     }
 
@@ -1583,7 +1589,7 @@ pub fn poll(s: &mut App, _: f64, tx: &mut Tx) -> bool {
         .changes_mut()
         .is_some_and(|c| c.poll(tx) | c.follow(listed_changes, tx));
     let drawn = s.math.changed();
-    let refused = s.poll_editor();
+    let refused = s.poll_editor() | s.poll_downloads();
     let title = match s.here().shown() {
         Some(tab) => format!("{} - Nunjari", title(tab)),
         None => "Nunjari".to_owned(),
@@ -1597,6 +1603,9 @@ pub fn poll(s: &mut App, _: f64, tx: &mut Tx) -> bool {
 
 /// Handle the chord before the diff viewer can treat it as ordinary Copy.
 pub fn on_key_capture(s: &mut App, key: &KeyEvent, tx: &mut Tx) -> bool {
+    if s.panel.is_none() && !tx.text_focused() && s.file_shortcut(key, tx) {
+        return true;
+    }
     if !reference::SHORTCUT.matches_key(key) {
         return false;
     }
@@ -2182,6 +2191,11 @@ fn file(s: &App, i: usize, k: &Kit) -> El {
         } else {
             k.c.text_base
         }));
+    if !dir {
+        let path = r.path.clone();
+        line =
+            line.on_secondary_press(move |s: &mut App, at, tx| s.file_menu(&path, false, at, tx));
+    }
     if selected {
         line = line.fill(k.c.bg_base);
     }
@@ -2200,6 +2214,7 @@ fn changed_file(s: &App, i: usize, k: &Kit) -> El {
     };
     let (folder, name) = path.rsplit_once('/').unwrap_or(("", path));
     let target = path.to_owned();
+    let menu_path = target.clone();
     row()
         .w_full()
         .h(ROW)
@@ -2209,6 +2224,7 @@ fn changed_file(s: &App, i: usize, k: &Kit) -> El {
         .role("button")
         .label(format!("{state} {path}"))
         .focusable(true)
+        .on_secondary_press(move |s: &mut App, at, tx| s.file_menu(&menu_path, true, at, tx))
         .on_press(move |s: &mut App, tx: &mut Tx| {
             if compared {
                 s.show_changes(tx);
