@@ -170,6 +170,19 @@ impl App {
         }
     }
 
+    /// Keep the current view in place, including a changes tab that cannot be duplicated.
+    pub(super) fn open_side(&mut self, path: Location, tx: &mut Tx) {
+        if self.halves.len() == 1 && self.here().shown().is_some() {
+            self.add_half(1);
+            self.half = 1;
+            self.add(path);
+            self.rearranged(tx);
+        } else {
+            self.go_to_half(1 - self.half);
+            self.open_file(path, tx);
+        }
+    }
+
     /// Whether [`App::split`] can split or join the panes.
     pub(super) fn can_split(&self) -> bool {
         let one = |t: &Tab| t.kind == Kind::File || self.can_move(t.id, 1);

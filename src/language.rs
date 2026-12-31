@@ -205,9 +205,30 @@ texts! {
     // The menu of selected text.
     copy() "복사", "Copy";
     copy_reference() "참조 복사", "Copy reference";
+    open_side() "옆 칸에 열기", "Open to the Side";
+    open_default() "기본 앱으로 열기", "Open with Default App";
+    reveal_file() "파일 탐색기에서 보기", "Reveal in File Manager";
+    copy_relative() "상대 경로 복사", "Copy Relative Path";
+    copy_absolute() "절대 경로 복사", "Copy Absolute Path";
+    download() "다운로드", "Download";
+    downloaded(path: &str) "{path}에 저장했습니다.", "Saved to {path}";
+    download_failed(problem: &str) "파일을 다운로드하지 못했습니다. {problem}", "Couldn’t download the file. {problem}";
     reference_not_copied(problem: &str) "참조를 복사하지 않았습니다. {problem}", "Reference not copied. {problem}";
     selection_changed() "메뉴를 연 뒤 문서나 선택한 내용이 바뀌었습니다.", "The document or selection changed after you opened the menu.";
     path_not_written() "파일 경로에 텍스트로 표현할 수 없는 문자가 있습니다.", "Cannot represent this file path as text.";
+
+    // Links to web pages and mail addresses.
+    ask_browser() "이 주소를 브라우저에서 열까요?", "Open this address in your browser?";
+    open_browser() "브라우저에서 열기", "Open in browser";
+    browser_not_opened() "브라우저를 열 수 없습니다.", "Couldn’t open the browser.";
+    ask_mail() "이 주소로 메일을 작성할까요?", "Compose an email to this address?";
+    open_mail() "메일 앱 열기", "Open mail app";
+    mail_not_opened() "메일 앱을 열 수 없습니다.", "Couldn’t open the mail app.";
+    mail_not_supported() "받는 사람의 주소 하나만 있는 메일 링크를 열 수 있습니다.", "Email links must contain just one address and no other fields.";
+    copy_address() "주소 복사", "Copy address";
+    address_copied() "주소를 복사했습니다.", "Address copied.";
+    address_not_copied() "주소를 클립보드에 복사하지 못했습니다.", "Could not copy the address to the clipboard.";
+    cancel() "취소", "Cancel";
 
     // About this program.
     about() "Nunjari 정보", "About Nunjari";
@@ -278,7 +299,9 @@ texts! {
     find() "찾기", "Find";
     find_file() "파일 찾기", "Find file";
     file_name() "파일 이름", "File name";
-    open_folder_first() "파일 이름으로 검색하려면 먼저 폴더를 여세요.", "To find files by name, open a folder first.";
+    file_name_or_path() "파일 이름 또는 전체 경로", "File name or full path";
+    open_folder_first() "전체 경로를 입력하거나 폴더를 열어 이름으로 검색하세요.", "Enter a full path or open a folder to search by name.";
+    checking_file() "파일을 확인하는 중입니다.", "Checking file…";
     reading_files() "파일 목록을 읽는 중입니다.", "Reading the file list.";
     files_not_read(problem: &str) "파일 목록을 읽을 수 없습니다: {problem}", "Could not read the file list: {problem}";
     files_cut(count: usize) "목록을 끝까지 읽지 못해 파일 {count}개만 검색했습니다.", "Incomplete file list. Files searched: {count}";

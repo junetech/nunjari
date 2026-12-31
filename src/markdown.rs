@@ -94,7 +94,12 @@ struct Held {
 /// Destination of a Markdown link.
 #[derive(Debug, PartialEq)]
 pub enum Target {
-    Web,
+    /// Address of a web page. Ask the user before the browser opens it.
+    Web(String),
+    /// One decoded recipient address to confirm before opening the mail app.
+    Mail(String),
+    /// A mail link with other recipients, other fields or an invalid address.
+    UnsupportedMail,
     File(Location),
     /// A destination in the current document.
     Anchor(Anchor),
@@ -886,7 +891,11 @@ fn target(folder: &Location, link: &str) -> Target {
     }
     let lower = link.to_ascii_lowercase();
     if lower.starts_with("https://") || lower.starts_with("http://") {
-        return Target::Web;
+        return Target::Web(web_address(link));
+    }
+    if lower.starts_with("mailto:") {
+        let recipient = recipient(&link["mailto:".len()..]);
+        return recipient.map_or(Target::UnsupportedMail, Target::Mail);
     }
     let path = decode(link.split(['#', '?']).next().unwrap_or_default());
     // Only paths relative to the document: `\\server\share` would contact another computer, and
@@ -903,9 +912,70 @@ fn target(folder: &Location, link: &str) -> Target {
     Target::File(folder.join(&path).normal())
 }
 
+/// Match Rune's lowercase scheme and make whitespace and formatting controls visible.
+fn web_address(link: &str) -> String {
+    use GeneralCategory as Category;
+    let is_visible = |c| {
+        !matches!(
+            general_category(c),
+            Category::Control
+                | Category::Format
+                | Category::SpaceSeparator
+                | Category::LineSeparator
+                | Category::ParagraphSeparator
+        )
+    };
+    let (scheme, rest) = link.split_once(':').unwrap_or_default();
+    scheme.to_ascii_lowercase() + ":" + &percent_encode(rest, is_visible)
+}
+
+/// Return the address of a mail link if it has one recipient and no other fields.
+fn recipient(link: &str) -> Option<String> {
+    let is_escape = |after: &str| {
+        let digits = after.as_bytes().get(..2);
+        digits.is_some_and(|d| d.iter().all(u8::is_ascii_hexdigit))
+    };
+    // Check for extra fields before decoding. An escaped `?` can be part of the address.
+    if link.starts_with('/') || link.contains(['?', '#']) || !link.split('%').skip(1).all(is_escape)
+    {
+        return None;
+    }
+    let address = decoded(link)?;
+    let (name, domain) = address.split_once('@')?;
+    let in_name = |c: char| c.is_alphanumeric() || "!#$%&'*+/=?^_`{|}~-.".contains(c);
+    let is_label = |label: &str| {
+        !label.is_empty()
+            && !label.starts_with('-')
+            && !label.ends_with('-')
+            && label.chars().all(|c| c.is_alphanumeric() || c == '-')
+    };
+    let is_one = !name.is_empty() && name.chars().all(in_name) && domain.split('.').all(is_label);
+    is_one.then_some(address)
+}
+
+/// Write each character as percent escapes of its UTF-8 bytes unless `keep` returns `true`.
+pub fn percent_encode(text: &str, keep: impl Fn(char) -> bool) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        if keep(c) {
+            out.push(c);
+            continue;
+        }
+        for byte in c.encode_utf8(&mut [0; 4]).bytes() {
+            out += &format!("%{byte:02X}");
+        }
+    }
+    out
+}
+
 /// Decode percent escapes such as %20. Keep the original string if the decoded bytes are not valid
 /// UTF-8.
 fn decode(text: &str) -> String {
+    decoded(text).unwrap_or_else(|| text.to_owned())
+}
+
+/// Decode percent escapes once, or return `None` if the decoded bytes are not valid UTF-8.
+fn decoded(text: &str) -> Option<String> {
     let bytes = text.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
@@ -918,7 +988,7 @@ fn decode(text: &str) -> String {
         out.push(code.unwrap_or(bytes[i]));
         i += if code.is_some() { 3 } else { 1 };
     }
-    String::from_utf8(out).unwrap_or_else(|_| text.to_owned())
+    String::from_utf8(out).ok()
 }
 
 #[cfg(test)]
@@ -957,7 +1027,7 @@ mod tests {
     }
 
     #[test]
-    fn opens_relative_files_and_web_pages_only() {
+    fn distinguishes_relative_files_and_web_pages_from_unsupported_targets() {
         let folder = &Location::parse(r"C:\논문\절".as_ref(), None);
         let file = |p: &str| Target::File(Location::parse(p.as_ref(), None));
         assert_eq!(target(folder, "a%20b.md#절"), file(r"C:\논문\절\a b.md"));
@@ -968,13 +1038,16 @@ mod tests {
             target(&server, "../그림/a.png"),
             file("server:/논문/그림/a.png")
         );
-        assert_eq!(target(folder, "HTTPS://example.com"), Target::Web);
+        let page = Target::Web("https://example.com".to_owned());
+        assert_eq!(target(folder, "HTTPS://example.com"), page);
+        assert_eq!(target(&server, "HTTPS://example.com"), page);
         for link in [
             "",
             "#",
             "?a#절",
             "file:///C:/a.exe",
-            "mailto:a@b.c",
+            "tel:123",
+            "javascript:alert(1)",
             r"\\server\share\a.md",
             "//server/share/a.md",
             "%5C%5Cserver/share/a.md",
@@ -983,6 +1056,83 @@ mod tests {
             "a.md:stream",
         ] {
             assert_eq!(target(folder, link), Target::Refused, "{link}");
+        }
+    }
+
+    #[test]
+    fn a_web_address_stays_as_written_except_for_hidden_characters() {
+        let folder = &Location::parse(r"C:\논문".as_ref(), None);
+        for (link, address) in [
+            (
+                "https://Example.org:8080/A%2fb/?q=%EA%B0%80&r=+#절-%231",
+                "https://Example.org:8080/A%2fb/?q=%EA%B0%80&r=+#절-%231",
+            ),
+            ("HtTp://사용자@예.한국/가?나", "http://사용자@예.한국/가?나"),
+            // Rune opens none of these, but the user can copy them.
+            ("https://", "https://"),
+            (
+                "https://example.org/%zz/{a}|b",
+                "https://example.org/%zz/{a}|b",
+            ),
+            // Space, line feed, zero width space, right-to-left override and no-break space.
+            (
+                "https://example.org/a b\nc\u{200b}d\u{202e}e\u{a0}",
+                "https://example.org/a%20b%0Ac%E2%80%8Bd%E2%80%AEe%C2%A0",
+            ),
+        ] {
+            let page = Target::Web(address.to_owned());
+            assert_eq!(target(folder, link), page, "{link}");
+        }
+    }
+
+    #[test]
+    fn a_mail_link_has_one_recipient_and_no_other_field() {
+        for folder in [r"C:\논문", "server:/논문"] {
+            let folder = &Location::parse(folder.as_ref(), None);
+            for (link, address) in [
+                ("mailto:a@b.c", "a@b.c"),
+                ("MailTo:A.b+c@Example.org", "A.b+c@Example.org"),
+                // Decode once, after the check for other fields.
+                ("mailto:a%3Fb@example.org", "a?b@example.org"),
+                ("mailto:a%253Fb@example.org", "a%3Fb@example.org"),
+                ("mailto:a%23%2F%26b%40example.org", "a#/&b@example.org"),
+                ("mailto:%EA%B0%80@%EC%98%88.kr", "가@예.kr"),
+                ("mailto:user@localhost", "user@localhost"),
+            ] {
+                let mail = Target::Mail(address.to_owned());
+                assert_eq!(target(folder, link), mail, "{link}");
+            }
+            for link in [
+                "mailto:",
+                "mailto:a",
+                "mailto:@b.c",
+                "mailto:a@",
+                "mailto:a@b..c",
+                "mailto:a@-b.c",
+                "mailto:a@b.c,d@e.f",
+                "mailto:a@b.c%2Cd@e.f",
+                "mailto:a@b.c;d@e.f",
+                "mailto:a@b.c?",
+                "mailto:a@b.c?to=d@e.f",
+                "mailto:a@b.c?subject=x",
+                "mailto:?to=a@b.c",
+                "mailto:a@b.c#d",
+                "mailto://a@b.c",
+                "mailto:a@b.c%0D%0ABcc:d@e.f",
+                "mailto:a%00@b.c",
+                "mailto:a @b.c",
+                "mailto:a%20@b.c",
+                "mailto:a\u{202e}@b.c",
+                "mailto:Name <a@b.c>",
+                "mailto:%22a%22@b.c",
+                // Escapes with bad digits, and bytes that are not UTF-8.
+                "mailto:a%@b.c",
+                "mailto:a%4@b.c",
+                "mailto:a%zz@b.c",
+                "mailto:a%FF@b.c",
+            ] {
+                assert_eq!(target(folder, link), Target::UnsupportedMail, "{link}");
+            }
         }
     }
 

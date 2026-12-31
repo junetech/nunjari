@@ -8,8 +8,15 @@ mod changes_tests;
 mod compat_tests;
 #[cfg(test)]
 mod details_tests;
+mod download;
 #[cfg(test)]
 mod drag_tests;
+mod external;
+#[cfg(test)]
+mod external_tests;
+mod file_actions;
+#[cfg(test)]
+mod file_actions_tests;
 #[cfg(test)]
 mod filter_tests;
 mod forward;
@@ -62,6 +69,7 @@ use crate::source::Location;
 use crate::synctex::{Around, Links};
 use crate::text::TextView;
 use crate::watch;
+use external::{External, Opener};
 use halves::{Dragged, Half, beside, takes_tabs};
 use windows::Windows;
 
@@ -188,12 +196,13 @@ enum Aim {
     Page { line: usize, pdf: Option<u64> },
 }
 
-/// Overlay above the document area, either a searchable picker or the About dialog.
+/// A picker, the About dialog or a link confirmation dialog over the document.
 enum Panel {
     Files(Files),
     Pdfs(forward::Pdfs),
     Fonts(Fonts),
     About,
+    External(External),
 }
 
 /// The state of one window.
@@ -238,6 +247,7 @@ pub struct App {
     over: Option<usize>,
     /// Current window title.
     title: String,
+    /// Unique ID for the next tab or link confirmation dialog in this window.
     next_id: u64,
     /// The last server and folder the user viewed.
     server: Option<(String, String)>,
@@ -249,6 +259,7 @@ pub struct App {
     math: math::Client,
     /// Receiver for errors from the external editor launcher.
     opening: Option<Receiver<String>>,
+    downloads: Vec<Receiver<String>>,
 }
 
 /// The name of something that the user can open.
@@ -327,6 +338,7 @@ impl App {
             notice: None,
             math: math::Client::default(),
             opening: None,
+            downloads: Vec::new(),
         }
     }
 
@@ -844,7 +856,7 @@ impl App {
     fn typed(&mut self, tx: &mut Tx) {
         match &mut self.panel {
             Some(Panel::Files(files)) => {
-                files.search(self.folder.as_ref(), None);
+                files.typed(self.folder.as_ref());
                 return files.list.scroll_to_chosen(tx);
             }
             Some(Panel::Pdfs(pdfs)) => {
@@ -856,7 +868,7 @@ impl App {
                 fonts.list.scroll_to_chosen(tx);
                 return self.try_font(tx);
             }
-            Some(Panel::About) | None => {}
+            Some(Panel::About | Panel::External(_)) | None => {}
         }
         for viewer in self.viewers() {
             if let Viewer::Pdf(p) = viewer {
@@ -895,7 +907,7 @@ impl App {
             Panel::Files(files) => Some(&files.list),
             Panel::Pdfs(pdfs) => Some(&pdfs.list),
             Panel::Fonts(fonts) => Some(&fonts.list),
-            Panel::About => None,
+            Panel::About | Panel::External(_) => None,
         }
     }
 
@@ -904,7 +916,7 @@ impl App {
             Panel::Files(files) => Some(&mut files.list),
             Panel::Pdfs(pdfs) => Some(&mut pdfs.list),
             Panel::Fonts(fonts) => Some(&mut fonts.list),
-            Panel::About => None,
+            Panel::About | Panel::External(_) => None,
         }
     }
 
@@ -928,11 +940,9 @@ impl App {
     /// Open the selected file or save the selected font.
     pub fn take_chosen(&mut self, tx: &mut Tx) {
         self.try_font(tx);
-        match &self.panel {
+        match &mut self.panel {
             Some(Panel::Files(files)) => {
-                let folder = self.folder.as_ref();
-                let path = files.list.chosen().zip(folder).map(|(c, f)| f.full_path(c));
-                if let Some(path) = path {
+                if let Some(path) = files.submit(self.folder.as_ref()) {
                     self.close_panel();
                     self.open_file(path, tx);
                 }
@@ -951,7 +961,7 @@ impl App {
                 self.close_panel();
                 self.write_settings();
             }
-            Some(Panel::Fonts(_) | Panel::About) | None => {}
+            Some(Panel::Fonts(_) | Panel::About | Panel::External(_)) | None => {}
         }
     }
 
@@ -1028,10 +1038,13 @@ impl App {
         if self.panel.is_some() {
             return;
         }
+        let Some(wake) = self.wake.clone() else {
+            return;
+        };
         if let Some(folder) = &mut self.folder {
             folder.find_files();
         }
-        self.panel = Some(Panel::Files(Files::new(self.folder.as_ref())));
+        self.panel = Some(Panel::Files(Files::new(self.folder.as_ref(), wake)));
     }
 
     /// Access the Git diff even when another tab is active.
@@ -1201,8 +1214,8 @@ impl App {
         }
     }
 
-    /// Follow a heading, footnote or return link in this document. Open relative document
-    /// links in a tab and HTTP or HTTPS links in the default browser.
+    /// Jump within this document or open a relative link in a tab.
+    /// Ask before opening a link in the browser or mail app.
     pub fn follow(&mut self, id: u64, link: &str, tx: &mut Tx) {
         let Some(text) = self.text_in(id) else {
             return;
@@ -1212,9 +1225,10 @@ impl App {
         };
         match document.target(link) {
             Target::Anchor(anchor) => text.go_to_anchor(&anchor, tx),
-            Target::Web => {
-                // A malformed address opens nothing.
-                let _ = tx.open_url(link);
+            Target::Web(address) => self.ask_external(Opener::Browser, address, tx),
+            Target::Mail(address) => self.ask_external(Opener::Mail, address, tx),
+            Target::UnsupportedMail => {
+                self.notice = Some(language::mail_not_supported().to_owned());
             }
             Target::File(path) if !matches!(&path, Location::Local(p) if p.is_dir()) => {
                 self.open_file(path, tx);
@@ -1596,6 +1610,16 @@ pub fn poll(s: &mut App, _: f64, tx: &mut Tx) -> bool {
         s.update_finder(tx);
     }
     let mut shown = false;
+    if let Some(Panel::Files(files)) = &mut s.panel
+        && let Some(open) = files.poll()
+    {
+        shown = true;
+        if open {
+            s.take_chosen(tx);
+        } else {
+            files.list.scroll_to_chosen(tx);
+        }
+    }
     for tab in s.halves.iter_mut().filter_map(Half::shown_mut) {
         shown |= match &mut tab.viewer {
             Some(Viewer::Pdf(p)) => {
@@ -1621,7 +1645,7 @@ pub fn poll(s: &mut App, _: f64, tx: &mut Tx) -> bool {
         .changes_mut()
         .is_some_and(|c| c.poll(tx) | c.follow(listed_changes, tx));
     let drawn = s.math.changed();
-    let refused = s.poll_editor();
+    let refused = s.poll_editor() | s.poll_downloads();
     let title = match s.here().shown() {
         Some(tab) => format!("{} - Nunjari", title(tab)),
         None => "Nunjari".to_owned(),
@@ -1635,6 +1659,9 @@ pub fn poll(s: &mut App, _: f64, tx: &mut Tx) -> bool {
 
 /// Handle the chord before the diff viewer can treat it as ordinary Copy.
 pub fn on_key_capture(s: &mut App, key: &KeyEvent, tx: &mut Tx) -> bool {
+    if s.panel.is_none() && !tx.text_focused() && s.file_shortcut(key, tx) {
+        return true;
+    }
     if !reference::SHORTCUT.matches_key(key) {
         return false;
     }
@@ -1875,6 +1902,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
             ),
             Panel::Fonts(fonts) => fonts.view(&k, dark),
             Panel::About => about::view(s.kept.as_ref().map(settings::Store::path), &k),
+            Panel::External(asked) => asked.view(&k),
         }
     }))
 }
@@ -2219,6 +2247,11 @@ fn file(s: &App, i: usize, k: &Kit) -> El {
         } else {
             k.c.text_base
         }));
+    if !dir {
+        let path = r.path.clone();
+        line =
+            line.on_secondary_press(move |s: &mut App, at, tx| s.file_menu(&path, false, at, tx));
+    }
     if selected {
         line = line.fill(k.c.bg_base);
     }
@@ -2237,6 +2270,7 @@ fn changed_file(s: &App, i: usize, k: &Kit) -> El {
     };
     let (folder, name) = path.rsplit_once('/').unwrap_or(("", path));
     let target = path.to_owned();
+    let menu_path = target.clone();
     row()
         .w_full()
         .h(ROW)
@@ -2246,6 +2280,7 @@ fn changed_file(s: &App, i: usize, k: &Kit) -> El {
         .role("button")
         .label(format!("{state} {path}"))
         .focusable(true)
+        .on_secondary_press(move |s: &mut App, at, tx| s.file_menu(&menu_path, true, at, tx))
         .on_press(move |s: &mut App, tx: &mut Tx| {
             if compared {
                 s.show_changes(tx);
@@ -3878,7 +3913,7 @@ pub mod tests {
         assert!(rt.state.panel.is_none());
         press(&mut rt, Key::Command('w'));
         assert_eq!(names(&rt.state), ["domain.txt"]);
-        // Without a folder there is nothing to find.
+        // Without a folder, an empty query has no results.
         rt.update(|s, tx| s.close_folder(tx));
         press(&mut rt, Key::Command('p'));
         press(&mut rt, Key::Enter);

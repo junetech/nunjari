@@ -149,22 +149,39 @@ seeds `20261231`, `1`, `2` and `3`.
 ### Known differences
 
 The names below describe likely causes inferred from the input combinations.
-Run the following command to reproduce known failures. The default test run
-skips them.
+The last two columns count the mismatches in `short`, `math` and `tildes`
+with Rune `47f7bc9e4` and with Rune `d84548ad4`.
+
+The following differences remain.
+
+| Name | Short example | Preview | `47f7bc9e4` | `d84548ad4` |
+| --- | --- | --- | --- | --- |
+| HTML line after a paragraph in a container | `- a`, then `<img ...>` | The image stays in the item, as the CommonMark text says, but cmark-gfm ends the item | 632 | 632 |
+| footnote in a quote after a blank line | `> [^a]: b`, `>`, `>     c` | `c` stays in the footnote. cmark-gfm ends the footnote only in a quote | 197 | 197 |
+| code right after a footnote label | `[^a]:`, then five spaces and text | Code instead of a paragraph | 71 | 71 |
+| formula on a line without the mark of the quote | `> a`, then `$$` lines | The formula stays text | 136 | 136 |
+| formula after a formula in a tight item | `$$` lines, then `$$a$$` | Display math, as outside a list. The script expects inline math here | 8 | 8 |
+| tildes of another length in between | `~a~~ ~~b~` | The middle is struck through | 10 | 10 |
+
+Rune `d84548ad4` fixes the cases below. The third column describes the
+preview with Rune `47f7bc9e4`.
+
+| Name | Short example | Earlier preview | `47f7bc9e4` | `d84548ad4` |
+| --- | --- | --- | --- | --- |
+| number after a paragraph in a container | `> a`, then `2. b` | The number stayed in the quote, but cmark-gfm starts a list. After a second definition of a footnote, the text was not shown | 253 | 0 |
+| block right after a table | A table, then `<img ...>` or four spaces | The line became a row | 225 | 8 |
+| formula after code or a comment in a tight item | `- <!-- a -->`, then `$$` lines | The formula stayed text | 32 | 0 |
+| formula in a footnote | `$$` lines in a footnote | The formula kept its indent. Right after a line of text, it stayed text | 207 | 0 |
+
+In the eight remaining cases labeled `block right after a table`, neither
+parser finds a table. The apparent table continues a paragraph, and the
+parsers disagree about where the following HTML line belongs.
+
+The default test run includes the tests for the fixed differences. It skips
+three known failures involving mixed tilde lengths, an image inside an
+image description and a line feed written as a character reference.
+Run the following command to reproduce them.
 
 ```powershell
-cargo test --locked compat_tests:: -- --ignored --skip write_what_the_preview_shows
+cargo test --locked compat_tests::known:: -- --ignored
 ```
-
-| Name | Short example | Preview |
-| --- | --- | --- |
-| number after a paragraph in a container | `> a`, then `2. b` | The number stays in the quote, but cmark-gfm starts a list. After a second definition of a footnote, the text is not shown |
-| block right after a table | A table, then `<img ...>` or four spaces | The line becomes a row |
-| HTML line after a paragraph in a container | `- a`, then `<img ...>` | The image stays in the item, as the CommonMark text says, but cmark-gfm ends the item |
-| footnote in a quote after a blank line | `> [^a]: b`, `>`, `>     c` | `c` stays in the footnote. cmark-gfm ends the footnote only in a quote |
-| code right after a footnote label | `[^a]:`, then five spaces and text | Code instead of a paragraph |
-| formula after code or a comment in a tight item | `- <!-- a -->`, then `$$` lines | The formula stays text |
-| formula on a line without the mark of the quote | `> a`, then `$$` lines | The formula stays text |
-| formula after a formula in a tight item | `$$` lines, then `$$a$$` | Inline math instead of display math |
-| formula in a footnote | `$$` lines in a footnote | The formula keeps its indent. Right after a line of text, it stays text |
-| tildes of another length in between | `~a~~ ~~b~` | The middle is struck through |
