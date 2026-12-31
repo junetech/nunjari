@@ -188,6 +188,21 @@ If you close them one at a time, only the last window reopens.
 | Reset zoom | `Ctrl+0` |
 | Jump between TeX and PDF | `Ctrl` + click |
 
+### File actions
+
+Right-click a file in **Files** or **Changed**. The following shortcuts apply while a file row has focus.
+
+| Action | Shortcut | Availability |
+| --- | --- | --- |
+| Open to the Side | `Ctrl+Enter` | Local and SSH |
+| Open with Default App | `Alt+Enter` | Local only |
+| Reveal in File Manager | `Shift+Alt+R` | Local only |
+| Download a local copy | | SSH only |
+| Copy Relative Path | `Ctrl+C` | Local and SSH |
+| Copy Absolute Path | `Ctrl+Shift+C` | Local and SSH |
+
+Relative paths start at the opened folder. Over SSH, both paths use the remote file system and omit the host name. For a deleted file, only the two path actions are available.
+
 ## Settings
 
 Open the **View** menu to change the theme and fonts or switch between English and Korean.

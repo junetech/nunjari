@@ -205,6 +205,14 @@ texts! {
     // The menu of selected text.
     copy() "복사", "Copy";
     copy_reference() "참조 복사", "Copy reference";
+    open_side() "옆에 열기", "Open to the Side";
+    open_default() "기본 앱으로 열기", "Open with Default App";
+    reveal_file() "파일 관리자에서 보기", "Reveal in File Manager";
+    copy_relative() "상대 경로 복사", "Copy Relative Path";
+    copy_absolute() "절대 경로 복사", "Copy Absolute Path";
+    download() "다운로드", "Download";
+    downloaded(path: &str) "다운로드 완료: {path}", "Downloaded {path}";
+    download_failed(problem: &str) "다운로드하지 못했습니다. {problem}", "Download failed. {problem}";
     reference_not_copied(problem: &str) "참조를 복사하지 않았습니다. {problem}", "Reference not copied. {problem}";
     selection_changed() "메뉴를 연 뒤 문서나 선택한 내용이 바뀌었습니다.", "The document or selection changed after you opened the menu.";
     path_not_written() "파일 경로에 텍스트로 표현할 수 없는 문자가 있습니다.", "Cannot represent this file path as text.";
