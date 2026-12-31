@@ -11,10 +11,10 @@ Nunjari는 [Rune 원본](https://github.com/anomalyco/rune)의 `dev`를 수정�
 | 구분 | 커밋 또는 태그 |
 | --- | --- |
 | 원본 기준 커밋 | [`0c0db417a7116d16287d5206efd3328509090cb4`](https://github.com/anomalyco/rune/commit/0c0db417a7116d16287d5206efd3328509090cb4) |
-| Nunjari에서 사용하는 커밋 | [`47f7bc9e454aee289c41f1ad80254dcbd00020b8`](https://github.com/junetech/rune/commit/47f7bc9e454aee289c41f1ad80254dcbd00020b8) |
-| 포크의 브랜치 | `feat/markdown-details-metadata` |
-| 보존 태그 | [`nunjari-47f7bc9e4`](https://github.com/junetech/rune/tree/nunjari-47f7bc9e4) |
-| 이전 보존 태그 | [`nunjari-6a0f40005`](https://github.com/junetech/rune/tree/nunjari-6a0f40005), [`nunjari-b80d674ef`](https://github.com/junetech/rune/tree/nunjari-b80d674ef), [`nunjari-0b0737ab1`](https://github.com/junetech/rune/tree/nunjari-0b0737ab1), [`nunjari-fc4f42d7c`](https://github.com/junetech/rune/tree/nunjari-fc4f42d7c), [`nunjari-314f9991f`](https://github.com/junetech/rune/tree/nunjari-314f9991f), [`nunjari-206b7f8c2`](https://github.com/junetech/rune/tree/nunjari-206b7f8c2) |
+| Nunjari에서 사용하는 커밋 | [`d84548ad482ad7c64f844f310b52c14335ebab7a`](https://github.com/junetech/rune/commit/d84548ad482ad7c64f844f310b52c14335ebab7a) |
+| 포크의 브랜치 | `integration/markdown-compatibility` |
+| 보존 태그 | [`nunjari-d84548ad4`](https://github.com/junetech/rune/tree/nunjari-d84548ad4) |
+| 이전 보존 태그 | [`nunjari-47f7bc9e4`](https://github.com/junetech/rune/tree/nunjari-47f7bc9e4), [`nunjari-6a0f40005`](https://github.com/junetech/rune/tree/nunjari-6a0f40005), [`nunjari-b80d674ef`](https://github.com/junetech/rune/tree/nunjari-b80d674ef), [`nunjari-0b0737ab1`](https://github.com/junetech/rune/tree/nunjari-0b0737ab1), [`nunjari-fc4f42d7c`](https://github.com/junetech/rune/tree/nunjari-fc4f42d7c), [`nunjari-314f9991f`](https://github.com/junetech/rune/tree/nunjari-314f9991f), [`nunjari-206b7f8c2`](https://github.com/junetech/rune/tree/nunjari-206b7f8c2) |
 
 ## 포크에 남겨 둔 변경
 
@@ -29,6 +29,13 @@ Nunjari는 [Rune 원본](https://github.com/anomalyco/rune)의 `dev`를 수정�
 | [`b80d674ef`](https://github.com/junetech/rune/commit/b80d674efd92ffa5fd0eea08bdaac3aa8bdf43d4) | 문서를 파싱할 때 각주 번호와 복귀 링크를 연결합니다. | 같은 각주를 여러 번 참조해도 각 링크가 올바른 위치로 돌아가는지 확인합니다. 코드나 표로 끝나는 각주와 작성 중인 표도 검사합니다. |
 | [`6a0f40005`](https://github.com/junetech/rune/commit/6a0f400056593edb12737eff4c256d723d1c74bb) | 문서를 블록으로 나눈 뒤 HTML 이미지를 처리해 앞뒤의 글과 원문 위치를 보존합니다. | 테마를 바꾸며 `<picture>`의 이미지가 바뀌는지 확인합니다. 인용문, 목록, 각주, 접이식 구역에서 이미지 뒤의 글과 참조 복사의 줄 번호도 확인합니다. |
 | [`47f7bc9e4`](https://github.com/junetech/rune/commit/47f7bc9e454aee289c41f1ad80254dcbd00020b8) | Rune이 파싱한 접이식 구역의 번호, 위치, 제목과 원문 범위를 눈자리에서 읽을 수 있게 합니다. | 문서의 구역 순서를 바꿔도 접힘 상태가 유지되는지, 각주에서 돌아올 때 참조를 가린 구역만 펼쳐지는지 확인합니다. |
+| [`f4a773b25`](https://github.com/junetech/rune/commit/f4a773b25736901a746832beaa1df04b64de09f5) | 인용문이나 각주 바로 다음 줄의 번호 목록을 밖에 표시합니다. 들여 쓴 코드나 HTML 태그 하나만 있는 줄에서 표를 끝냅니다. | `> 가` 다음 줄에 `2. 나`를 쓰면 목록이 인용문 밖에 보이는지 확인합니다. 이름이 같은 각주를 두 번 쓴 뒤의 목록, 표 바로 뒤의 이미지와 코드도 확인합니다. |
+| [`d46668a55`](https://github.com/junetech/rune/commit/d46668a550ffa611a19e2897d11a1f04a41290ff) | 항목 사이에 빈 줄이 없는 목록과 각주에서도 블록 수식을 표시합니다. | 목록 항목의 주석 뒤와 각주의 글 다음 줄에 `$$`로 여러 줄 수식을 쓰고 수식으로 보이는지 확인합니다. |
+| [`c15f262d1`](https://github.com/junetech/rune/commit/c15f262d15685c9a6778a13f5a95f7af330299ab) | `<name@example.org>` 같은 메일 자동 링크의 주소에 `mailto:`를 붙입니다. | 메일 링크를 누르면 파일 탭 대신 확인 창이 나타나는지 확인합니다. `?`나 `%`가 있는 주소도 확인합니다. |
+| [`203b041d9`](https://github.com/junetech/rune/commit/203b041d9bbda5ca2292ea405e4ddd9163df6769) | 표의 칸에 있는 `<details>`와 `<summary>`를 접이식 구역으로 처리하지 않습니다. | 태그 앞뒤의 글이 모두 보이는지, 표 밖의 구역을 접고 펼 수 있는지 확인합니다. 참조 복사의 줄 번호도 확인합니다. |
+
+마지막 네 커밋은 포크의 PR 세 개로 차례로 병합했습니다. 현재 사용하는
+`d84548ad4`는 세 번째 PR의 병합 커밋입니다.
 
 ### Markdown 옵션
 
@@ -43,11 +50,31 @@ Nunjari는 [Rune 원본](https://github.com/anomalyco/rune)의 `dev`를 수정�
   `[~]` 안에 있는 물결표는 취소선의 시작이나 끝으로 해석하지 않습니다.
 - `commonmark_list_interrupts`는 문단 중간에서 1로 시작하는 번호 목록만
   허용합니다. 빈 줄 다음에는 다른 번호로도 목록을 시작할 수 있습니다.
+  인용문이나 각주가 끝난 바로 다음 줄에서도 다른 번호로 시작할 수 있습니다.
 - `footnote_links`는 각주 번호를 해당 각주에 연결합니다. 각주 끝에는 참조한
   곳으로 돌아가는 링크를 하나씩 붙입니다. 각주가 코드나 표, 블록 수식 등으로
   끝나면 복귀 링크를 새 문단에 넣습니다.
 - `html_images`는 블록의 경계를 정한 뒤 `<img>`와 `<picture>`를 이미지로
   표시합니다. 이미지 뒤의 글이 다른 인용문, 목록, 각주로 옮겨지면 안 됩니다.
+
+### 표와 목록의 경계
+
+들여 쓴 코드나 HTML 태그 하나만 있는 줄에서 표를 끝내는 규칙은 Rune Kit의
+모든 방언에 적용됩니다. 인용문이나 각주 바로 다음 줄에서 새 목록을 시작하는
+규칙은 `commonmark_list_interrupts`를 켠 방언에만 적용됩니다.
+
+`rune-markdown`에서 두 규칙은 각각 `BLOCKS_INTERRUPT_TABLE`과
+`LISTS_INTERRUPT_LAZY_CONTINUATION`이며 기본으로 꺼져 있습니다. 눈자리는
+`` $`x`$ `` 형식의 수식을 찾으려고 원문을 한 번 더 파싱합니다. 이때도 두
+옵션을 켜야 Rune이 코드로 표시할 글을 수식으로 바꾸지 않습니다.
+
+### 메일 링크
+
+`<name@example.org>`를 누르면 `Markdown::on_link`에 등록한 함수가 `mailto:`로
+시작하는 주소를 받습니다. Rune은 주소의 `?`와 `%` 같은 문자를 퍼센트
+이스케이프로 바꿉니다. `mailto:` 뒤를 한 번 디코딩하면 원래 주소가 됩니다.
+예를 들어 `<a%3Fb@example.org>`의 주소는 `mailto:a%253Fb@example.org`입니다.
+문서에 직접 쓴 `mailto:` 링크와 꺾쇠로 감싸지 않은 메일 주소는 그대로 둡니다.
 
 ### 각주 링크
 
@@ -78,11 +105,15 @@ Rune은 일반 인용문, 알림, `<details>`를 모두 `Block::Quote`로 표현
 | `summary` | 서식과 자동으로 붙인 각주 번호를 뺀 구역 제목 | 파일이 바뀐 뒤 같은 구역을 찾거나 제목의 각주 참조로 돌아갈 때 |
 | `source` | `<details>`부터 `</details>`까지의 UTF-8 바이트 범위 | 제목이 같은 구역을 원문으로 구별할 때 |
 
-번호는 같은 원문을 같은 옵션으로 파싱했을 때만 유효합니다. 표의 칸에 있는
-`<details>`처럼 번호를 받고도 화면에 나오지 않는 구역이 있으므로 목록의
-순서를 번호로 쓰지 않습니다. 닫는 태그가 없으면 `source`는 구역 안의 마지막
-요소에서 끝납니다. 파서가 태그 위치를 정확히 찾지 못하면 해당 HTML 조각
-전체를 범위에 포함합니다.
+번호는 같은 원문을 같은 옵션으로 파싱했을 때만 유효합니다. Rune은 번호가
+연속한다고 보장하지 않으므로 목록의 순서를 번호로 쓰지 않습니다. 닫는 태그가
+없으면 `source`는 구역 안의 마지막 요소에서 끝납니다. 파서가 태그 위치를
+정확히 찾지 못하면 해당 HTML 조각 전체를 범위에 포함합니다.
+
+표의 칸에 있는 `<details>`와 `<summary>`는 다른 HTML 태그처럼 쓴 그대로
+표시합니다. 접이식 구역을 만들거나 번호를 쓰지 않습니다. 태그의 속성에 있는
+`**`, `&amp;`, `$x$`도 해석하지 않습니다. 단, 속성에 웹 주소가 있으면 다른
+태그에서처럼 그 주소에 링크를 겁니다.
 
 ### HTML 이미지
 
@@ -104,7 +135,8 @@ Rune은 `Markdown::images`에 등록한 함수에 `<img>`의 `src`를 넘깁니�
 
 문서 끝에 `| 가 <img src="a.png"> | 나 |`만 입력한 상태에서는 구분행을
 완성할 때까지 표로 바꾸지 않습니다. 이때 미리 표를 만들면 이미지 앞의 글이
-두 번 나타나기 때문입니다.
+두 번 나타나기 때문입니다. 머리글 줄에 `<details>`가 있을 때도 구분행을
+완성할 때까지 표로 바꾸지 않습니다.
 
 `details`와 `html_as_text`만 켜면 구역 밖에서 짝이 없는 `</details>`,
 `<summary>`, `</summary>`와 같은 줄에 있는 글이 사라질 수 있습니다. 구역
@@ -165,6 +197,39 @@ cargo tree --locked -e normal --target x86_64-pc-windows-msvc `
 ```
 
 ## 포크와 원본의 테스트 결과
+
+### 표, 블록 수식, 메일 링크 처리 추가 전후
+
+2026-12-31에 i5-7200U에서 눈자리의 세 버전을 비교했습니다. 첫째는 Rune
+`47f7bc9e4`를 쓰던 버전이고, 둘째는 Rune만 `d84548ad4`로 바꾼 버전입니다. 셋째는
+표의 태그를 미리 바꾸던 눈자리 코드까지 없앤 버전입니다. 아래 표에는 공식
+예제의 HTML이나 cmark-gfm의 출력과 일치한 문서 수를 적었습니다. 비교 방법과
+남은 차이는 [비교 도구 설명](../tools/markdown-compat/README.md)에 정리했습니다.
+
+| 입력 | 문서 | 첫째 버전에서 일치 | 둘째와 셋째 버전에서 일치 |
+| --- | --- | --- | --- |
+| GFM 0.29 예제 | 677 | 572 | 574 |
+| CommonMark 0.31.2 예제 | 652 | 555 | 557 |
+| 블록 조합 `short` | 41,948 | 40,496 | 40,966 |
+| 수식 조합 `math` | 31,035 | 30,430 | 30,669 |
+| 물결표 조합 `tildes` | 887 | 877 | 877 |
+| 무작위 문서 `long`, 시드 4개 | 6,000 | 5,776 | 5,785 |
+| 표에 태그를 넣은 무작위 문서 | 40,000 | 36,833 | 37,005 |
+
+- 첫째 버전에서 일치한 문서는 둘째와 셋째 버전에서도 모두 일치했습니다. 예제,
+  `short`, `math`, `tildes`와 시드 하나의 `long`을 CRLF로 바꿔도 결과가
+  같았습니다.
+- 둘째와 셋째 버전은 위의 모든 문서에서 블록 구조, 글자, 서식과 원문 줄 번호가
+  같았습니다. 표에 있는 태그의 속성에 `**`나 `$x$` 같은 문법을 쓴 짧은
+  예문에서만 달랐습니다. 셋째 버전은 속성을 쓴 그대로 표시합니다.
+- GFM 예제 279와 280의 확인란은 창을 띄우지 않는 테스트에서 따로 확인했습니다.
+  위 표의 574개에는 넣지 않았습니다.
+- `fc4f42d7c`를 쓰던 때에는 일치했지만 `47f7bc9e4`에서 어긋난 수식 조합 12개가
+  모두 다시 일치합니다.
+
+셋째 버전에서 `cargo test --locked`를 실행해 399개가 통과했습니다. 서버나
+GPU가 필요한 테스트와 알려진 차이를 재현하는 테스트 등 31개는 실행하지
+않았습니다. Rune 저장소의 테스트도 이번에는 실행하지 않았습니다.
 
 ### 접이식 구역 정보 추가 전후
 
@@ -278,9 +343,9 @@ GFM과 확장 문법 예제 702개(LF와 CRLF), 두 저장소의 Markdown 파일
    ```powershell
    git fetch upstream dev:refs/remotes/upstream/dev
    git fetch origin dev:refs/remotes/origin/dev nunjari:refs/remotes/origin/nunjari
-   git fetch origin tag nunjari-b80d674ef
+   git fetch origin tag nunjari-d84548ad4
    git log --oneline 0c0db417a..upstream/dev
-   git log --reverse --oneline 0c0db417a..nunjari-b80d674ef
+   git log --reverse --oneline 0c0db417a..nunjari-d84548ad4
    ```
 
 2. `upstream/dev`에서 임시 브랜치를 만듭니다. 원본에서 해결된 변경은 위 표의
@@ -296,7 +361,8 @@ GFM과 확장 문법 예제 702개(LF와 CRLF), 두 저장소의 Markdown 파일
    cargo test --locked -p rune-el --lib text_spec::storage
    cargo test --locked -p rune-kit-core --features syntax,markdown,mermaid,math --lib -- `
      markdown::dialect_tests markdown::footnote_links_tests markdown::html_images_tests `
-     markdown::details_sections_tests
+     markdown::details_sections_tests markdown::html_as_text_tests markdown::links_tests `
+     markdown::parser::math
    cargo test --locked -p rune-markdown
    cargo test --locked -p rune-kit-core --features math,code-editor --lib -- `
      diff:: math:: inline_code_and_hanja syntax_session_for_path_highlights_bib `

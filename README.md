@@ -72,6 +72,7 @@ Nunjari does almost nothing when idle.
 ### Markdown, PDF & TeX
 
 - Switch between Markdown source and a rendered view with tables and math.
+- In the Markdown preview, check the address before opening a web or email link. You can also copy the address or cancel.
 - Select and search for text in PDFs. When you rebuild a PDF, Nunjari reloads it and keeps your place.
 - `Ctrl`-click to jump between TeX and PDF with SyncTeX.
   - Compile your TeX document with `-synctex=1`.
@@ -126,6 +127,8 @@ cargo install --path . --locked
 
 Double-click `nunj.exe` to open Nunjari. If Nunjari is already running, a new window opens. Press `Ctrl+O` to open a file.
 
+Press `Ctrl+P` to search the open folder by name. You can also paste a full path such as `D:\Notes\Draft 1.md` and press `Enter`, even with no folder open. If you use **Copy as path** in File Explorer, you can leave the quotes in place.
+
 If the folder containing `nunj.exe` is on your `PATH`, run `nunj` in PowerShell. Otherwise, run `.\nunj.exe` from that folder or use the full path.
 
 From the Nunjari repository root, try opening a file, the current folder, or a TeX source and its PDF.
@@ -178,7 +181,7 @@ If you close them one at a time, only the last window reopens.
 | Open a file | `Ctrl+O` |
 | Open a new window | `Ctrl+Shift+N` |
 | Close all windows and exit | `Ctrl+Q` |
-| Find a file by name | `Ctrl+P` |
+| Find a file by name or full path | `Ctrl+P` |
 | Find text | `Ctrl+F` |
 | Refresh the file list or Git changes | `F5` |
 | Copy text | `Ctrl+C` |
@@ -242,7 +245,7 @@ After your agent updates the file, click **Refresh** or reopen `Ctrl+P`.
 
 Nunjari is available under the [MIT License](LICENSE).
 
-The [test data](src/app.rs#L3934-L3949) includes three sentences quoted verbatim from [정동경's 2025 article](https://doi.org/10.25024/ksq.48.3.202509.166).
+The [test data](https://github.com/junetech/nunjari/blob/7094545a08d0fecc9608555ff0ba015e48463416/src/app.rs#L4162-L4177) includes three sentences quoted verbatim from [정동경's 2025 article](https://doi.org/10.25024/ksq.48.3.202509.166).
 Nunjari's MIT license does not cover these sentences.
 [CC BY-ND 4.0](https://creativecommons.org/licenses/by-nd/4.0/) allows you to share those sentences unchanged with attribution.
 

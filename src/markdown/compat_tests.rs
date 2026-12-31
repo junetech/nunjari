@@ -199,51 +199,60 @@ fn shown(doc: &str) -> Vec<String> {
     leaves.found.iter().map(text).collect()
 }
 
+/// The number starts a list after the hidden definition instead of continuing it.
+#[test]
+fn a_list_after_a_second_definition_stays_visible() {
+    let doc = "가[^a]\n\n[^a]: 하나\n[^a]: 둘\n2. 셋";
+    assert!(shown(doc).contains(&"ol2#1/li#2/p 셋".to_owned()), "{doc}");
+}
+
+#[test]
+fn a_number_after_a_quote_starts_a_list() {
+    let expected = ["quote#1/p 가", "ol2#2/li#3/p 나"];
+    assert_eq!(shown("> 가\n2. 나"), expected);
+    // The same line after a list starts one too.
+    assert_eq!(shown("- 가\n2. 나"), ["ul#1/li#2/p 가", "ol2#3/li#4/p 나"]);
+}
+
+#[test]
+fn a_block_right_after_a_table_ends_the_table() {
+    let table = "| 가 |\n| --- |\n| 나 |\n";
+    let rows = ["table#1/h/0 가", "table#1/0/0 나"];
+    for (after, block) in [
+        ("<img src=\"a.png\" alt=\"다\">", "img 다"),
+        ("    다", "pre 다"),
+    ] {
+        let expected = [&rows[..], &[block]].concat();
+        assert_eq!(shown(&format!("{table}{after}")), expected);
+    }
+}
+
+/// The formula starts a block even if it is not at the start of the item.
+#[test]
+fn a_formula_follows_a_comment_in_a_tight_item() {
+    let formula = "$$\n  가\n  $$";
+    for before in ["", "<!-- 숨김 -->\n  "] {
+        let doc = format!("- {before}{formula}");
+        assert_eq!(shown(&doc), ["ul#1/li#2/pre 가"], "{doc}");
+    }
+}
+
+/// An email autolink must resolve to a recipient, even if a file has the same name.
+#[test]
+fn a_mail_address_does_not_name_a_file() {
+    use super::{Target, target};
+    let folder = crate::source::Location::parse("C:/folder".as_ref(), None);
+    let blocks = parse_with("<foo@bar.example.com>", dialect());
+    let Block::Para(text) = &blocks[0] else {
+        panic!("a paragraph");
+    };
+    let address = Target::Mail("foo@bar.example.com".to_owned());
+    assert_eq!(target(&folder, &text.links[0].2), address);
+}
+
 /// Differences that are still open. Each test fails until Rune or Nunjari changes.
 mod known {
     use super::*;
-
-    /// The number continues the hidden definition, so its text is not in the preview at all.
-    #[test]
-    #[ignore = "known: the list becomes part of a hidden footnote"]
-    fn a_list_after_a_second_definition_stays_visible() {
-        let doc = "가[^a]\n\n[^a]: 하나\n[^a]: 둘\n2. 셋";
-        assert!(shown(doc).contains(&"ol2#1/li#2/p 셋".to_owned()), "{doc}");
-    }
-
-    #[test]
-    #[ignore = "known: the number continues the paragraph in the quote"]
-    fn a_number_after_a_quote_starts_a_list() {
-        let expected = ["quote#1/p 가", "ol2#2/li#3/p 나"];
-        assert_eq!(shown("> 가\n2. 나"), expected);
-        // The same line after a list does start one.
-        assert_eq!(shown("- 가\n2. 나"), ["ul#1/li#2/p 가", "ol2#3/li#4/p 나"]);
-    }
-
-    #[test]
-    #[ignore = "known: an image or code right after a table becomes a row"]
-    fn a_block_right_after_a_table_ends_the_table() {
-        let table = "| 가 |\n| --- |\n| 나 |\n";
-        let rows = ["table#1/h/0 가", "table#1/0/0 나"];
-        for (after, block) in [
-            ("<img src=\"a.png\" alt=\"다\">", "img 다"),
-            ("    다", "pre 다"),
-        ] {
-            let expected = [&rows[..], &[block]].concat();
-            assert_eq!(shown(&format!("{table}{after}")), expected);
-        }
-    }
-
-    /// The preview of PR #5 removed comments first, so the formula was at the start of the item.
-    #[test]
-    #[ignore = "known: a formula after a comment in a tight item stays text"]
-    fn a_formula_follows_a_comment_in_a_tight_item() {
-        let formula = "$$\n  가\n  $$";
-        for before in ["", "<!-- 숨김 -->\n  "] {
-            let doc = format!("- {before}{formula}");
-            assert_eq!(shown(&doc), ["ul#1/li#2/pre 가"], "{doc}");
-        }
-    }
 
     /// cmark-gfm leaves unmatched runs of tildes in the text.
     #[test]
@@ -275,18 +284,5 @@ mod known {
     #[ignore = "known: a line feed written as a reference starts a new line"]
     fn a_line_feed_reference_is_a_space() {
         assert_eq!(shown("가&#10;&#10;나"), ["p 가 나"]);
-    }
-
-    /// Without `mailto:`, the address names a file next to the document.
-    #[test]
-    #[ignore = "known: a mail address leads to a file"]
-    fn a_mail_address_does_not_name_a_file() {
-        use super::super::{Target, target};
-        let folder = crate::source::Location::parse("C:/folder".as_ref(), None);
-        let blocks = parse_with("<foo@bar.example.com>", dialect());
-        let Block::Para(text) = &blocks[0] else {
-            panic!("a paragraph");
-        };
-        assert_eq!(target(&folder, &text.links[0].2), Target::Refused);
     }
 }

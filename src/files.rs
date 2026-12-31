@@ -1,12 +1,16 @@
-//! Find files in the current folder by partial name, as in VS Code's Ctrl+P search.
+//! Find files by name in the current folder or look up an exact path.
 
-use rune::{El, Icon, Tx};
+use std::path::{Component, Path, PathBuf, Prefix};
+use std::time::Duration;
+
+use rune::{El, Icon, Latest, Tx, Waker};
 use rune_kit::{ButtonSkin, ControlSize, IconButton, IconButtonVariant, Kit};
 
 use crate::app::{App, button};
 use crate::choice::{About, Choice, find};
 use crate::folder::Folder;
-use crate::language;
+use crate::source::Location;
+use crate::{language, reference};
 
 /// Match the shape and stroke width of Rune icons. Rune has no filter icon.
 static FILTER: Icon = Icon {
@@ -22,13 +26,13 @@ static FILTER_OFF: Icon = Icon {
 
 static ABOUT: About = About {
     title: language::find_file,
-    asks: language::file_name,
+    asks: language::file_name_or_path,
     rows: 14,
     label: |path| {
         let (folder, name) = path.rsplit_once('/').unwrap_or(("", path));
         (name.to_owned(), folder.to_owned())
     },
-    faded: |s, path| s.folder().is_some_and(|f| f.is_extra(path)),
+    faded: |s, path| !Path::new(path).is_absolute() && s.folder().is_some_and(|f| f.is_extra(path)),
 };
 
 /// Toggle file filtering in both the tree and the finder. Only Git worktrees support filters.
@@ -63,28 +67,90 @@ pub struct Files {
     pub list: Choice,
     /// The number of files searched.
     count: usize,
+    /// A drive path can name a file outside the folder or its current file list.
+    local: Option<PathBuf>,
+    check: Latest<bool>,
+    /// Enter may arrive before the file check finishes.
+    submitted: bool,
 }
 
 impl Files {
-    pub fn new(folder: Option<&Folder>) -> Self {
+    pub fn new(folder: Option<&Folder>, wake: Waker) -> Self {
         let mut files = Files {
             list: Choice::new(&ABOUT),
             count: 0,
+            local: None,
+            check: Latest::new(wake).debounce(Duration::from_millis(60)),
+            submitted: false,
         };
         files.search(folder, None);
         files
     }
 
+    pub fn typed(&mut self, folder: Option<&Folder>) {
+        self.submitted = false;
+        self.local = drive_path(&self.list.query.text);
+        if let Some(path) = &self.local {
+            self.list.show(Vec::new(), None);
+            self.check.request(path.clone(), |path| path.is_file());
+        } else {
+            self.check.cancel();
+            self.search(folder, None);
+        }
+    }
+
+    /// When a lookup finishes, report whether the user already pressed Enter.
+    pub fn poll(&mut self) -> Option<bool> {
+        let exists = self.check.take()?;
+        let path = self.local.as_ref()?;
+        let found = exists.then(|| path.to_string_lossy().replace('\\', "/"));
+        self.list.show(found.into_iter().collect(), None);
+        Some(exists && self.submitted)
+    }
+
+    /// Remember a submission while the latest check is pending, including an unread reply.
+    pub fn submit(&mut self, folder: Option<&Folder>) -> Option<Location> {
+        if self.check.is_busy() {
+            self.submitted = true;
+            return None;
+        }
+        let item = self.list.chosen()?;
+        match &self.local {
+            Some(path) => Some(Location::Local(path.clone())),
+            None => Some(folder?.full_path(item)),
+        }
+    }
+
     /// Refresh the matches. Keep the selected file if it still matches, or select the best match.
     pub fn search(&mut self, folder: Option<&Folder>, chosen: Option<&str>) {
+        // A folder refresh must not replace a pending or completed drive lookup.
+        if self.local.is_some() {
+            return;
+        }
         let files = folder.and_then(Folder::files).unwrap_or_default();
         self.count = files.len();
-        let found = find(files, &self.list.query.text, |f| f.into());
+        let query = &self.list.query.text;
+        let found = if let Some(root) = folder.map(Folder::root)
+            && let Some(file) = network_path(query, root)
+        {
+            listed_file(&file, root, files).into_iter().collect()
+        } else {
+            find(files, query, |f| f.into())
+        };
         self.list.show(found, chosen);
     }
 
     /// Explain why the file list is empty or incomplete.
     fn note(&self, folder: Option<&Folder>) -> Option<String> {
+        if self.local.is_some() {
+            return if self.check.is_busy() {
+                Some(language::checking_file().to_owned())
+            } else {
+                self.list
+                    .is_empty()
+                    .then(|| language::no_such_file().to_owned())
+            };
+        }
         let Some(folder) = folder else {
             return Some(language::open_folder_first().to_owned());
         };
@@ -110,7 +176,8 @@ impl Files {
 
     /// Whether the filter could explain the lack of matches.
     fn could_be_hidden(&self, folder: &Folder) -> bool {
-        folder.is_git()
+        self.local.is_none()
+            && folder.is_git()
             && !folder.shows_all()
             && folder.has_files()
             && folder.files_error().is_none()
@@ -129,5 +196,96 @@ impl Files {
         });
         let filter = filter_button(folder, k);
         self.list.view(filter, self.note(folder), offer, k, dark)
+    }
+}
+
+/// File Explorer's Copy as path wraps the path in double quotes.
+fn unquote(query: &str) -> &str {
+    let s = query.trim();
+    s.strip_prefix('"')
+        .and_then(|s| s.strip_suffix('"'))
+        .unwrap_or(s)
+}
+
+fn drive_path(query: &str) -> Option<PathBuf> {
+    let path = Path::new(unquote(query));
+    let Component::Prefix(prefix) = path.components().next()? else {
+        return None;
+    };
+    if !path.is_absolute() || !matches!(prefix.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_)) {
+        return None;
+    }
+    std::path::absolute(path).ok()
+}
+
+/// Search the open folder's list without connecting to a host named in the search field.
+fn network_path(query: &str, root: &Location) -> Option<Location> {
+    let s = unquote(query);
+    if Path::new(s).is_absolute() {
+        Some(Location::Local(s.into()))
+    } else if s.starts_with('/') {
+        Location::remote(root.server()?, s)
+    } else {
+        let (host, path) = s.split_once(':')?;
+        Location::remote(host, path)
+    }
+}
+
+fn listed_file(file: &Location, root: &Location, files: &[String]) -> Option<String> {
+    let name = reference::below(file, root)?;
+    files
+        .iter()
+        .find(|item| match root {
+            Location::Remote { .. } => *item == &name,
+            Location::Local(_) => item.eq_ignore_ascii_case(&name),
+        })
+        .cloned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn network_paths_match_only_files_in_the_open_folder() {
+        let files = ["절 1/Draft.md".to_owned()];
+        let search = |root: &Location, query: &str| {
+            assert!(drive_path(query).is_none());
+            let file = network_path(query, root).unwrap();
+            listed_file(&file, root, &files)
+        };
+        let server = Location::remote("host", "/work/").unwrap();
+        for query in ["/work/절 1/Draft.md", "host:/work/절 1/Draft.md"] {
+            assert_eq!(search(&server, query).as_ref(), files.first());
+        }
+        for query in [
+            "elsewhere:/work/절 1/Draft.md",
+            "/work2/절 1/Draft.md",
+            "/work/절 1/draft.md",
+        ] {
+            assert!(search(&server, query).is_none());
+        }
+        let share = Location::Local(r"\\server\share\work".into());
+        assert_eq!(
+            search(&share, r"\\server\share\WORK\절 1\draft.md").as_ref(),
+            files.first()
+        );
+        assert!(search(&share, r"\\server\other\work\절 1\Draft.md").is_none());
+    }
+
+    #[test]
+    fn a_directory_or_missing_file_is_not_a_match() {
+        let dir = crate::render::tests::TempDir::new("no match");
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut files = Files::new(None, std::sync::Arc::new(move || tx.send(()).unwrap()));
+        for path in [&dir.0, &dir.0.join("missing.txt")] {
+            files.list.query.text = path.to_string_lossy().into_owned();
+            files.typed(None);
+            assert!(files.submit(None).is_none());
+            rx.recv_timeout(Duration::from_secs(5)).unwrap();
+            assert_eq!(files.poll(), Some(false));
+            assert_eq!(files.note(None).as_deref(), Some(language::no_such_file()));
+            assert!(files.submit(None).is_none());
+        }
     }
 }
