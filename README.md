@@ -214,7 +214,7 @@ You can also edit `~/.config/nunjari/settings.json`. Nunjari provides a JSON sch
 
 ### Show files ignored by Git
 
-Click the filter button above the file tree or in `Ctrl+P` to show ignored files. Files hidden by the filter appear dimmed. Click again to reapply the filter.
+Click the filter button above the file tree or in `Ctrl+P` to show ignored files. Normally hidden files appear dimmed. Click again to reapply the filter.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/file-visibility.png">
@@ -222,7 +222,7 @@ Click the filter button above the file tree or in `Ctrl+P` to show ignored files
   <img alt="The build folder is hidden by default. Turning off the filter shows paper.aux, paper.log, and paper.pdf. With a .nunjari.jsonc rule, only paper.pdf appears in build." src="assets/screenshots/file-visibility-light.png">
 </picture>
 
-To keep specific files visible, add patterns to `.nunjari.jsonc` at the repository root. If you used `.nunjari.json`, rename it to `.nunjari.jsonc` to keep your rules. See [File visibility](docs/file-visibility.md) for examples.
+To keep specific files visible, add patterns to `.nunjari.jsonc` at the repository root. If you already have a `.nunjari.json` file, rename it to `.nunjari.jsonc` to keep your rules. See [File visibility](docs/file-visibility.md) for examples.
 
 Choose **View → Copy file visibility prompt**. If the file is missing, the prompt includes a commented template. Otherwise, it asks the agent to preserve existing comments and unrelated rules. Paste the prompt into your AI agent's chat and add your request under **My request**, as shown below.
 

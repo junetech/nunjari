@@ -47,14 +47,16 @@ to `.git/info/exclude` before creating the file.
 
 ### Migrating from `.nunjari.json`
 
-Rename the old file to `.nunjari.jsonc`. Update any local exclude entry too.
-If both files exist, merge the rules you want into `.nunjari.jsonc`. Nunjari
-reads only the new name.
+Nunjari reads only `.nunjari.jsonc`. Rename `.nunjari.json` and update any
+entry for it in `.git/info/exclude`. If both files exist, copy the rules
+you want to keep into `.nunjari.jsonc`.
+
+### Ask an agent to edit the rules
 
 Choose **View → Copy file visibility prompt** to ask an agent for help.
 Nunjari checks for the file when you choose the command. With an existing
 file, the prompt asks the agent to preserve comments and unrelated rules.
-Otherwise it includes a commented template. Paste the prompt into the agent's
+Otherwise, it includes a commented template. Paste the prompt into the agent's
 chat and enter your request under **My request**.
 
 ## Choose a pattern
