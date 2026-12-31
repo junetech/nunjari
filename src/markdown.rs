@@ -18,7 +18,7 @@ use std::sync::{Mutex, mpsc};
 
 use rune::{
     El, Image, ImageCache, ImageError, ImageId, ScrollAnchor, ScrollSpec, SelectedText,
-    TextSelection, Tx, col,
+    TextSelection, TextStyle, Tx, col,
 };
 use rune_kit::markdown::{
     Block, Dialect, FootnoteLink, Inline, MarkdownStyle, Rendered as Shown, TextStep,
@@ -45,6 +45,10 @@ const MOST_WITHOUT_LIST: usize = 32;
 const MOST_ROWS_WITHOUT_LIST: usize = 32;
 /// Maximum number of candidate matches to compare per text element.
 const MOST_PLACES: usize = 100;
+/// H1–H6 sizes relative to the body font, as in GitHub and VS Code.
+const HEADING_SIZES: [f32; 6] = [2.0, 1.5, 1.25, 1.0, 0.875, 0.85];
+/// Line height as a multiple of each heading's font size.
+const HEADING_LINE: f32 = 1.25;
 
 /// The image requests of a document wait until a test drops the sender.
 #[cfg(test)]
@@ -356,7 +360,7 @@ impl Rendered {
                 },
             );
         }
-        let document = document.render(&MarkdownStyle::from_kit(k));
+        let document = document.render(&style(k));
         let viewport = col()
             .key(self.key.as_str())
             .w_full()
@@ -375,6 +379,27 @@ impl Rendered {
             .child(col().w_full().padding(24.0).child(document));
         scroll_bar(reference::with_menu(viewport), k)
     }
+}
+
+/// The body font already reflects the user's zoom level.
+fn heading_fonts(body: TextStyle) -> [TextStyle; 6] {
+    HEADING_SIZES.map(|ratio| {
+        let size = body.size * ratio;
+        TextStyle {
+            size,
+            weight: 600.0,
+            line_height: size * HEADING_LINE,
+            ..body
+        }
+    })
+}
+
+fn style(k: &Kit) -> MarkdownStyle {
+    // Set H1 through H6 in order. Rune applies H3 and H4 to lower levels too.
+    let fonts = (1..).zip(heading_fonts(k.ty.body));
+    fonts.fold(MarkdownStyle::from_kit(k), |style, (level, font)| {
+        style.heading_font(level, font)
+    })
 }
 
 /// How the view renders a block of text.
@@ -900,6 +925,34 @@ mod tests {
     use rune_markdown::{Event, Parser, Tag, TagEnd, normalize_label};
 
     use super::*;
+    use crate::look::sized;
+
+    /// The window test `headings_follow_the_size_of_the_text` checks the rendered sizes.
+    #[test]
+    fn heading_fonts_keep_their_ratio_to_the_text() {
+        let kit = Kit::neutral(false);
+        // Body size in points and expected heading sizes in logical pixels.
+        for (points, expected) in [
+            (8.0, [21.333, 16.0, 13.333, 10.667, 9.333, 9.067]),
+            (10.5, [28.0, 21.0, 17.5, 14.0, 12.25, 11.9]),
+            (12.0, [32.0, 24.0, 20.0, 16.0, 14.0, 13.6]),
+            (26.0, [69.333, 52.0, 43.333, 34.667, 30.333, 29.467]),
+        ] {
+            let body = sized(&kit, kit.ty.body.size, points).ty.body;
+            for (font, size) in heading_fonts(body).into_iter().zip(expected) {
+                assert!((font.size - size).abs() < 0.01, "{points}: {}", font.size);
+                let line = font.line_height - size * 1.25;
+                assert!(line.abs() < 0.01, "{points}: {}", font.line_height);
+                let rest = TextStyle {
+                    size: body.size,
+                    line_height: body.line_height,
+                    weight: body.weight,
+                    ..font
+                };
+                assert_eq!((font.weight, rest), (600.0, body), "{points}");
+            }
+        }
+    }
 
     #[test]
     fn opens_relative_files_and_web_pages_only() {

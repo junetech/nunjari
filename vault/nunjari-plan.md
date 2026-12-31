@@ -619,6 +619,12 @@ Git 저장소에서는 파일 목록 위나 `Ctrl+P` 창의 필터 단추를 눌
 6. Rune의 `Markdown::windowed`를 켜서 화면에 보이는 블록과 그 주변 블록만
    생성합니다. 문서 전체를 한 번에 표시하면 드래그로 선택할 때 반응이 느립니다.
 
+미리보기에서 H1부터 H6까지의 글자 크기는 본문의 2배, 1.5배, 1.25배, 1배,
+0.875배, 0.85배입니다.
+[GitHub](https://github.com/primer/css/blob/main/src/markdown/headings.scss)와
+[VS Code](https://github.com/microsoft/vscode/blob/main/extensions/markdown-language-features/media/markdown.css)의
+제목 크기 비율을 따릅니다. 각 제목의 줄 높이는 해당 글자 크기의 1.25배입니다.
+
 렌더링한 문서에서는 HTML 주석을 숨기고 `<img>`의 이미지를 표시합니다.
 `<picture>` 안에서는 눈자리의 테마에 맞는 첫 번째 `<source>`를 사용합니다.
 `media`에 지정한 `prefers-color-scheme`의 값이 `light`인지 `dark`인지 확인하며,

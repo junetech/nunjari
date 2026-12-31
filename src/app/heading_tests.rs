@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use rune::Runtime;
 
-use super::tests::{begin, loaded, names, prose, until};
+use super::tests::{begin, loaded, names, press, prose, until};
 use super::*;
 use crate::decode::tests::files;
 use crate::markdown::Rendered;
@@ -80,12 +80,19 @@ fn offset(rt: &Runtime<App>, half: usize) -> f64 {
     rt.scroll_offset_f64(&key(rt, half)).unwrap().1
 }
 
+/// Bounds of the document viewport in this pane.
+fn area(rt: &Runtime<App>, half: usize) -> [f32; 4] {
+    let key = key(rt, half);
+    let mut elements = rt.elements().into_iter();
+    let area = elements.find(|e| e.key.as_deref() == Some(&key));
+    area.expect("a document").rect
+}
+
 /// The distance from the top of the document area to the heading, if all of it is visible.
 fn heading(rt: &Runtime<App>, half: usize, name: &str) -> Option<f32> {
     let key = key(rt, half);
     let elements = rt.elements();
-    let area = elements.iter().find(|e| e.key.as_deref() == Some(&key));
-    let [_, top, _, height] = area.expect("a document").rect;
+    let [_, top, _, height] = area(rt, half);
     let is_it = |e: &&rune::ElementInfo| {
         e.role == "heading" && e.path.contains(&key) && e.text.as_deref() == Some(name)
     };
@@ -97,6 +104,26 @@ fn heading(rt: &Runtime<App>, half: usize, name: &str) -> Option<f32> {
 
 pub(super) fn document_in(rt: &mut Runtime<App>, id: u64) -> &mut Rendered {
     rt.state.text_in(id).unwrap().rendered().unwrap()
+}
+
+/// Put a numbered paragraph below each of the six heading levels.
+fn levels(more: &str) -> String {
+    let levels = (1..=6).map(|n| {
+        let marks = "#".repeat(n);
+        format!("{marks} 제목 Heading {n}{more}\n\n본문 Text 가나다 {n}\n\n")
+    });
+    levels.collect()
+}
+
+/// Return the headings and paragraphs Rune laid out, from top to bottom.
+fn lines(rt: &Runtime<App>, half: usize) -> Vec<rune::ElementInfo> {
+    let key = format!("{}/", key(rt, half));
+    let elements = rt.elements().into_iter().filter(|e| e.path.contains(&key));
+    let mut found: Vec<_> = elements
+        .filter(|e| ["heading", "text"].contains(&e.role) && e.text.is_some())
+        .collect();
+    found.sort_by(|a, b| a.rect[1].total_cmp(&b.rect[1]));
+    found
 }
 
 /// Click the link in the first pane, and check that the heading reaches the top and stays there.
@@ -114,6 +141,102 @@ fn follow_in(rt: &mut Runtime<App>, half: usize, link: &str, name: &str) {
     assert!(first.is_some_and(|y| y < 60.0), "{link}: {first:?}");
     rest(rt);
     assert_eq!(heading(rt, half, name), first, "{link}: later");
+}
+
+/// Check the rendered body and heading sizes in logical pixels at each zoom level.
+#[test]
+fn headings_follow_the_size_of_the_text() {
+    let dir = TempDir::new("heading sizes");
+    // Rune uses a list for more than 32 blocks.
+    for paragraphs in [0, 60] {
+        let text = levels("") + &format!("{}\n\n", prose(300)).repeat(paragraphs);
+        let (mut rt, _rx) = open(&dir, &format!("{paragraphs}.md"), &text);
+        let check = |rt: &Runtime<App>, body: f32, sizes: [f32; 6]| {
+            let all = lines(rt, 0);
+            for (n, size) in (1..).zip(sizes) {
+                for (text, size, line, weight) in [
+                    (format!("제목 Heading {n}"), size, size * 1.25, 600.0),
+                    // Body text keeps Rune's default line height of 1.6 times the font size.
+                    (format!("본문 Text 가나다 {n}"), body, body * 1.6, 400.0),
+                ] {
+                    let found = all.iter().find(|e| e.text.as_deref() == Some(&text));
+                    let found = found.unwrap_or_else(|| panic!("{text} at {body}"));
+                    let style = found.text_style.as_ref().unwrap();
+                    let is_close = |a: f32, b: f32| (a - b).abs() < 0.01;
+                    let is_right = is_close(style.size, size)
+                        && is_close(style.line_height, line)
+                        && style.weight == weight
+                        && is_close(found.rect[3], line);
+                    assert!(is_right, "{text} at {body}: {style:?} {:?}", found.rect);
+                }
+            }
+        };
+        let normal = [28.0, 21.0, 17.5, 14.0, 12.25, 11.9];
+        check(&rt, 14.0, normal);
+        for (key, body, sizes) in [
+            ('=', 16.0, [32.0, 24.0, 20.0, 16.0, 14.0, 13.6]),
+            ('0', 14.0, normal),
+            ('-', 12.0, [24.0, 18.0, 15.0, 12.0, 10.5, 10.2]),
+            ('0', 14.0, normal),
+        ] {
+            press(&mut rt, Key::Command(key));
+            rest(&mut rt);
+            check(&rt, body, sizes);
+        }
+    }
+}
+
+/// Long headings continue on the next line and stay clear of the text below.
+#[test]
+fn long_headings_wrap_in_a_narrow_pane() {
+    let dir = TempDir::new("long headings");
+    let plain = "이 길어서 wraps to the next line 다음 줄로 넘어가고 한 번 더 넘어갑니다";
+    let code = "이 길어서 `inline_code(값)` 뒤에서 wraps to the next line 다음 줄로 넘어갑니다";
+    // Inline code can add a fraction of a pixel to the line height.
+    for (name, more, most) in [("plain", plain, 0.02), ("code", code, 1.0)] {
+        for paragraphs in [0, 60] {
+            let name = format!("{name}-{paragraphs}.md");
+            let text = levels(more) + &format!("{}\n\n", prose(300)).repeat(paragraphs);
+            let (mut rt, rx) = open(&dir, &name, &text);
+            rt.update(|s, tx| s.split(tx));
+            until(&mut rt, &rx, loaded);
+            let mut places = Vec::new();
+            for key in ['0', '=', '=', '0', '-', '0'] {
+                press(&mut rt, Key::Command(key));
+                rest(&mut rt);
+                let area = area(&rt, 1);
+                let all = lines(&rt, 1);
+                for pair in all.windows(2) {
+                    let end = pair[0].rect[1] + pair[0].rect[3];
+                    assert!(end <= pair[1].rect[1] + 0.01, "{name}, {key}: {pair:?}");
+                }
+                let headings: Vec<_> = all.iter().filter(|e| e.role == "heading").collect();
+                assert!(headings.len() >= 3, "{name}, {key}: {}", headings.len());
+                for e in headings {
+                    let line = e.text_style.as_ref().unwrap().line_height;
+                    let count = (e.rect[3] / line + 0.01).floor();
+                    let extra = e.rect[3] - count * line;
+                    let is_right = count > 1.0 && (-0.02..most).contains(&extra);
+                    assert!(is_right, "{name}, {key}: {count} lines and {extra}: {e:?}");
+                    let [w, h] = e.text_size.unwrap();
+                    let is_whole = w <= e.rect[2] + 0.5 && h <= e.rect[3] + 0.5 && !e.text_cut;
+                    let is_inside =
+                        e.rect[0] >= area[0] && e.rect[0] + e.rect[2] <= area[0] + area[2];
+                    assert!(is_whole && is_inside, "{name}, {key}: {e:?}");
+                }
+                // Zooming can shift the scroll offset by a few pixels in long documents.
+                let top = all[0].rect[1];
+                let place = |e: &rune::ElementInfo| {
+                    let [x, y, w, h] = e.rect;
+                    [x, y - top, w, h]
+                };
+                places.push(all.iter().map(place).collect::<Vec<_>>());
+            }
+            // Resetting zoom restores each element's position relative to the first heading.
+            assert_eq!([&places[0]; 2], [&places[3], &places[5]], "{name}");
+            assert!(places[0] != places[1] && places[0] != places[4], "{name}");
+        }
+    }
 }
 
 #[test]
