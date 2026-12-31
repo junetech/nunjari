@@ -1,5 +1,4 @@
-//! Actions shared by Files and Changed. Resolve the row before opening a popup:
-//! a refresh may reorder the list while the native menu is open.
+//! Capture the file before opening the menu. A refresh can reorder Files or Changed.
 use super::*;
 use rune_kit::diff::FileStatus;
 
@@ -84,8 +83,8 @@ impl Target {
     }
 }
 
-// Changed may list files outside the opened subfolder. Do not touch the filesystem:
-// a deleted path must still copy, and a symlink must keep its displayed name.
+// Changed can list files outside the open folder. Work from the displayed paths so
+// we can copy a deleted path and preserve the name of a symbolic link.
 fn relative(root: &Location, file: &Location) -> String {
     match (root, file) {
         (Location::Local(base), Location::Local(path)) => {

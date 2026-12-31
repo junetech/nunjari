@@ -193,7 +193,7 @@ If you close them one at a time, only the last window reopens.
 
 ### File actions
 
-Right-click a file in **Files** or **Changed**. The following shortcuts apply while a file row has focus.
+Right-click a file in **Files** or **Changed** to see the available actions. The shortcuts below work while a file in either list has focus.
 
 | Action | Shortcut | Availability |
 | --- | --- | --- |
@@ -204,7 +204,7 @@ Right-click a file in **Files** or **Changed**. The following shortcuts apply wh
 | Copy Relative Path | `Ctrl+C` | Local and SSH |
 | Copy Absolute Path | `Ctrl+Shift+C` | Local and SSH |
 
-Relative paths start at the opened folder. Over SSH, both paths use the remote file system and omit the host name. For a deleted file, only the two path actions are available.
+Relative paths start at the folder you opened. Over SSH, Nunjari copies the path on the server without the host name. For deleted files, you can still copy either path.
 
 ## Settings
 
