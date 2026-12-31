@@ -1,5 +1,4 @@
-//! Save a remote file without holding it in memory or truncating an existing
-//! destination if SSH disconnects.
+//! Stream to a temporary file so a failed transfer leaves the destination intact.
 use super::*;
 use crate::ssh;
 use std::fs::{self, File};
@@ -95,7 +94,8 @@ fn receive(input: impl Read, out: &mut File) -> io::Result<()> {
         .strip_suffix('\n')
         .and_then(|s| s.parse::<u64>().ok())
         .ok_or_else(bad)?;
-    if io::copy(&mut input, out)? != size {
+    // A file can grow during the transfer. Read at most one extra byte to detect it.
+    if io::copy(&mut input.take(size.saturating_add(1)), out)? != size {
         return Err(bad());
     }
     Ok(())
@@ -116,6 +116,11 @@ mod tests {
             assert_eq!(fs::read(&dest).unwrap(), b"existing");
             assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 1);
         }
+        // A source that keeps growing must not fill the disk.
+        let mut out = File::create(dir.0.join("partial")).unwrap();
+        let excess = (&b"3\n"[..]).chain(io::repeat(0).take(64 * 1024));
+        assert!(receive(excess, &mut out).is_err());
+        assert_eq!(out.metadata().unwrap().len(), 4);
         save(&dest, |file| receive(&b"4\n\0\r\n\xff"[..], file)).unwrap();
         assert_eq!(fs::read(&dest).unwrap(), b"\0\r\n\xff");
         save(&dest, |file| receive(&b"0\n"[..], file)).unwrap();
