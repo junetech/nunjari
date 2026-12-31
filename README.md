@@ -126,6 +126,8 @@ cargo install --path . --locked
 
 Double-click `nunj.exe` to open Nunjari. If Nunjari is already running, a new window opens. Press `Ctrl+O` to open a file.
 
+Press `Ctrl+P` to search the open folder by name. You can also paste a full path such as `D:\Notes\Draft 1.md` and press `Enter`, even with no folder open. If you use **Copy as path** in File Explorer, you can leave the quotes in place.
+
 If the folder containing `nunj.exe` is on your `PATH`, run `nunj` in PowerShell. Otherwise, run `.\nunj.exe` from that folder or use the full path.
 
 From the Nunjari repository root, try opening a file, the current folder, or a TeX source and its PDF.
@@ -178,7 +180,7 @@ If you close them one at a time, only the last window reopens.
 | Open a file | `Ctrl+O` |
 | Open a new window | `Ctrl+Shift+N` |
 | Close all windows and exit | `Ctrl+Q` |
-| Find a file by name | `Ctrl+P` |
+| Find a file by name or full path | `Ctrl+P` |
 | Find text | `Ctrl+F` |
 | Refresh the file list or Git changes | `F5` |
 | Copy text | `Ctrl+C` |

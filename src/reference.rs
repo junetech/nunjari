@@ -76,7 +76,7 @@ fn written(at: &Location) -> Option<String> {
 }
 
 /// The path of `file` from `folder`, if the folder contains it.
-fn below(file: &Location, folder: &Location) -> Option<String> {
+pub(crate) fn below(file: &Location, folder: &Location) -> Option<String> {
     let rest = match (file, folder) {
         (Location::Local(file), Location::Local(folder)) => {
             let mut parts = file.components();

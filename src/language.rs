@@ -265,7 +265,9 @@ texts! {
     find() "찾기", "Find";
     find_file() "파일 찾기", "Find file";
     file_name() "파일 이름", "File name";
-    open_folder_first() "파일 이름으로 검색하려면 먼저 폴더를 여세요.", "To find files by name, open a folder first.";
+    file_name_or_path() "파일 이름 또는 전체 경로", "File name or full path";
+    open_folder_first() "전체 경로를 입력하거나 폴더를 열어 이름으로 검색하세요.", "Enter a full path or open a folder to search by name.";
+    checking_file() "파일을 확인하는 중입니다.", "Checking file…";
     reading_files() "파일 목록을 읽는 중입니다.", "Reading the file list.";
     files_not_read(problem: &str) "파일 목록을 읽을 수 없습니다: {problem}", "Could not read the file list: {problem}";
     files_cut(count: usize) "목록을 끝까지 읽지 못해 파일 {count}개만 검색했습니다.", "Incomplete file list. Files searched: {count}";
