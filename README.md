@@ -101,7 +101,7 @@ Text: "A small workshop makes eight pieces of" … "It is wide, so it is printed
 
 Download `nunj.exe` from **Assets** on the [latest release](https://github.com/junetech/nunjari/releases/latest) page. No installer is required.
 
-Nunjari 0.1.0 is unsigned. Microsoft Edge can warn that `nunj.exe` is not commonly downloaded.
+The executable is unsigned. Microsoft Edge may warn that `nunj.exe` is not commonly downloaded.
 
 Before running `nunj.exe`, follow **Verify the download** in the release notes to compare SHA-256 hashes. If the hashes differ, do not run the file.
 
