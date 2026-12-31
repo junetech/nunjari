@@ -5,6 +5,8 @@ mod capture;
 #[cfg(test)]
 mod changes_tests;
 #[cfg(test)]
+mod compat_tests;
+#[cfg(test)]
 mod details_tests;
 #[cfg(test)]
 mod drag_tests;

@@ -60,6 +60,15 @@ directories of the user, Cargo, and rustup. If set, `CARGO_TARGET_DIR` is
 also on the list. The script tests only these paths, in UTF-8 and UTF-16LE,
 with both forward slashes and backslashes. Any match fails the check.
 
+## `markdown-compat/` — Check Markdown compatibility
+
+After changing the Markdown preview or updating Rune, compare the preview
+with the GFM and CommonMark examples and with cmark-gfm. The
+[README](markdown-compat/README.md) lists commands, source hashes and known
+differences. Use `combine.py changes` to compare saved verdicts.
+
+Keep the downloaded examples and the results outside the repository.
+
 ## `capture-gallery.mjs` — Compare headless screenshots
 
 [Capture the screenshots](../AGENTS.md#창을-띄우지-않고-화면-캡처하기).
