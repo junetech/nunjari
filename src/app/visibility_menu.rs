@@ -1,5 +1,5 @@
-//! Rune's native Windows popup accepts plain labels. Use its in-window menu
-//! for dimmed rows so the dynamic parts can use the code font and a background.
+//! Use Rune's in-window menu for dimmed rows so names and extensions can have
+//! a monospace font and a separate background.
 use super::*;
 use rune_kit::{Menu, MenuEntry, MenuItem};
 

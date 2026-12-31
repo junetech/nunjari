@@ -42,7 +42,7 @@
       "default": false
     },
     "showVisibilityHint": {
-      "description": "Show how to copy a file visibility prompt in the unfiltered view.",
+      "description": "Show a hint about copying visibility prompts when all files are visible.",
       "type": "boolean",
       "default": true
     },

@@ -45,10 +45,12 @@ Outside a Git repository, the tree shows all files and has no filter button.
 4. Once the agent has updated the file, click **Refresh** and switch back
    to the default view.
 
-For a file, choose just that file or files with the same extension directly
-in its folder, anywhere under that folder, or throughout the repository.
-For a folder, choose its immediate files or its entire subtree. The prompt
-uses paths relative to the repository root, including over SSH.
+Choose **This file** to include only the selected file. If it has an
+extension, you can also include files with that extension in the same
+folder, in that folder and its subfolders, or across the repository.
+
+For a folder, choose whether to include files in its subfolders too.
+Paths are relative to the repository root, including over SSH.
 
 A green funnel with a plus sign marks entries added by the configuration
 in both views. Hover over the icon to see the matching rule. A rule like

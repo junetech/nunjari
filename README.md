@@ -224,7 +224,9 @@ A filled funnel above the file tree and in `Ctrl+P` means the filter is on. Clic
 
 To keep specific files visible, add patterns to `.nunjari.jsonc` at the repository root. If you already have a `.nunjari.json` file, rename it to `.nunjari.jsonc` to keep your rules. See [File visibility](docs/file-visibility.md) for examples.
 
-Right-click or press and hold a dimmed item in **Files**, choose **Copy Visibility Prompt**, then select a scope. Paste the prompt into your AI agent's chat and send it. For example, choose **This file** on `build/paper.pdf` to keep that PDF visible. A green funnel with a plus sign marks items included by configuration in both views. Hover over the icon to see the pattern.
+Right-click or press and hold a dimmed item in **Files**, then choose **Copy Visibility Prompt**. For example, select **This file** for `build/paper.pdf` to keep just that PDF visible. Paste the request into your AI agent's chat and send it.
+
+In both views, a green funnel with a plus sign marks items added by your rules. Hover over it to see the matching pattern.
 
 To describe your own request instead, choose **View → Copy file visibility prompt**. If the file is missing, the prompt includes a commented template. Otherwise, it asks the agent to preserve existing comments and unrelated rules. Paste the prompt into your AI agent's chat and add your request under **My request**, as shown below.
 
