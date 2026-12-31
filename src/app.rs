@@ -1669,6 +1669,10 @@ pub fn poll(s: &mut App, _: f64, tx: &mut Tx) -> bool {
 
 /// Handle the chord before the diff viewer can treat it as ordinary Copy.
 pub fn on_key_capture(s: &mut App, key: &KeyEvent, tx: &mut Tx) -> bool {
+    // Let the in-window menu handle keys before the focused file or document.
+    if s.visibility_menu.is_some() {
+        return false;
+    }
     if s.panel.is_none() && !tx.text_focused() && s.file_shortcut(key, tx) {
         return true;
     }
@@ -1693,8 +1697,8 @@ pub fn on_key(s: &mut App, key: &KeyEvent, tx: &mut Tx) -> bool {
         }
         _ => {}
     }
-    if s.panel.is_some() {
-        // Ignore document shortcuts while a dialog is open.
+    if s.panel.is_some() || s.visibility_menu.is_some() {
+        // Leave document shortcuts inactive while a dialog or menu is open.
         return false;
     }
     let escaped = key.key == Key::Escape && (s.jump.take().is_some() | s.notice.take().is_some());

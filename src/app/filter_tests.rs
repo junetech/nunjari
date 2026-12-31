@@ -147,12 +147,17 @@ fn visibility_menu_copies_a_ready_to_send_request() {
     until(&mut rt, &rx, all_read);
     let [x, y, w, h] = rt.find_by_role("button", "main.pdf").unwrap().rect;
     let (x, y) = (x + w / 2., y + h / 2.);
+    rt.focus_by_role("button", "main.pdf");
+    rt.frame(0.1);
     rt.pointer_move(x, y);
     rt.secondary_down(x, y);
     rt.secondary_up(x, y);
     for _ in 0..5 {
         rt.frame(0.1);
     }
+    assert!(rt.state.visibility_menu.is_some());
+    // The file behind the menu must not handle the copy-path shortcut.
+    assert_eq!(super::reference_tests::ctrl_shift_c(&mut rt), None);
     assert!(rt.state.visibility_menu.is_some());
     rt.click_by_role("menuitem", language::visibility_submenu());
     for _ in 0..6 {
