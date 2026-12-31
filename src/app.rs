@@ -216,6 +216,8 @@ pub struct App {
     turned: f32,
     wake: Option<Wake>,
     folder: Option<Folder>,
+    /// Only the latest copy command for this folder can update the clipboard.
+    visibility_check: Option<Receiver<Result<bool, ()>>>,
     /// How far the list of files is scrolled down.
     scrolled: f32,
     /// The dialog currently open over the document area.
@@ -247,8 +249,6 @@ pub struct App {
     math: math::Client,
     /// Receiver for errors from the external editor launcher.
     opening: Option<Receiver<String>>,
-    /// Only the latest copy command for this folder can update the clipboard.
-    visibility_check: Option<Receiver<Result<bool, ()>>>,
 }
 
 /// The name of something that the user can open.
@@ -309,6 +309,7 @@ impl App {
             turned: 0.0,
             wake: None,
             folder: None,
+            visibility_check: None,
             scrolled: 0.0,
             panel: None,
             list_changes: false,
@@ -326,7 +327,6 @@ impl App {
             notice: None,
             math: math::Client::default(),
             opening: None,
-            visibility_check: None,
         }
     }
 
@@ -1590,6 +1590,7 @@ pub fn poll(s: &mut App, _: f64, tx: &mut Tx) -> bool {
         return false;
     }
     let listed = s.folder.as_mut().is_some_and(Folder::poll);
+    let prompted = s.poll_visibility_prompt(tx);
     if listed {
         s.keep_top(tx);
         s.update_finder(tx);
@@ -1621,7 +1622,6 @@ pub fn poll(s: &mut App, _: f64, tx: &mut Tx) -> bool {
         .is_some_and(|c| c.poll(tx) | c.follow(listed_changes, tx));
     let drawn = s.math.changed();
     let refused = s.poll_editor();
-    let prompted = s.poll_visibility_prompt(tx);
     let title = match s.here().shown() {
         Some(tab) => format!("{} - Nunjari", title(tab)),
         None => "Nunjari".to_owned(),
