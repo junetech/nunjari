@@ -200,7 +200,7 @@ fn act(rt: &mut rune::Runtime<App>, examples: &Path, base: &mut PathBuf, op: &st
         "prompt" => {
             let path = examples.join("Prompt.txt");
             let request = "Show build/paper.pdf in the default file list.\nKeep the other files in build hidden.";
-            std::fs::write(&path, format!("{}{request}", language::visibility_prompt())).unwrap();
+            std::fs::write(&path, format!("{}{request}", language::update_visibility_prompt())).unwrap();
             rt.update(|s, tx| s.open_file(Location::Local(path), tx));
         }
         "line" => rt.update(|s, tx| {

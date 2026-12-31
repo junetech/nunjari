@@ -225,6 +225,8 @@ pub struct App {
     turned: f32,
     wake: Option<Wake>,
     folder: Option<Folder>,
+    /// Only the latest copy command for this folder can update the clipboard.
+    visibility_check: Option<Receiver<Result<bool, ()>>>,
     /// How far the list of files is scrolled down.
     scrolled: f32,
     /// The dialog currently open over the document area.
@@ -318,6 +320,7 @@ impl App {
             turned: 0.0,
             wake: None,
             folder: None,
+            visibility_check: None,
             scrolled: 0.0,
             panel: None,
             list_changes: false,
@@ -479,15 +482,7 @@ impl App {
                 self.panel = Some(Panel::Fonts(fonts));
             }
             WRAP => self.change_and_write(|s| s.word_wrap = !s.word_wrap, tx),
-            COPY_VISIBILITY_PROMPT => {
-                tx.copy_then(language::visibility_prompt(), |s: &mut App, result, _| {
-                    let message = match result {
-                        Ok(()) => language::prompt_copied(),
-                        Err(_) => language::prompt_not_copied(),
-                    };
-                    s.notice = Some(message.to_owned());
-                });
-            }
+            COPY_VISIBILITY_PROMPT => self.copy_visibility_prompt(tx),
             EDIT => self.edit_settings(),
             ABOUT => self.panel = Some(Panel::About),
             NEW_WINDOW => self.open_empty_window(),
@@ -528,6 +523,64 @@ impl App {
         if let Err(e) = started {
             self.notice = Some(language::settings_not_opened(&e.to_string()));
         }
+    }
+
+    /// Check the open repository off the UI thread, including over SSH.
+    fn copy_visibility_prompt(&mut self, tx: &mut Tx) {
+        let Some(folder) = self.folder() else {
+            Self::write_visibility_prompt(false, tx);
+            return;
+        };
+        let root = folder.root().clone();
+        let Some(wake) = self.wake.clone() else {
+            return;
+        };
+        let (send, recv) = std::sync::mpsc::channel();
+        self.visibility_check = None;
+        match std::thread::Builder::new()
+            .name("visibility prompt".into())
+            .spawn(move || {
+                if send
+                    .send(crate::folder::has_visibility_config(&root))
+                    .is_ok()
+                {
+                    wake();
+                }
+            }) {
+            Ok(_) => self.visibility_check = Some(recv),
+            Err(_) => self.notice = Some(language::prompt_check_failed().into()),
+        }
+    }
+
+    fn poll_visibility_prompt(&mut self, tx: &mut Tx) -> bool {
+        let Some(result) = self
+            .visibility_check
+            .as_ref()
+            .and_then(|rx| rx.try_recv().ok())
+        else {
+            return false;
+        };
+        self.visibility_check = None;
+        match result {
+            Ok(exists) => Self::write_visibility_prompt(exists, tx),
+            Err(()) => self.notice = Some(language::prompt_check_failed().into()),
+        }
+        true
+    }
+
+    fn write_visibility_prompt(exists: bool, tx: &mut Tx) {
+        let prompt = if exists {
+            language::update_visibility_prompt()
+        } else {
+            language::create_visibility_prompt()
+        };
+        tx.copy_then(prompt, |s: &mut App, result, _| {
+            let message = match result {
+                Ok(()) => language::prompt_copied(),
+                Err(_) => language::prompt_not_copied(),
+            };
+            s.notice = Some(message.to_owned());
+        });
     }
 
     /// Display any error from the editor launcher. Return `true` if a new message appears.
@@ -1138,11 +1191,13 @@ impl App {
         {
             self.close(half, i, tx);
         }
+        self.visibility_check = None;
         self.folder = Some(Folder::open(path, wake));
         self.save();
     }
 
     fn close_folder(&mut self, tx: &mut Tx) {
+        self.visibility_check = None;
         self.folder = None;
         if let Some((half, i)) = self.tab_of(Kind::Changes) {
             self.close(half, i, tx);
@@ -1549,6 +1604,7 @@ pub fn poll(s: &mut App, _: f64, tx: &mut Tx) -> bool {
         return false;
     }
     let listed = s.folder.as_mut().is_some_and(Folder::poll);
+    let prompted = s.poll_visibility_prompt(tx);
     if listed {
         s.keep_top(tx);
         s.update_finder(tx);
@@ -1598,7 +1654,7 @@ pub fn poll(s: &mut App, _: f64, tx: &mut Tx) -> bool {
         tx.set_title(title.as_str());
         s.title = title;
     }
-    listed || shown || jumped || compared || drawn || refused
+    listed || shown || jumped || compared || drawn || refused || prompted
 }
 
 /// Handle the chord before the diff viewer can treat it as ordinary Copy.
@@ -3804,7 +3860,7 @@ pub mod tests {
         std::fs::write(root.join("out/run.log"), "finished").unwrap();
         std::fs::write(root.join("out/cache.bin"), "").unwrap();
         std::fs::write(
-            root.join(".nunjari.json"),
+            root.join(".nunjari.jsonc"),
             r#"{"fileScanInclusions":["out/*.log"]}"#,
         )
         .unwrap();

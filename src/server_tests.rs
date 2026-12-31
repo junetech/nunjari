@@ -150,8 +150,8 @@ fn server_folders_and_changes() {
     );
     // Including a file in Nunjari does not add it to the changes reported by Git.
     server.run(
-        r#"echo '/.nunjari.json' >> .git/info/exclude
-echo '{"fileScanInclusions":["*.pdf"]}' > .nunjari.json"#,
+        r#"echo '/.nunjari.jsonc' >> .git/info/exclude
+echo '{"fileScanInclusions":["*.pdf"]}' > .nunjari.jsonc"#,
     );
     assert_eq!(
         names(server.at("")),
@@ -183,9 +183,10 @@ fn server_inclusions_use_one_connection_and_stay_inside_the_open_folder() {
     server.run(
         r#"git init -q
 mkdir -p '결과/run 1'
-printf '결과/\n*.pdf\n.nunjari.json\n' > .gitignore
+printf '결과/\n*.pdf\n.nunjari.jsonc\n' > .gitignore
 touch '결과/run 1/test.sol' '결과/run 1/test.log' "결과/it's \$run.txt" root.pdf other.pdf
-cat > .nunjari.json <<'JSON'
+cat > .nunjari.jsonc <<'JSON'
+// Include results from all runs.
 {"fileScanInclusions":["결과/**/*.sol","결과/it's $run.txt","root.pdf"]}
 JSON"#,
     );
@@ -231,7 +232,24 @@ JSON"#,
     );
     assert_eq!(list("결과/run 1/").files().unwrap(), ["test.sol"]);
 
-    server.run("printf 'bad\\0json' > .nunjari.json");
+    assert_eq!(
+        crate::folder::has_visibility_config(&server.at("결과/run 1")),
+        Ok(true)
+    );
+    server.run("mv .nunjari.jsonc .nunjari.json && echo /.nunjari.json >> .git/info/exclude");
+    assert_eq!(
+        crate::folder::has_visibility_config(&server.at("")),
+        Ok(false)
+    );
+    assert!(
+        !list("")
+            .files()
+            .unwrap()
+            .iter()
+            .any(|f| f.ends_with(".pdf"))
+    );
+
+    server.run("printf 'bad\\0json' > .nunjari.jsonc");
     let invalid = list("");
     assert_eq!(
         invalid.message(),
@@ -263,7 +281,7 @@ fn server_all_files_need_few_connections() {
         r#"git init -q
 mkdir -p .github .venv build 'output/run 01' output/run02 'target/debug/깊은 곳' many
 printf '*.pdf\nbuild/\noutput/\ntarget/\n.venv/\nmany/\n' > .gitignore
-echo '{"fileScanInclusions":["build/*.pdf","output/**/*.sol"]}' > .nunjari.json
+echo '{"fileScanInclusions":["build/*.pdf","output/**/*.sol"]}' > .nunjari.jsonc
 touch main.tex main.pdf build/paper.pdf build/paper.aux .venv/pyvenv.cfg
 touch 'output/run 01/result.sol' 'output/run 01/debug.log' output/run02/result.sol
 touch "output/run 01/한글 [x]#1 & 'y'.log" 'target/debug/깊은 곳/a.o'
@@ -297,7 +315,7 @@ ln -s / away; ln -s .. output/loop; mkfifo output/pipe"#,
             "output/run 01/result.sol",
             "output/run02",
             ".gitignore",
-            ".nunjari.json",
+            ".nunjari.jsonc",
             "away",
             "main.tex"
         ]
@@ -327,7 +345,7 @@ ln -s / away; ln -s .. output/loop; mkfifo output/pipe"#,
         "*output/pipe",
         "*target",
         ".gitignore",
-        ".nunjari.json",
+        ".nunjari.jsonc",
         "away",
         "*main.pdf",
         "main.tex",
