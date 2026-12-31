@@ -72,6 +72,7 @@ Nunjari does almost nothing when idle.
 ### Markdown, PDF & TeX
 
 - Switch between Markdown source and a rendered view with tables and math.
+- In the Markdown preview, check the address before opening a web or email link. You can also copy the address or cancel.
 - Select and search for text in PDFs. When you rebuild a PDF, Nunjari reloads it and keeps your place.
 - `Ctrl`-click to jump between TeX and PDF with SyncTeX.
   - Compile your TeX document with `-synctex=1`.
@@ -126,6 +127,8 @@ cargo install --path . --locked
 
 Double-click `nunj.exe` to open Nunjari. If Nunjari is already running, a new window opens. Press `Ctrl+O` to open a file.
 
+Press `Ctrl+P` to search the open folder by name. You can also paste a full path such as `D:\Notes\Draft 1.md` and press `Enter`, even with no folder open. If you use **Copy as path** in File Explorer, you can leave the quotes in place.
+
 If the folder containing `nunj.exe` is on your `PATH`, run `nunj` in PowerShell. Otherwise, run `.\nunj.exe` from that folder or use the full path.
 
 From the Nunjari repository root, try opening a file, the current folder, or a TeX source and its PDF.
@@ -178,7 +181,7 @@ If you close them one at a time, only the last window reopens.
 | Open a file | `Ctrl+O` |
 | Open a new window | `Ctrl+Shift+N` |
 | Close all windows and exit | `Ctrl+Q` |
-| Find a file by name | `Ctrl+P` |
+| Find a file by name or full path | `Ctrl+P` |
 | Find text | `Ctrl+F` |
 | Refresh the file list or Git changes | `F5` |
 | Copy text | `Ctrl+C` |
@@ -190,7 +193,7 @@ If you close them one at a time, only the last window reopens.
 
 ### File actions
 
-Right-click a file in **Files** or **Changed**. The following shortcuts apply while a file row has focus.
+Right-click a file in **Files** or **Changed** to see the available actions. The shortcuts below work while a file in either list has focus.
 
 | Action | Shortcut | Availability |
 | --- | --- | --- |
@@ -201,7 +204,7 @@ Right-click a file in **Files** or **Changed**. The following shortcuts apply wh
 | Copy Relative Path | `Ctrl+C` | Local and SSH |
 | Copy Absolute Path | `Ctrl+Shift+C` | Local and SSH |
 
-Relative paths start at the opened folder. Over SSH, both paths use the remote file system and omit the host name. For a deleted file, only the two path actions are available.
+Relative paths start at the folder you opened. Over SSH, Nunjari copies the path on the server without the host name. For deleted files, you can still copy either path.
 
 ## Settings
 
@@ -219,7 +222,7 @@ A filled funnel above the file tree and in `Ctrl+P` means the filter is on. Clic
   <img alt="The build folder is hidden by default. Turning off the filter shows paper.aux, paper.log, and paper.pdf. With a .nunjari.jsonc rule, only paper.pdf appears in build." src="assets/screenshots/file-visibility-light.png">
 </picture>
 
-To keep specific files visible, add patterns to `.nunjari.jsonc` at the repository root. If you used `.nunjari.json`, rename it to `.nunjari.jsonc` to keep your rules. See [File visibility](docs/file-visibility.md) for examples.
+To keep specific files visible, add patterns to `.nunjari.jsonc` at the repository root. If you already have a `.nunjari.json` file, rename it to `.nunjari.jsonc` to keep your rules. See [File visibility](docs/file-visibility.md) for examples.
 
 Right-click or press and hold a dimmed item in **Files**, choose **Copy Visibility Prompt**, then select a scope. Paste the prompt into your AI agent's chat and send it. For example, choose **This file** on `build/paper.pdf` to keep that PDF visible. A green funnel with a plus sign marks items included by configuration in both views. Hover over the icon to see the pattern.
 
@@ -239,7 +242,7 @@ After your agent updates the file, click **Refresh** or reopen `Ctrl+P`.
 
 Nunjari is available under the [MIT License](LICENSE).
 
-The [test data](src/app.rs#L3934-L3949) includes three sentences quoted verbatim from [정동경's 2025 article](https://doi.org/10.25024/ksq.48.3.202509.166).
+The [test data](https://github.com/junetech/nunjari/blob/7094545a08d0fecc9608555ff0ba015e48463416/src/app.rs#L4162-L4177) includes three sentences quoted verbatim from [정동경's 2025 article](https://doi.org/10.25024/ksq.48.3.202509.166).
 Nunjari's MIT license does not cover these sentences.
 [CC BY-ND 4.0](https://creativecommons.org/licenses/by-nd/4.0/) allows you to share those sentences unchanged with attribution.
 

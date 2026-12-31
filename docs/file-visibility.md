@@ -1,9 +1,13 @@
 # Show files ignored by Git in Nunjari
 
-The file tree and `Ctrl+P` use the same file list. In a Git repository, the
-list includes tracked files still on disk and untracked files that Git does
-not ignore. Use `fileScanInclusions` to show specific ignored files without
-changing Git tracking or diffs.
+When you search by name, `Ctrl+P` uses the same file list as the tree.
+In a Git repository, the list includes tracked files still on disk and
+untracked files that Git does not ignore. Use `fileScanInclusions` to show
+specific ignored files without changing Git tracking or diffs.
+
+If you know a local file's full path, paste it into `Ctrl+P` to open it
+without changing the filters. For SSH and Windows network shares, the file
+must be in the open folder's list.
 
 To browse ignored files temporarily, [show all files](#show-all-files).
 
@@ -11,7 +15,8 @@ To browse ignored files temporarily, [show all files](#show-all-files).
 
 Click the filter button above the file tree or in `Ctrl+P` to show all files
 in the open folder. Click it again to reapply the filters. If `Ctrl+P` finds
-no matches, **Search all files** keeps your query and turns off the filters.
+no matches by name, **Search all files** keeps your query and turns off the
+filters.
 
 - Normally hidden files appear dimmed but open as usual. Nunjari compares
   filenames with the last list it read from Git. New files can appear dimmed
@@ -65,14 +70,16 @@ to `.git/info/exclude` before creating the file.
 
 ### Migrating from `.nunjari.json`
 
-Rename the old file to `.nunjari.jsonc`. Update any local exclude entry too.
-If both files exist, merge the rules you want into `.nunjari.jsonc`. Nunjari
-reads only the new name.
+Nunjari reads only `.nunjari.jsonc`. Rename `.nunjari.json` and update any
+entry for it in `.git/info/exclude`. If both files exist, copy the rules
+you want to keep into `.nunjari.jsonc`.
+
+### Ask an agent to edit the rules
 
 Choose **View → Copy file visibility prompt** to ask an agent for help.
 Nunjari checks for the file when you choose the command. With an existing
 file, the prompt asks the agent to preserve comments and unrelated rules.
-Otherwise it includes a commented template. Paste the prompt into the agent's
+Otherwise, it includes a commented template. Paste the prompt into the agent's
 chat and enter your request under **My request**.
 
 ## Choose a pattern

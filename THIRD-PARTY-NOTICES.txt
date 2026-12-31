@@ -50,60 +50,60 @@ Packages (131)
 - pic-scale 0.7.18: BSD-3-Clause OR Apache-2.0
 - png 0.18.1: MIT OR Apache-2.0
 - polycool 0.4.0: MIT OR Apache-2.0
-- procwatch 0.1.0 (47f7bc9e): MIT
+- procwatch 0.1.0 (d84548ad): MIT
 - pxfm 0.2.3: BSD-3-Clause OR Apache-2.0
 - raw-window-handle 0.6.2: MIT OR Apache-2.0 OR Zlib
 - read-fonts 0.47.0: MIT OR Apache-2.0
-- rune 0.0.1 (47f7bc9e): MIT
-- rune-a11y 0.0.1 (47f7bc9e): MIT
-- rune-alloc 0.1.0 (47f7bc9e): MIT
-- rune-codecs 0.1.0 (47f7bc9e): MIT
-- rune-core 0.0.1 (47f7bc9e): MIT
-- rune-cpu-boot 0.0.1 (47f7bc9e): MIT
-- rune-deflate 0.1.0 (47f7bc9e): MIT
-- rune-edit 0.0.1 (47f7bc9e): MIT
-- rune-el 0.0.1 (47f7bc9e): MIT
-- rune-font 0.1.0 (47f7bc9e): MIT
-- rune-fs-watch 0.1.0 (47f7bc9e): MIT
-- rune-gpu 0.0.1 (47f7bc9e): MIT
-- rune-headless 0.0.1 (47f7bc9e): MIT
-- rune-highlights 0.0.1 (47f7bc9e): MIT AND Apache-2.0
-- rune-host 0.0.1 (47f7bc9e): MIT
-- rune-image 0.0.1 (47f7bc9e): MIT
-- rune-jpeg 0.1.0 (47f7bc9e): MIT
-- rune-json 0.1.0 (47f7bc9e): MIT
-- rune-justify 0.1.0 (47f7bc9e): MIT
-- rune-kit 0.0.1 (47f7bc9e): MIT
-- rune-kit-core 0.0.1 (47f7bc9e): MIT
-- rune-layout 0.0.1 (47f7bc9e): MIT
-- rune-markdown 0.1.0 (47f7bc9e): MIT
-- rune-motion 0.1.0 (47f7bc9e): MIT
-- rune-paint 0.0.1 (47f7bc9e): MIT
-- rune-present 0.0.1 (47f7bc9e): MIT
-- rune-rand 0.1.0 (47f7bc9e): MIT
-- rune-render-core 0.0.1 (47f7bc9e): MIT
-- rune-render-fx 0.0.1 (47f7bc9e): MIT
-- rune-runtime 0.0.1 (47f7bc9e): MIT
-- rune-runtime-a11y 0.0.1 (47f7bc9e): MIT
-- rune-runtime-paint 0.0.1 (47f7bc9e): MIT
-- rune-sha 0.1.0 (47f7bc9e): MIT
-- rune-shape 0.0.1 (47f7bc9e): MIT
-- rune-shell 0.0.1 (47f7bc9e): MIT
-- rune-staging 0.0.1 (47f7bc9e): MIT
-- rune-svg 0.0.1 (47f7bc9e): MIT AND BSD-3-Clause
-- rune-text 0.0.1 (47f7bc9e): MIT
-- rune-text-fonts 0.0.1 (47f7bc9e): MIT AND OFL-1.1
-- rune-text-raster 0.0.1 (47f7bc9e): MIT
-- rune-text-types 0.0.1 (47f7bc9e): MIT
-- rune-transfer 0.0.1 (47f7bc9e): MIT
-- rune-unicode 0.1.0 (47f7bc9e): MIT
-- rune-vector 0.0.1 (47f7bc9e): MIT
-- rune-webp 0.1.0 (47f7bc9e): MIT
-- rune-wgsl 0.0.1 (47f7bc9e): MIT
-- rune-wgsl-gpu 0.0.1 (47f7bc9e): MIT
-- rune-win-com 0.0.1 (47f7bc9e): MIT
-- rune-win32 0.1.0 (47f7bc9e): MIT
-- rune-window 0.0.1 (47f7bc9e): MIT
+- rune 0.0.1 (d84548ad): MIT
+- rune-a11y 0.0.1 (d84548ad): MIT
+- rune-alloc 0.1.0 (d84548ad): MIT
+- rune-codecs 0.1.0 (d84548ad): MIT
+- rune-core 0.0.1 (d84548ad): MIT
+- rune-cpu-boot 0.0.1 (d84548ad): MIT
+- rune-deflate 0.1.0 (d84548ad): MIT
+- rune-edit 0.0.1 (d84548ad): MIT
+- rune-el 0.0.1 (d84548ad): MIT
+- rune-font 0.1.0 (d84548ad): MIT
+- rune-fs-watch 0.1.0 (d84548ad): MIT
+- rune-gpu 0.0.1 (d84548ad): MIT
+- rune-headless 0.0.1 (d84548ad): MIT
+- rune-highlights 0.0.1 (d84548ad): MIT AND Apache-2.0
+- rune-host 0.0.1 (d84548ad): MIT
+- rune-image 0.0.1 (d84548ad): MIT
+- rune-jpeg 0.1.0 (d84548ad): MIT
+- rune-json 0.1.0 (d84548ad): MIT
+- rune-justify 0.1.0 (d84548ad): MIT
+- rune-kit 0.0.1 (d84548ad): MIT
+- rune-kit-core 0.0.1 (d84548ad): MIT
+- rune-layout 0.0.1 (d84548ad): MIT
+- rune-markdown 0.1.0 (d84548ad): MIT
+- rune-motion 0.1.0 (d84548ad): MIT
+- rune-paint 0.0.1 (d84548ad): MIT
+- rune-present 0.0.1 (d84548ad): MIT
+- rune-rand 0.1.0 (d84548ad): MIT
+- rune-render-core 0.0.1 (d84548ad): MIT
+- rune-render-fx 0.0.1 (d84548ad): MIT
+- rune-runtime 0.0.1 (d84548ad): MIT
+- rune-runtime-a11y 0.0.1 (d84548ad): MIT
+- rune-runtime-paint 0.0.1 (d84548ad): MIT
+- rune-sha 0.1.0 (d84548ad): MIT
+- rune-shape 0.0.1 (d84548ad): MIT
+- rune-shell 0.0.1 (d84548ad): MIT
+- rune-staging 0.0.1 (d84548ad): MIT
+- rune-svg 0.0.1 (d84548ad): MIT AND BSD-3-Clause
+- rune-text 0.0.1 (d84548ad): MIT
+- rune-text-fonts 0.0.1 (d84548ad): MIT AND OFL-1.1
+- rune-text-raster 0.0.1 (d84548ad): MIT
+- rune-text-types 0.0.1 (d84548ad): MIT
+- rune-transfer 0.0.1 (d84548ad): MIT
+- rune-unicode 0.1.0 (d84548ad): MIT
+- rune-vector 0.0.1 (d84548ad): MIT
+- rune-webp 0.1.0 (d84548ad): MIT
+- rune-wgsl 0.0.1 (d84548ad): MIT
+- rune-wgsl-gpu 0.0.1 (d84548ad): MIT
+- rune-win-com 0.0.1 (d84548ad): MIT
+- rune-win32 0.1.0 (d84548ad): MIT
+- rune-window 0.0.1 (d84548ad): MIT
 - rustc-hash 2.1.5: Apache-2.0 OR MIT
 - simd-adler32 0.3.10: MIT
 - siphasher 1.0.5: MIT OR Apache-2.0
@@ -1980,57 +1980,57 @@ Additional source notices
 Copyright 2025 the Kurbo Authors
 
 ================================================================================
-- procwatch 0.1.0 (47f7bc9e)
-- rune 0.0.1 (47f7bc9e)
-- rune-a11y 0.0.1 (47f7bc9e)
-- rune-alloc 0.1.0 (47f7bc9e)
-- rune-codecs 0.1.0 (47f7bc9e)
-- rune-core 0.0.1 (47f7bc9e)
-- rune-cpu-boot 0.0.1 (47f7bc9e)
-- rune-deflate 0.1.0 (47f7bc9e)
-- rune-edit 0.0.1 (47f7bc9e)
-- rune-el 0.0.1 (47f7bc9e)
-- rune-font 0.1.0 (47f7bc9e)
-- rune-fs-watch 0.1.0 (47f7bc9e)
-- rune-gpu 0.0.1 (47f7bc9e)
-- rune-headless 0.0.1 (47f7bc9e)
-- rune-highlights 0.0.1 (47f7bc9e)
-- rune-host 0.0.1 (47f7bc9e)
-- rune-image 0.0.1 (47f7bc9e)
-- rune-jpeg 0.1.0 (47f7bc9e)
-- rune-json 0.1.0 (47f7bc9e)
-- rune-justify 0.1.0 (47f7bc9e)
-- rune-kit 0.0.1 (47f7bc9e)
-- rune-kit-core 0.0.1 (47f7bc9e)
-- rune-layout 0.0.1 (47f7bc9e)
-- rune-markdown 0.1.0 (47f7bc9e)
-- rune-motion 0.1.0 (47f7bc9e)
-- rune-paint 0.0.1 (47f7bc9e)
-- rune-present 0.0.1 (47f7bc9e)
-- rune-rand 0.1.0 (47f7bc9e)
-- rune-render-core 0.0.1 (47f7bc9e)
-- rune-render-fx 0.0.1 (47f7bc9e)
-- rune-runtime 0.0.1 (47f7bc9e)
-- rune-runtime-a11y 0.0.1 (47f7bc9e)
-- rune-runtime-paint 0.0.1 (47f7bc9e)
-- rune-sha 0.1.0 (47f7bc9e)
-- rune-shape 0.0.1 (47f7bc9e)
-- rune-shell 0.0.1 (47f7bc9e)
-- rune-staging 0.0.1 (47f7bc9e)
-- rune-svg 0.0.1 (47f7bc9e)
-- rune-text 0.0.1 (47f7bc9e)
-- rune-text-fonts 0.0.1 (47f7bc9e)
-- rune-text-raster 0.0.1 (47f7bc9e)
-- rune-text-types 0.0.1 (47f7bc9e)
-- rune-transfer 0.0.1 (47f7bc9e)
-- rune-unicode 0.1.0 (47f7bc9e)
-- rune-vector 0.0.1 (47f7bc9e)
-- rune-webp 0.1.0 (47f7bc9e)
-- rune-wgsl 0.0.1 (47f7bc9e)
-- rune-wgsl-gpu 0.0.1 (47f7bc9e)
-- rune-win-com 0.0.1 (47f7bc9e)
-- rune-win32 0.1.0 (47f7bc9e)
-- rune-window 0.0.1 (47f7bc9e)
+- procwatch 0.1.0 (d84548ad)
+- rune 0.0.1 (d84548ad)
+- rune-a11y 0.0.1 (d84548ad)
+- rune-alloc 0.1.0 (d84548ad)
+- rune-codecs 0.1.0 (d84548ad)
+- rune-core 0.0.1 (d84548ad)
+- rune-cpu-boot 0.0.1 (d84548ad)
+- rune-deflate 0.1.0 (d84548ad)
+- rune-edit 0.0.1 (d84548ad)
+- rune-el 0.0.1 (d84548ad)
+- rune-font 0.1.0 (d84548ad)
+- rune-fs-watch 0.1.0 (d84548ad)
+- rune-gpu 0.0.1 (d84548ad)
+- rune-headless 0.0.1 (d84548ad)
+- rune-highlights 0.0.1 (d84548ad)
+- rune-host 0.0.1 (d84548ad)
+- rune-image 0.0.1 (d84548ad)
+- rune-jpeg 0.1.0 (d84548ad)
+- rune-json 0.1.0 (d84548ad)
+- rune-justify 0.1.0 (d84548ad)
+- rune-kit 0.0.1 (d84548ad)
+- rune-kit-core 0.0.1 (d84548ad)
+- rune-layout 0.0.1 (d84548ad)
+- rune-markdown 0.1.0 (d84548ad)
+- rune-motion 0.1.0 (d84548ad)
+- rune-paint 0.0.1 (d84548ad)
+- rune-present 0.0.1 (d84548ad)
+- rune-rand 0.1.0 (d84548ad)
+- rune-render-core 0.0.1 (d84548ad)
+- rune-render-fx 0.0.1 (d84548ad)
+- rune-runtime 0.0.1 (d84548ad)
+- rune-runtime-a11y 0.0.1 (d84548ad)
+- rune-runtime-paint 0.0.1 (d84548ad)
+- rune-sha 0.1.0 (d84548ad)
+- rune-shape 0.0.1 (d84548ad)
+- rune-shell 0.0.1 (d84548ad)
+- rune-staging 0.0.1 (d84548ad)
+- rune-svg 0.0.1 (d84548ad)
+- rune-text 0.0.1 (d84548ad)
+- rune-text-fonts 0.0.1 (d84548ad)
+- rune-text-raster 0.0.1 (d84548ad)
+- rune-text-types 0.0.1 (d84548ad)
+- rune-transfer 0.0.1 (d84548ad)
+- rune-unicode 0.1.0 (d84548ad)
+- rune-vector 0.0.1 (d84548ad)
+- rune-webp 0.1.0 (d84548ad)
+- rune-wgsl 0.0.1 (d84548ad)
+- rune-wgsl-gpu 0.0.1 (d84548ad)
+- rune-win-com 0.0.1 (d84548ad)
+- rune-win32 0.1.0 (d84548ad)
+- rune-window 0.0.1 (d84548ad)
 ================================================================================
 
 MIT License
@@ -2111,8 +2111,8 @@ Permission is granted to anyone to use this software for any purpose, including 
 3. This notice may not be removed or altered from any source distribution.
 
 ================================================================================
-- rune 0.0.1 (47f7bc9e)
-- rune-text-fonts 0.0.1 (47f7bc9e)
+- rune 0.0.1 (d84548ad)
+- rune-text-fonts 0.0.1 (d84548ad)
 ================================================================================
 
 Copyright © 2017 IBM Corp. with Reserved Font Name "Plex"
@@ -2210,8 +2210,8 @@ FROM, OUT OF THE USE OR INABILITY TO USE THE FONT SOFTWARE OR FROM
 OTHER DEALINGS IN THE FONT SOFTWARE.
 
 ================================================================================
-- rune 0.0.1 (47f7bc9e)
-- rune-text-fonts 0.0.1 (47f7bc9e)
+- rune 0.0.1 (d84548ad)
+- rune-text-fonts 0.0.1 (d84548ad)
 ================================================================================
 
 Copyright (c) 2016 The Inter Project Authors (https://github.com/rsms/inter)
@@ -2308,7 +2308,7 @@ FROM, OUT OF THE USE OR INABILITY TO USE THE FONT SOFTWARE OR FROM
 OTHER DEALINGS IN THE FONT SOFTWARE.
 
 ================================================================================
-- rune-a11y 0.0.1 (47f7bc9e)
+- rune-a11y 0.0.1 (d84548ad)
 ================================================================================
 
 # Third-Party Notices (`rune-a11y`)
@@ -2336,7 +2336,7 @@ open-source projects:
   <https://github.com/linebender/kurbo>
 
 ================================================================================
-- rune-highlights 0.0.1 (47f7bc9e)
+- rune-highlights 0.0.1 (d84548ad)
 ================================================================================
 
                                  Apache License
@@ -2530,7 +2530,7 @@ CONDITIONS OF ANY KIND, either express or implied. See the License for the
 specific language governing permissions and limitations under the License.
 
 ================================================================================
-- rune-kit-core 0.0.1 (47f7bc9e)
+- rune-kit-core 0.0.1 (d84548ad)
 ================================================================================
 
 KaTeX font files (KaTeX_*.ttf)
@@ -2547,7 +2547,7 @@ font licensing follows OFL as described in KaTeX's documentation and
 upstream repository.
 
 ================================================================================
-- rune-kit-core 0.0.1 (47f7bc9e)
+- rune-kit-core 0.0.1 (d84548ad)
 ================================================================================
 
 SIL OPEN FONT LICENSE Version 1.1 - 26 February 2007
@@ -2637,7 +2637,7 @@ FROM, OUT OF THE USE OR INABILITY TO USE THE FONT SOFTWARE OR FROM
 OTHER DEALINGS IN THE FONT SOFTWARE.
 
 ================================================================================
-- rune-svg 0.0.1 (47f7bc9e)
+- rune-svg 0.0.1 (d84548ad)
 ================================================================================
 
 Copyright (c) 2006 The Android Open Source Project. All rights reserved.
@@ -2675,7 +2675,7 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ================================================================================
-- rune-svg 0.0.1 (47f7bc9e)
+- rune-svg 0.0.1 (d84548ad)
 ================================================================================
 
 Additional source notices
@@ -2688,7 +2688,7 @@ Copyright 2014 Google Inc.
 Copyright 2020 Yevhenii Reizner
 
 ================================================================================
-- rune-unicode 0.1.0 (47f7bc9e)
+- rune-unicode 0.1.0 (d84548ad)
 ================================================================================
 
 Additional source notices
@@ -2696,7 +2696,7 @@ Additional source notices
 Copyright © 1991-2026 Unicode, Inc.
 
 ================================================================================
-- rune-win32 0.1.0 (47f7bc9e)
+- rune-win32 0.1.0 (d84548ad)
 - windows 0.62.2
 - windows-collections 0.3.2
 - windows-core 0.62.2
@@ -2732,7 +2732,7 @@ Copyright © 1991-2026 Unicode, Inc.
     SOFTWARE
 
 ================================================================================
-- rune-win32 0.1.0 (47f7bc9e)
+- rune-win32 0.1.0 (d84548ad)
 ================================================================================
 
 Additional source notices

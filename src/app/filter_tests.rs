@@ -263,6 +263,89 @@ fn query(rt: &Runtime<App>) -> String {
     rt.state.choice().unwrap().query.text.clone()
 }
 
+fn paste_path(rt: &mut Runtime<App>, path: String) {
+    rt.paste(path.clone());
+    rt.frame(0.1);
+    rt.frame(0.1);
+    assert_eq!(query(rt), path);
+}
+
+#[test]
+fn paste_a_full_path_without_opening_a_folder() {
+    let dir = TempDir::new("full path");
+    let file = dir.0.join("초안 1.txt");
+    std::fs::write(&file, "first").unwrap();
+    let (mut rt, rx) = begin(&dir.0.join("session.json"), vec![]);
+    press(&mut rt, Key::Command('p'));
+    // Paste and submit in the same frame, before the background check replies.
+    rt.paste(format!("\"{}\"", file.display()));
+    press(&mut rt, Key::Enter);
+    until(&mut rt, &rx, |s| s.panel.is_none());
+    assert_eq!(names(&rt.state), ["초안 1.txt"]);
+    assert!(rt.state.folder().is_none());
+
+    // Forward slashes and uppercase letters must not create a second tab.
+    press(&mut rt, Key::Command('p'));
+    let path = file.to_str().unwrap().replace('\\', "/");
+    paste_path(&mut rt, path.to_ascii_uppercase());
+    until(&mut rt, &rx, |s| s.choice().unwrap().chosen().is_some());
+    let item = rt.state.choice().unwrap().chosen().unwrap().to_owned();
+    assert!(item.eq_ignore_ascii_case(&path));
+    rt.click_by_role("option", &item);
+    rt.frame(0.1);
+    assert!(rt.state.panel.is_none());
+    assert_eq!(names(&rt.state), ["초안 1.txt"]);
+}
+
+#[test]
+fn a_full_path_can_open_a_hidden_file_or_one_outside_the_folder() {
+    let dir = TempDir::new("direct");
+    let (mut rt, rx) = open(&dir);
+    let root = dir.0.join("repo");
+    let other = dir.0.join("main.tex");
+    std::fs::write(&other, "outside").unwrap();
+    for file in [root.join(r"output\run 01\debug.log"), other] {
+        press(&mut rt, Key::Command('p'));
+        paste_path(&mut rt, file.to_string_lossy().into_owned());
+        until(&mut rt, &rx, |s| {
+            s.choice().unwrap().chosen().is_some() && !s.folder().unwrap().is_reading_files()
+        });
+        press(&mut rt, Key::Enter);
+        assert_eq!(rt.state.here().shown().unwrap().path, Location::Local(file));
+        let folder = rt.state.folder().unwrap();
+        assert_eq!(folder.root(), &Location::Local(root.clone()));
+        assert!(!folder.shows_all());
+    }
+}
+
+#[test]
+fn editing_a_submitted_full_path_cancels_the_open() {
+    let dir = TempDir::new("replace path");
+    let (mut rt, rx) = open(&dir);
+    let file = dir.0.join(r"repo\main.tex");
+    let longer = file.with_extension("text");
+    std::fs::write(&longer, "second").unwrap();
+    press(&mut rt, Key::Command('p'));
+    paste_path(&mut rt, file.to_string_lossy().into_owned());
+    press(&mut rt, Key::Enter);
+    type_text(&mut rt, "t");
+    until(&mut rt, &rx, |s| s.choice().unwrap().chosen().is_some());
+    assert!(
+        rt.state
+            .choice()
+            .unwrap()
+            .chosen()
+            .unwrap()
+            .ends_with("/main.text")
+    );
+    assert!(names(&rt.state).is_empty());
+    press(&mut rt, Key::Escape);
+    press(&mut rt, Key::Command('p'));
+    type_text(&mut rt, "main");
+    until(&mut rt, &rx, |s| s.choice().unwrap().chosen().is_some());
+    assert!(found(&rt, "main.tex"));
+}
+
 #[test]
 fn the_tree_and_the_finder_share_the_choice() {
     let dir = TempDir::new("filter");

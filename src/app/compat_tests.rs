@@ -6,7 +6,10 @@ use std::sync::mpsc::Receiver;
 
 use rune::{Key, KeyEvent, Mods, Runtime};
 
-use super::gfm_tests::{FILLERS, click, filler, find, scroll_to_end, shown, texts};
+use super::external_tests::{asked, choose, finish_copy, nothing_happened};
+use super::gfm_tests::{
+    FILLERS, click, details, filler, find, go_back_from, scroll_to_end, shown, texts,
+};
 use super::heading_tests::{open, rest};
 use super::reference_tests::{absolute, ctrl_c, ctrl_shift_c, select};
 use super::tests::{press, shows, type_text, until};
@@ -77,7 +80,7 @@ $$
 ";
 
 /// The same document with both kinds of line endings.
-fn both(text: &str) -> [(&'static str, String); 2] {
+pub(super) fn both(text: &str) -> [(&'static str, String); 2] {
     [
         ("lf", text.to_owned()),
         ("crlf", text.replace('\n', "\r\n")),
@@ -225,7 +228,7 @@ fn screen(rt: &Runtime<App>) -> Vec<String> {
 }
 
 #[track_caller]
-fn save(rt: &mut Runtime<App>, rx: &Receiver<()>, path: &Path, front: &str, text: &str) {
+pub(super) fn save(rt: &mut Runtime<App>, rx: &Receiver<()>, path: &Path, front: &str, text: &str) {
     std::fs::write(path, text).unwrap();
     let id = rt.state.here().shown().unwrap().id;
     until(rt, rx, |s| s.shown_text(id).unwrap().top_line() == front);
@@ -262,6 +265,113 @@ fn a_repaired_file_looks_like_a_new_one() {
                 save(&mut rt, &rx, &path, &front, &text);
             }
             save(&mut rt, &rx, &path, "끝", &last);
+            let (mut new, _rx) = open(&dir, &format!("new-{name}"), &last);
+            for rt in [&mut rt, &mut new] {
+                rt.wheel(400.0, 300.0, 1e6);
+                rest(rt);
+            }
+            assert_eq!(screen(&rt), screen(&new), "{name}: top");
+            for rt in [&mut rt, &mut new] {
+                scroll_to_end(rt);
+            }
+            assert_eq!(screen(&rt), screen(&new), "{name}: end");
+        }
+    }
+}
+
+/// These tags appear as text inside the cell and leave the surrounding sections unchanged.
+const CELL: &str = "글7[^a] <details>글8</details> 글9";
+
+/// Place a table between two sections. Prefix each table line with `mark`.
+fn table_document(paragraphs: usize, rows: usize, mark: &str) -> String {
+    let filler = filler(paragraphs);
+    let others: String = (1..rows).map(|n| format!("| {n}행 | 값 |\n")).collect();
+    let table =
+        format!("| 글5[^b] </summary> 글6 | 값 |\n| --- | --- |\n{others}| {CELL} | 값 |\n");
+    let table: String = table
+        .lines()
+        .map(|line| format!("{mark}{line}\n"))
+        .collect();
+    format!(
+        "<details open>\n<summary>글1</summary>\n\n글2\n\n</details>\n\n{filler}{table}\n\
+         <details open>\n<summary>글10</summary>\n\n글11\n\n</details>\n\n\
+         글12\n\n{filler}[^a]: 글3\n[^b]: 글4 <a%3Fb@example.org>\n"
+    )
+}
+
+#[test]
+fn tags_in_a_table_keep_text_lines_and_sections() {
+    let dir = TempDir::new("compat-table-tags");
+    // Rune uses a virtual list for more than 32 blocks or table rows.
+    for (paragraphs, rows) in [(8, 32), (8, 33), (60, 32), (60, 33), (60, 91)] {
+        for mark in ["", "> "] {
+            for (end, text) in both(&table_document(paragraphs, rows, mark)) {
+                let name = format!("{end}-{paragraphs}-{rows}-{}.md", mark.len());
+                let (mut rt, _rx) = open(&dir, &name, &text);
+                let file = absolute(&dir.0.join(&name));
+                let check = |rt: &mut Runtime<App>, whole: &str, part: &str| {
+                    let element = find(rt, "text", whole);
+                    let at = whole.find(part).unwrap();
+                    select(rt, &element.path, at..at + part.len());
+                    assert_eq!(ctrl_c(rt).as_deref(), Some(part), "{name}");
+                    let word = if part.starts_with('<') { CELL } else { part };
+                    let line = text[..text.find(word).unwrap()].matches('\n').count() + 1;
+                    let expected = format!("{file}:{line}\nRendered text: \"{part}\"");
+                    assert_eq!(ctrl_shift_c(rt), Some(expected), "{name}: {part}");
+                };
+                // The return link leads to the last row, which has the tags.
+                go_back_from(&mut rt, "글3 ↩");
+                let cell = "글7² <details>글8</details> 글9";
+                for part in ["글7", "글8", "글9", "<details>글8</details>"] {
+                    check(&mut rt, cell, part);
+                }
+                go_back_from(&mut rt, "글4 a%3Fb@example.org ↩");
+                for part in ["글5", "글6"] {
+                    check(&mut rt, "글5¹ </summary> 글6", part);
+                }
+                // Only the two sections outside the table open and close.
+                go_back_from(&mut rt, "글3 ↩");
+                assert_eq!(details(&rt), [("글10".to_owned(), true)], "{name}");
+                check(&mut rt, "글11", "글11");
+                click(&mut rt, "button", "글10");
+                assert_eq!(details(&rt), [("글10".to_owned(), false)], "{name}");
+                assert!(!shows(&rt, "글11"), "{name}");
+                rt.wheel(400.0, 300.0, 1e6);
+                rest(&mut rt);
+                assert_eq!(details(&rt), [("글1".to_owned(), true)], "{name}");
+                find(&rt, "text", "글2");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_repaired_table_with_tags_looks_like_a_new_one() {
+    let dir = TempDir::new("compat-table-repair");
+    for paragraphs in [0, FILLERS[1]] {
+        for (end, text) in both(&table_document(paragraphs, 33, "")) {
+            let blank = if end == "lf" { "\n\n" } else { "\r\n\r\n" };
+            let name = format!("{end}-{paragraphs}.md");
+            let path = dir.0.join(&name);
+            let (mut rt, rx) = open(&dir, &name, &format!("처음{blank}{text}"));
+            // Break the delimiter row, change a tag, or remove the rows. Then restore the file.
+            let broken = [
+                text.replacen("| --- | --- |", "| ---", 1),
+                text.replacen("</summary> 글6", "<summary> 글6", 1),
+                text[..text.find("| --- |").unwrap()].to_owned(),
+            ];
+            for (n, broken) in broken.iter().enumerate() {
+                for (front, text) in [(format!("고침{n}"), broken), (format!("끝{n}"), &text)] {
+                    save(
+                        &mut rt,
+                        &rx,
+                        &path,
+                        &front,
+                        &format!("{front}{blank}{text}"),
+                    );
+                }
+            }
+            let last = format!("끝{}{blank}{text}", broken.len() - 1);
             let (mut new, _rx) = open(&dir, &format!("new-{name}"), &last);
             for rt in [&mut rt, &mut new] {
                 rt.wheel(400.0, 300.0, 1e6);
@@ -350,13 +460,28 @@ fn footnotes_work_next_to_math_with_one_delimiter() {
     }
 }
 
-/// Without `mailto:`, the preview treats an email address as a relative file path.
+/// An email autolink used to open a file tab for the address.
 #[test]
-#[ignore = "known: a mail address opens a tab for a file of that name"]
 fn a_mail_address_opens_no_file() {
     let dir = TempDir::new("compat-mail");
     let (mut rt, _rx) = open(&dir, "a.md", "<foo@bar.example.com>\n");
-    click(&mut rt, "link", "foo@bar.example.com");
+    let address = "foo@bar.example.com";
+    let mut requests = Vec::new();
+    for button in ["취소", "주소 복사", "메일 앱 열기"] {
+        click(&mut rt, "link", address);
+        let title = "이 주소로 메일을 작성할까요?";
+        assert_eq!(asked(&rt)[..2], [title, address]);
+        nothing_happened(&mut rt);
+        choose(&mut rt, button);
+        if button == "주소 복사" {
+            assert_eq!(finish_copy(&mut rt, Ok(())), address);
+        }
+        requests.extend(rt.take_url_requests());
+        assert_eq!(asked(&rt), [""; 0]);
+        nothing_happened(&mut rt);
+        rest(&mut rt);
+    }
+    assert_eq!(requests, ["mailto:foo@bar.example.com"]);
     let tabs = rt.state.halves[0].tabs.iter().map(|t| t.path.clone());
     let own = Location::Local(dir.0.join("a.md"));
     assert_eq!(tabs.collect::<Vec<_>>(), [own]);

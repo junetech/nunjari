@@ -1,7 +1,7 @@
 //! Adapt GitHub Flavored Markdown syntax for Rune's preview without changing the source.
 use std::ops::Range;
 
-use rune_markdown::{Event, Options, Tag, TagEnd};
+use rune_markdown::{Event, Options};
 
 /// Parse GitHub syntax before adapting it for Rune. Enable math so tildes in formulas
 /// cannot trigger strikethrough.
@@ -10,6 +10,8 @@ pub(super) fn options() -> Options {
         Options::ENABLE_STRIKETHROUGH,
         Options::ENABLE_TABLES,
         Options::TABLES_INTERRUPT_PARAGRAPH,
+        Options::BLOCKS_INTERRUPT_TABLE,
+        Options::LISTS_INTERRUPT_LAZY_CONTINUATION,
         Options::ENABLE_TASKLISTS,
         Options::ENABLE_ALERTS,
         Options::ENABLE_FOOTNOTES,
@@ -28,35 +30,21 @@ pub(super) fn is_needed(source: &str) -> bool {
     source.contains("$`")
 }
 
-/// Collect preview edits for math and HTML tags in table cells. Rune handles footnote links.
+/// Collect preview edits for inline math. Rune handles HTML tags and footnote links.
 #[derive(Default)]
 pub(super) struct Reader {
     edits: Vec<Edit>,
-    is_in_table: bool,
 }
 
 impl Reader {
     pub fn read(&mut self, event: &Event, span: &Range<usize>) {
-        match event {
-            Event::Start(Tag::Table(_)) => self.is_in_table = true,
-            Event::End(TagEnd::Table) => self.is_in_table = false,
-            // Escape these tags so Rune keeps the rest of the table cell.
-            Event::InlineHtml(tag) if self.is_in_table => {
-                let name = tag.trim_start_matches(['<', '/']);
-                let name = name.split(|c: char| !c.is_ascii_alphanumeric()).next();
-                let is_it = |other| name.is_some_and(|n| n.eq_ignore_ascii_case(other));
-                if is_it("details") || is_it("summary") {
-                    self.edits.push((span.start..span.start, "\\".to_owned()));
-                }
-            }
-            // Rune expects inline math without backticks inside the dollar signs.
-            Event::InlineMath(math) => {
-                if let Some(math) = math.strip_prefix('`').and_then(|m| m.strip_suffix('`')) {
-                    self.edits
-                        .push((span.clone(), format!("${}$", math.trim())));
-                }
-            }
-            _ => {}
+        // Rune expects inline math without backticks inside the dollar signs.
+        let Event::InlineMath(math) = event else {
+            return;
+        };
+        if let Some(math) = math.strip_prefix('`').and_then(|m| m.strip_suffix('`')) {
+            self.edits
+                .push((span.clone(), format!("${}$", math.trim())));
         }
     }
 
@@ -212,7 +200,7 @@ mod tests {
                 "<details>\n<summary>*가*</summary>\n\n**나**\n\n</details>\n\n다",
                 "quote(<i>가</i> / <b>나</b>) / 다",
             ),
-            // Show the tags as text to preserve the rest of the cell.
+            // A table cell shows these tags as text and starts no section.
             (
                 "| 가 |\n| --- |\n| 나 <details><summary>다</summary>라</details> `<details>` |",
                 "table(가; 나 <details><summary>다</summary>라</details> <code><details></code>)",
@@ -236,6 +224,16 @@ mod tests {
             (
                 "| 가 |\n| --- |\n| 나[^a]<details>다</details> |\n\n[^a]: 라",
                 "table(가; 나<#note-1.1|¹><details>다</details>) / --- / list(라 <#ref-1.1|↩>)",
+            ),
+            // Show the attributes of the tags as written, without styles, links or formulas.
+            (
+                "| 가 |\n| --- |\n| 나 <details title=\"**다** $`라`$ &amp; [마](/b)\"> $`바`$ **사** |",
+                "table(가; 나 <details title=\"**다** $`라`$ &amp; [마](/b)\"> <math>$바$</math> <b>사</b>)",
+            ),
+            // Code can start right after a table, so the tag and the formula stay as written.
+            (
+                "| 가 |\n| --- |\n| 나 |\n    <summary> $`다`$",
+                "table(가; 나) / code(<summary> $`다`$)",
             ),
             ("$`a_1 + b`$ $c$", "<math>$a_1 + b$</math> <math>$c$</math>"),
             ("```math\na^2\n```", "code(a^2)"),
@@ -518,6 +516,7 @@ mod tests {
             // Rune handles these cases without edits to the source.
             "~가~ <!-- 나 -->\n14. 다\n\n<!-- -->\n\n14. 라\n",
             "가[^a] ![^b]\n\n[^a]:\n        >>> 나\n        >>>\n[^b]: ~~~\n    다\n    >\n",
+            "| 가 |\n| --- |\n| 나 <details open><summary>다</summary>라</details> |\n| </details> 마 |\n",
         ] {
             assert!(!is_needed(source), "{source}");
             assert_eq!(Preview::new(source).body(source), source);
@@ -526,12 +525,19 @@ mod tests {
 
     #[test]
     fn the_edits_keep_the_places_in_the_file() {
-        let source = "가 ~나~ 다[^a]\n14. 라 $`x`$ 마![^a]\n\n[^a]: 바\n\n사\n";
-        let preview = Preview::new(source);
-        let body = preview.body(source);
-        for c in "가나다라마바사".chars() {
-            let at = body.find(c).unwrap();
-            assert_eq!(preview.original(at), source.find(c).unwrap(), "{c}: {body}");
+        for source in [
+            "가 ~나~ 다[^a]\n14. 라 $`x`$ 마![^a]\n\n[^a]: 바\n\n사\n",
+            // The formula in the attribute stays, and the tags need no edits.
+            "| 가 $`x`$ |\n| --- |\n| 나 <details title=\"$`y`$ 다\"> $` z `$ 라</details> |\n\n\
+             <details>\n<summary>마 $`x`$</summary>\n\n바\n\n</details>\n\n사\n",
+        ] {
+            let preview = Preview::new(source);
+            let body = preview.body(source);
+            assert_ne!(body, source);
+            for c in "가나다라마바사".chars() {
+                let at = body.find(c).unwrap();
+                assert_eq!(preview.original(at), source.find(c).unwrap(), "{c}: {body}");
+            }
         }
     }
 }
