@@ -46,6 +46,7 @@ impl Row {
 }
 
 type Children = HashMap<String, Vec<Entry>>;
+type Markers = HashMap<String, Arc<str>>;
 
 /// Files below a folder, nearest first.
 #[derive(Debug, Default, PartialEq)]
@@ -100,7 +101,7 @@ struct Reply {
 
 enum Part {
     /// Every folder of a Git work tree, the root of the work tree, and a warning.
-    Git(Children, Option<Location>, Option<&'static str>),
+    Git(Children, Option<Location>, Option<&'static str>, Markers),
     /// The top folder if Git does not list it, or why nothing could be read.
     Top(Result<Vec<Entry>, String>),
     Folder(String, Result<Vec<Entry>, String>),
@@ -115,6 +116,7 @@ pub struct Folder {
     git: bool,
     /// Git worktree root, possibly an ancestor of the open folder.
     top: Option<Location>,
+    markers: Markers,
     /// Files visible under Git and project rules, or all files outside Git.
     listed: View,
     /// All files in a Git worktree. The tree loads each folder as it opens.
@@ -145,6 +147,7 @@ impl Folder {
             root,
             git: false,
             top: None,
+            markers: Markers::new(),
             listed: View {
                 message: Some(language::reading_files().to_owned()),
                 ..View::default()
@@ -179,6 +182,10 @@ impl Folder {
     /// The root of the Git work tree, once the list has been read.
     pub fn top(&self) -> Option<&Location> {
         self.top.as_ref()
+    }
+
+    pub fn inclusion(&self, path: &str) -> Option<&str> {
+        self.markers.get(path).map(AsRef::as_ref)
     }
 
     pub fn rows(&self) -> &[Row] {
@@ -471,7 +478,8 @@ impl Folder {
 
     fn take(&mut self, part: Part) {
         match part {
-            Part::Git(children, top, warning) => {
+            Part::Git(children, top, warning, markers) => {
+                self.markers = markers;
                 if !self.git {
                     self.git = true;
                     self.want.folders.clear();
@@ -491,6 +499,7 @@ impl Folder {
                     self.git = false;
                     self.all = false;
                     self.top = None;
+                    self.markers.clear();
                     self.every = View::default();
                     self.listed = View::default();
                     self.want.folders = self.open.iter().cloned().collect();
@@ -684,13 +693,15 @@ fn read_remote(host: &str, root: &str, want: &Want, every: bool, stop: &Stop) ->
     args.extend(want.folders.iter().map(String::as_str));
 
     let mut warning = None;
+    let mut patterns = Vec::new();
     let done = if want.list {
         let limit = inclusions::LIMIT + 2;
         ssh::run_with_reply(host, &script, &args, limit, stop, |header, input| {
             if let Some(bytes) = header.strip_prefix(b"+") {
                 match inclusions::parse(bytes) {
                     Ok(specs) => {
-                        for spec in specs {
+                        patterns = specs;
+                        for spec in &patterns {
                             writeln!(input, "{spec}")?;
                         }
                     }
@@ -738,12 +749,17 @@ fn read_remote(host: &str, root: &str, want: &Want, every: bool, stop: &Stop) ->
             let deleted: HashSet<String> = list(&mut names);
             files.retain(|f| !deleted.contains(f));
             let included: Vec<String> = list(&mut names);
+            let mut markers = Markers::new();
             if names.next() == Some("0") {
+                if let Some(top) = &top {
+                    let at = Location::remote(host, root).unwrap();
+                    markers = inclusions::markers(&at, top, &patterns, &included);
+                }
                 files.extend(included.into_iter().filter(|p| inclusions::inside(p)));
             } else {
                 warning = Some(language::inclusions_failed());
             }
-            parts.push(Part::Git(tree(&files), top, warning));
+            parts.push(Part::Git(tree(&files), top, warning, markers));
         } else {
             let entries = names.by_ref().take_while(|n| !n.is_empty());
             parts.push(Part::Top(Ok(remote_entries("", entries))));
@@ -896,17 +912,24 @@ fn git_files(root: &Path) -> Option<Part> {
         .filter(|p| root.join(p).symlink_metadata().is_ok())
         .collect();
     let mut warning = None;
-    if let Some(Location::Local(path)) = &top {
+    let mut markers = Markers::new();
+    if let Some(at @ Location::Local(path)) = &top {
         match inclusions::local(path) {
             Ok(specs) if !specs.is_empty() => {
-                match git().args(["-oi", "--"]).args(specs).output() {
+                match git().args(["-oi", "--"]).args(&specs).output() {
                     Ok(extra) if extra.status.success() => {
-                        files.extend(
-                            String::from_utf8_lossy(&extra.stdout)
-                                .split_terminator('\0')
-                                .filter(|p| inclusions::inside(p))
-                                .map(str::to_owned),
+                        let included: Vec<_> = String::from_utf8_lossy(&extra.stdout)
+                            .split_terminator('\0')
+                            .filter(|p| inclusions::inside(p))
+                            .map(str::to_owned)
+                            .collect();
+                        markers = inclusions::markers(
+                            &Location::Local(root.to_owned()),
+                            at,
+                            &specs,
+                            &included,
                         );
+                        files.extend(included);
                     }
                     _ => warning = Some(language::inclusions_failed()),
                 }
@@ -915,7 +938,7 @@ fn git_files(root: &Path) -> Option<Part> {
             Err(message) => warning = Some(message),
         }
     }
-    Some(Part::Git(tree(&files), top, warning))
+    Some(Part::Git(tree(&files), top, warning, markers))
 }
 
 /// Probe at copy time. The file may be ignored, or have changed since the last listing.
@@ -1159,6 +1182,10 @@ pub mod tests {
                 "원고.pdf"
             ]
         );
+        assert_eq!(folder.inclusion("tracked.pdf"), None);
+        assert_eq!(folder.inclusion("원고.pdf"), Some("*.pdf"));
+        assert_eq!(folder.inclusion("결과"), None);
+        assert_eq!(folder.inclusion("결과/run 1/b.sol"), Some("결과/**/*.sol"));
         folder.toggle("결과");
         folder.toggle("결과/run 1");
         assert_eq!(
@@ -1179,6 +1206,14 @@ pub mod tests {
         assert_eq!(inner.top(), Some(&Location::Local(dir.0.clone())));
         assert_eq!(names(&inner), ["b.sol"]);
         assert_eq!(inner.files().unwrap(), ["b.sol"]);
+        assert_eq!(inner.inclusion("b.sol"), Some("결과/**/*.sol"));
+
+        write(".nunjari.jsonc", r#"{"fileScanInclusions":["결과/**"]}"#);
+        folder.refresh();
+        wait(&mut folder, &rx);
+        assert_eq!(folder.inclusion("결과"), Some("결과/**"));
+        assert_eq!(folder.inclusion("결과/run 1/b.sol"), None);
+        assert_eq!(folder.inclusion("원고.pdf"), None);
 
         write(
             ".nunjari.jsonc",
@@ -1187,6 +1222,7 @@ pub mod tests {
         folder.refresh();
         wait(&mut folder, &rx);
         assert_eq!(folder.message(), Some(language::invalid_inclusions()));
+        assert_eq!(folder.inclusion("결과"), None);
         assert_eq!(folder.files().unwrap(), [".gitignore", "tracked.pdf"]);
 
         std::fs::remove_file(dir.0.join(".nunjari.jsonc")).unwrap();

@@ -227,6 +227,8 @@ pub struct App {
     folder: Option<Folder>,
     /// Only the latest copy command for this folder can update the clipboard.
     visibility_check: Option<Receiver<Result<bool, ()>>>,
+    visibility_request: String,
+    visibility_menu: Option<file_actions::VisibilityMenu>,
     /// How far the list of files is scrolled down.
     scrolled: f32,
     /// The dialog currently open over the document area.
@@ -321,6 +323,8 @@ impl App {
             wake: None,
             folder: None,
             visibility_check: None,
+            visibility_request: String::new(),
+            visibility_menu: None,
             scrolled: 0.0,
             panel: None,
             list_changes: false,
@@ -482,7 +486,7 @@ impl App {
                 self.panel = Some(Panel::Fonts(fonts));
             }
             WRAP => self.change_and_write(|s| s.word_wrap = !s.word_wrap, tx),
-            COPY_VISIBILITY_PROMPT => self.copy_visibility_prompt(tx),
+            COPY_VISIBILITY_PROMPT => self.copy_visibility_prompt(String::new(), tx),
             EDIT => self.edit_settings(),
             ABOUT => self.panel = Some(Panel::About),
             NEW_WINDOW => self.open_empty_window(),
@@ -526,9 +530,10 @@ impl App {
     }
 
     /// Check the open repository off the UI thread, including over SSH.
-    fn copy_visibility_prompt(&mut self, tx: &mut Tx) {
+    fn copy_visibility_prompt(&mut self, request: String, tx: &mut Tx) {
+        self.visibility_request = request;
         let Some(folder) = self.folder() else {
-            Self::write_visibility_prompt(false, tx);
+            self.write_visibility_prompt(false, tx);
             return;
         };
         let root = folder.root().clone();
@@ -562,20 +567,23 @@ impl App {
         };
         self.visibility_check = None;
         match result {
-            Ok(exists) => Self::write_visibility_prompt(exists, tx),
+            Ok(exists) => self.write_visibility_prompt(exists, tx),
             Err(()) => self.notice = Some(language::prompt_check_failed().into()),
         }
         true
     }
 
-    fn write_visibility_prompt(exists: bool, tx: &mut Tx) {
+    fn write_visibility_prompt(&mut self, exists: bool, tx: &mut Tx) {
         let prompt = if exists {
             language::update_visibility_prompt()
         } else {
             language::create_visibility_prompt()
         };
-        tx.copy_then(prompt, |s: &mut App, result, _| {
+        let complete = !self.visibility_request.is_empty();
+        let text = format!("{prompt}{}", std::mem::take(&mut self.visibility_request));
+        tx.copy_then(text, move |s: &mut App, result, _| {
             let message = match result {
+                Ok(()) if complete => language::visibility_request_copied(),
                 Ok(()) => language::prompt_copied(),
                 Err(_) => language::prompt_not_copied(),
             };
@@ -1191,12 +1199,14 @@ impl App {
         {
             self.close(half, i, tx);
         }
+        self.visibility_menu = None;
         self.visibility_check = None;
         self.folder = Some(Folder::open(path, wake));
         self.save();
     }
 
     fn close_folder(&mut self, tx: &mut Tx) {
+        self.visibility_menu = None;
         self.visibility_check = None;
         self.folder = None;
         if let Some((half, i)) = self.tab_of(Kind::Changes) {
@@ -1659,6 +1669,10 @@ pub fn poll(s: &mut App, _: f64, tx: &mut Tx) -> bool {
 
 /// Handle the chord before the diff viewer can treat it as ordinary Copy.
 pub fn on_key_capture(s: &mut App, key: &KeyEvent, tx: &mut Tx) -> bool {
+    // Let the in-window menu handle keys before the focused file or document.
+    if s.visibility_menu.is_some() {
+        return false;
+    }
     if s.panel.is_none() && !tx.text_focused() && s.file_shortcut(key, tx) {
         return true;
     }
@@ -1683,8 +1697,8 @@ pub fn on_key(s: &mut App, key: &KeyEvent, tx: &mut Tx) -> bool {
         }
         _ => {}
     }
-    if s.panel.is_some() {
-        // Ignore document shortcuts while a dialog is open.
+    if s.panel.is_some() || s.visibility_menu.is_some() {
+        // Leave document shortcuts inactive while a dialog or menu is open.
         return false;
     }
     let escaped = key.key == Key::Escape && (s.jump.take().is_some() | s.notice.take().is_some());
@@ -1864,10 +1878,16 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     if let Some(folder) = &s.folder {
         root = root.child(side(s, folder, &k, dark));
     }
+    let mut layer = vec![];
+    if let Some(menu) = &s.visibility_menu {
+        menu.build(&k, &mut layer);
+    }
     root.on_window_focus(|s: &mut App, focused, tx| {
         if focused {
             s.come_back();
             s.read_settings(tx);
+        } else {
+            s.visibility_menu = None;
         }
         let shown = s.shows_changes();
         if let Some(c) = s.changes_mut().filter(|_| focused && shown) {
@@ -1905,6 +1925,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
             Panel::External(asked) => asked.view(&k),
         }
     }))
+    .children(layer)
 }
 
 /// A pane with tabs above the active document.
@@ -2197,6 +2218,30 @@ fn side(s: &App, folder: &Folder, k: &Kit, dark: bool) -> El {
             .child(el().grow(1.0))
             .child(close),
     );
+    if changes.is_none() && folder.shows_all() && s.settings.show_visibility_hint {
+        side = side.child(
+            row()
+                .key("visibility-hint")
+                .padding(8.)
+                .gap(4.)
+                .fill(k.c.info.bg)
+                .child(
+                    text(language::visibility_hint())
+                        .font(k.ty.small)
+                        .color(k.c.text_base)
+                        .wrap()
+                        .grow(1.)
+                        .min_w(0.),
+                )
+                .child(
+                    button(k, language::dismiss_visibility_hint(), "×").on_press(
+                        |s: &mut App, tx: &mut Tx| {
+                            s.change_and_write(|p| p.show_visibility_hint = false, tx)
+                        },
+                    ),
+                ),
+        );
+    }
     if let Some(message) = folder.message().filter(|_| changes.is_none()) {
         side = side.child(
             col()
@@ -2242,12 +2287,26 @@ fn file(s: &App, i: usize, k: &Kit) -> El {
             }
         })
         .child(col().w(16.0).child(text(mark).color(k.c.text_muted)))
-        .child(text(r.name().to_owned()).nowrap().color(if r.extra {
-            faded(k)
-        } else {
-            k.c.text_base
-        }));
-    if !dir {
+        .child(
+            text(r.name().to_owned())
+                .truncate()
+                .min_w(0.)
+                .color(if r.extra { faded(k) } else { k.c.text_base }),
+        );
+    line = line.hover_fill(k.c.hover);
+    if let Some(pattern) = folder.inclusion(&r.path) {
+        let help = language::inclusion_help(pattern);
+        line = line
+            .child(el().grow(1.))
+            .child(
+                icon(&crate::files::INCLUDED, 20.)
+                    .color(k.role_color(rune_kit::TextRole::Added))
+                    .label(help.clone())
+                    .help(help),
+            )
+            .child(el().w(10.));
+    }
+    if !dir || r.extra {
         let path = r.path.clone();
         line =
             line.on_secondary_press(move |s: &mut App, at, tx| s.file_menu(&path, false, at, tx));

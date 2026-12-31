@@ -214,7 +214,7 @@ You can also edit `~/.config/nunjari/settings.json`. Nunjari provides a JSON sch
 
 ### Show files ignored by Git
 
-Click the filter button above the file tree or in `Ctrl+P` to show ignored files. Normally hidden files appear dimmed. Click again to reapply the filter.
+A filled funnel above the file tree and in `Ctrl+P` means the filter is on. Click it to show all files. Normally hidden items appear dimmed. Click the slashed funnel to reapply the filter.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/file-visibility.png">
@@ -224,7 +224,11 @@ Click the filter button above the file tree or in `Ctrl+P` to show ignored files
 
 To keep specific files visible, add patterns to `.nunjari.jsonc` at the repository root. If you already have a `.nunjari.json` file, rename it to `.nunjari.jsonc` to keep your rules. See [File visibility](docs/file-visibility.md) for examples.
 
-Choose **View → Copy file visibility prompt**. If the file is missing, the prompt includes a commented template. Otherwise, it asks the agent to preserve existing comments and unrelated rules. Paste the prompt into your AI agent's chat and add your request under **My request**, as shown below.
+Right-click or press and hold a dimmed item in **Files**, then choose **Copy Visibility Prompt**. For example, select **This file** for `build/paper.pdf` to keep just that PDF visible. Paste the request into your AI agent's chat and send it.
+
+In both views, a green funnel with a plus sign marks items added by your rules. Hover over it to see the matching pattern.
+
+To describe your own request instead, choose **View → Copy file visibility prompt**. If the file is missing, the prompt includes a commented template. Otherwise, it asks the agent to preserve existing comments and unrelated rules. Paste the prompt into your AI agent's chat and add your request under **My request**, as shown below.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/file-visibility-prompt-dark.png">

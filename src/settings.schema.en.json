@@ -41,6 +41,11 @@
       "type": "boolean",
       "default": false
     },
+    "showVisibilityHint": {
+      "description": "Show a hint about copying visibility prompts when all files are visible.",
+      "type": "boolean",
+      "default": true
+    },
     "document": {
       "description": "Font size for rendered Markdown.",
       "$ref": "#/definitions/size",
