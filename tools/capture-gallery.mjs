@@ -9,7 +9,7 @@ const comparisons = new Map([
   ["file-visibility", [
     ["default", "Default view", "390x450+0+0"],
     ["all", "Show all files", "390x450+0+0"],
-    ["included", "With .nunjari.json", "390x450+0+0"],
+    ["included", "With .nunjari.jsonc", "390x450+0+0"],
   ]],
   ["file-visibility-prompt", [
     ["prompt", "1. Copy from View", "328x480+1501+60"],

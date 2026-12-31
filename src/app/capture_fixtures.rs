@@ -62,8 +62,11 @@ pub fn prepare(root: &Path) {
         fs::write(path.join(".gitignore"), "/build/\n").unwrap();
         if name == "included" {
             fs::write(
-                path.join(".nunjari.json"),
-                r#"{"fileScanInclusions": ["build/paper.pdf"]}"#,
+                path.join(".nunjari.jsonc"),
+                r#"{
+  // Keep the paper visible even though Git ignores build/.
+  "fileScanInclusions": ["build/paper.pdf"]
+}"#,
             )
             .unwrap();
         }

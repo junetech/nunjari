@@ -168,24 +168,37 @@ texts! {
     // Restore each window with an open tab or folder on the next launch.
     quit() "모두 종료", "Exit";
 
-    // Leave a blank line for the user to add their request after pasting.
-    visibility_prompt()
-        "눈자리(Nunjari)는 읽기 전용 문서 뷰어입니다. 기본적으로 Git이 무시하는 파일은 숨깁니다.\n\n\
-         아래에서 요청한 파일이 보이도록 Git 저장소 루트의 .nunjari.json을 설정해 주세요.\n\n\
-         예시\n\
-         {\"fileScanInclusions\": [\"build/paper.pdf\", \"output/**/*.sol\"]}\n\n\
-         Git glob 패턴은 저장소 루트를 기준으로 작성하고 경로는 /로 구분하세요.\n\
-         포함 규칙만 지원합니다. 설정 파일이 없으면 만들고, 요청과 무관한 규칙은 유지하세요.\n\
+    create_visibility_prompt()
+        "Git 저장소 루트에 아래 템플릿으로 .nunjari.jsonc를 만들어 주세요.\n\
+         주석을 유지하고 요청에 맞게 패턴을 입력하세요.\n\
          .gitignore와 Git 추적 상태는 변경하지 마세요.\n\n\
-         요청 사항:\n\n",
-        "Nunjari is a read-only document viewer that hides Git-ignored files by default.\n\n\
-         Configure .nunjari.json at the Git repository root to show the files I request below.\n\n\
-         Example\n\
-         {\"fileScanInclusions\": [\"build/paper.pdf\", \"output/**/*.sol\"]}\n\n\
-         Use repository-relative Git glob patterns with forward slashes.\n\
-         Only inclusion rules are supported. Create the file if needed and preserve unrelated rules.\n\
-         Leave .gitignore and Git tracking unchanged.\n\n\
-         My request:\n\n";
+         ```jsonc\n\
+         // 눈자리(Nunjari)는 읽기 전용 문서 뷰어입니다.\n\
+         // Git이 무시하는 파일 중 다음 패턴에 맞는 파일을 기본 목록에 표시합니다.\n\
+         // Git glob 패턴은 저장소 루트를 기준으로 작성합니다.\n\
+         // 경로는 /로 구분합니다. 포함 규칙만 지원합니다.\n\
+         // 예시: \"build/paper.pdf\", \"output/**/*.sol\"\n\
+         // 안내: https://github.com/junetech/nunjari/blob/main/docs/file-visibility.md\n\
+         {\n  \"fileScanInclusions\": []\n}\n```\n\n요청 사항:\n\n",
+        "Create .nunjari.jsonc at the Git repository root using the template below.\n\
+         Keep the comments and update the patterns to match my request.\n\
+         Do not modify .gitignore or Git tracking.\n\n\
+         ```jsonc\n\
+         // Nunjari is a read-only file viewer.\n\
+         // Show these Git-ignored files in the default file list.\n\
+         // Patterns are Git globs relative to the repository root.\n\
+         // Use forward slashes. Only inclusion rules are supported.\n\
+         // Examples: \"build/paper.pdf\", \"output/**/*.sol\"\n\
+         // Docs: https://github.com/junetech/nunjari/blob/main/docs/file-visibility.md\n\
+         {\n  \"fileScanInclusions\": []\n}\n```\n\nMy request:\n\n";
+    update_visibility_prompt()
+        "요청에 맞게 Git 저장소 루트의 .nunjari.jsonc를 수정해 주세요.\n\
+         주석과 요청에 무관한 규칙은 유지하세요.\n\
+         .gitignore와 Git 추적 상태는 변경하지 마세요.\n\n요청 사항:\n\n",
+        "Update .nunjari.jsonc at the Git repository root to match my request.\n\
+         Preserve comments and unrelated rules.\n\
+         Do not modify .gitignore or Git tracking.\n\nMy request:\n\n";
+    prompt_check_failed() ".nunjari.jsonc 유무를 확인할 수 없어 프롬프트를 복사하지 못했습니다.", "Could not check for .nunjari.jsonc. The prompt was not copied.";
     prompt_copied() "프롬프트를 복사했습니다. AI 채팅에 붙여 넣고 어떤 파일을 표시할지 적으세요.", "Prompt copied. Paste it into your AI chat and say which files to show.";
     prompt_not_copied() "프롬프트를 클립보드에 복사하지 못했습니다.", "Could not copy the prompt to the clipboard.";
 
@@ -275,10 +288,10 @@ texts! {
     search_all_files() "모든 파일에서 찾기", "Search all files";
     no_such_file() "검색어와 일치하는 파일이 없습니다.", "No matching files.";
     folder_not_read() "폴더를 읽을 수 없습니다", "Could not read the folder";
-    project_not_read() ".nunjari.json을 읽을 수 없습니다. 기본 파일 목록을 표시합니다.", "Could not read .nunjari.json. Showing the default file list.";
-    project_too_large() ".nunjari.json이 16 KiB를 초과해 기본 파일 목록을 표시합니다.", ".nunjari.json exceeds 16 KiB. Showing the default file list.";
-    invalid_inclusions() ".nunjari.json의 형식이나 경로 패턴이 잘못되었습니다. 기본 파일 목록을 표시합니다.", "Invalid JSON or file patterns in .nunjari.json. Showing the default file list.";
-    inclusions_failed() ".nunjari.json의 패턴에 맞는 파일 목록을 가져오지 못했습니다. 기본 파일 목록을 표시합니다.", "Could not list files matching the patterns in .nunjari.json. Showing the default file list.";
+    project_not_read() ".nunjari.jsonc을 읽을 수 없습니다. 기본 파일 목록을 표시합니다.", "Could not read .nunjari.jsonc. Showing the default file list.";
+    project_too_large() ".nunjari.jsonc이 16 KiB를 초과해 기본 파일 목록을 표시합니다.", ".nunjari.jsonc exceeds 16 KiB. Showing the default file list.";
+    invalid_inclusions() ".nunjari.jsonc의 형식이나 경로 패턴이 잘못되었습니다. 기본 파일 목록을 표시합니다.", "Invalid JSON or file patterns in .nunjari.jsonc. Showing the default file list.";
+    inclusions_failed() ".nunjari.jsonc의 패턴에 맞는 파일 목록을 가져오지 못했습니다. 기본 파일 목록을 표시합니다.", "Could not list files matching the patterns in .nunjari.jsonc. Showing the default file list.";
 
     // Servers.
     server_name() "서버 이름", "Server name";

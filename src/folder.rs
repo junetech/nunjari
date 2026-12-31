@@ -616,7 +616,7 @@ fn is_git_data(path: &str) -> bool {
 /// control character so a file cannot end the header or inject paths into the listing.
 const LIST: &str = r#"
 if top=$(git -c core.fsmonitor=false rev-parse --show-toplevel 2>/dev/null); then
-    config=$top/.nunjari.json
+    config=$top/.nunjari.jsonc
     limit=$2
     set --
     if [ ! -e "$config" ] && [ ! -L "$config" ]; then
@@ -918,6 +918,38 @@ fn git_files(root: &Path) -> Option<Part> {
     Some(Part::Git(tree(&files), top, warning))
 }
 
+/// Probe at copy time. The file may be ignored, or have changed since the last listing.
+pub fn has_visibility_config(root: &Location) -> Result<bool, ()> {
+    match root {
+        Location::Local(dir) => {
+            let Some(Location::Local(top)) = work_tree(dir) else {
+                return Ok(false);
+            };
+            match top.join(inclusions::FILE).symlink_metadata() {
+                Ok(meta) if meta.is_file() => Ok(true),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+                _ => Err(()),
+            }
+        }
+        Location::Remote { host, path } => {
+            let script = r#"cd -- "$1" || exit 2
+top=$(git -c core.fsmonitor=false rev-parse --show-toplevel 2>/dev/null) || exit 1
+file=$top/$2
+[ -x "$top" ] && [ ! -L "$file" ] || exit 2
+[ -e "$file" ] || exit 1
+[ -f "$file" ] || exit 2"#;
+            match ssh::run(host, script, &[path, inclusions::FILE])
+                .map_err(|_| ())?
+                .code
+            {
+                0 => Ok(true),
+                1 => Ok(false),
+                _ => Err(()),
+            }
+        }
+    }
+}
+
 /// The closest folder with `.git`, which is a file in a submodule or an added work tree.
 fn work_tree(folder: &Path) -> Option<Location> {
     let mut above = folder.ancestors();
@@ -1092,7 +1124,7 @@ pub mod tests {
         git(&["init", "-q"]);
         let write = |name: &str, body: &str| std::fs::write(dir.0.join(name), body).unwrap();
         std::fs::create_dir_all(dir.0.join("결과/run 1")).unwrap();
-        write(".gitignore", "*.pdf\n결과/\n.nunjari.json\n");
+        write(".gitignore", "*.pdf\n결과/\n.nunjari.jsonc\n");
         for file in [
             "tracked.pdf",
             "원고.pdf",
@@ -1107,11 +1139,11 @@ pub mod tests {
         wait(&mut folder, &rx);
         assert_eq!(names(&folder), [".gitignore", "tracked.pdf"]);
         assert_eq!(folder.files().unwrap(), [".gitignore", "tracked.pdf"]);
-        assert!(!dir.0.join(".nunjari.json").exists());
+        assert!(!dir.0.join(".nunjari.jsonc").exists());
 
         // An ignored config still works. Overlapping patterns must not duplicate rows.
         write(
-            ".nunjari.json",
+            ".nunjari.jsonc",
             r#"{"fileScanInclusions":["*.pdf","결과/**/*.sol","결과/run 1/b.sol"]}"#,
         );
         folder.find_files();
@@ -1149,7 +1181,7 @@ pub mod tests {
         assert_eq!(inner.files().unwrap(), ["b.sol"]);
 
         write(
-            ".nunjari.json",
+            ".nunjari.jsonc",
             r#"{"fileScanInclusions":["*.pdf", "../outside"]}"#,
         );
         folder.refresh();
@@ -1157,7 +1189,7 @@ pub mod tests {
         assert_eq!(folder.message(), Some(language::invalid_inclusions()));
         assert_eq!(folder.files().unwrap(), [".gitignore", "tracked.pdf"]);
 
-        std::fs::remove_file(dir.0.join(".nunjari.json")).unwrap();
+        std::fs::remove_file(dir.0.join(".nunjari.jsonc")).unwrap();
         folder.refresh();
         wait(&mut folder, &rx);
         assert_eq!(folder.message(), None);
@@ -1186,7 +1218,7 @@ pub mod tests {
         let config = r#"{"fileScanInclusions":["build/*.pdf","output/**/*.sol"]}"#;
         for (file, text) in [
             (".gitignore", "*.pdf\nbuild/\noutput/\ntarget/\n.venv/\n"),
-            (".nunjari.json", config),
+            (".nunjari.jsonc", config),
             ("main.tex", "main"),
             ("main.pdf", ""),
             ("build/paper.pdf", ""),
@@ -1236,7 +1268,7 @@ pub mod tests {
             " run02/",
             "  result.sol",
             ".gitignore",
-            ".nunjari.json",
+            ".nunjari.jsonc",
             "main.tex",
         ];
         assert_eq!(marked(&folder), rules);
@@ -1263,7 +1295,7 @@ pub mod tests {
             "  result.sol",
             "*target/",
             ".gitignore",
-            ".nunjari.json",
+            ".nunjari.jsonc",
             "*main.pdf",
             "main.tex",
         ];
@@ -1326,7 +1358,7 @@ pub mod tests {
             files,
             [
                 ".gitignore",
-                ".nunjari.json",
+                ".nunjari.jsonc",
                 ".venv/pyvenv.cfg",
                 "build/paper.aux",
                 "build/paper.pdf",

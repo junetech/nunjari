@@ -40,18 +40,52 @@ fn copy_the_visibility_prompt_without_opening_a_folder() {
         let write = rt.take_copy_request().unwrap();
         let text = write.content().text();
         assert!(text.ends_with(end));
-        assert!(text.contains(".nunjari.json") && text.contains(".gitignore"));
-        let example = text.lines().find(|line| line.starts_with('{')).unwrap();
-        assert_eq!(
-            example,
-            r#"{"fileScanInclusions": ["build/paper.pdf", "output/**/*.sol"]}"#
-        );
+        assert!(text.contains(".nunjari.jsonc") && text.contains(".gitignore"));
+        assert!(text.contains("```jsonc") && text.contains("output/**/*.sol"));
+        assert!(text.contains(r#""fileScanInclusions": []"#));
         assert!(rt.state.notice.is_none());
         assert!(rt.complete_copy(write.id().unwrap(), Ok(())));
         rt.frame(0.1);
         assert!(shows(&rt, language::prompt_copied()));
         press(&mut rt, Key::Escape);
         assert!(rt.state.notice.is_none());
+    }
+}
+
+#[test]
+fn check_the_repository_root_at_copy_time_without_refreshing() {
+    let dir = TempDir::new("visibility prompt in subfolder");
+    let root = dir.0.join("repo");
+    std::fs::create_dir(&root).unwrap();
+    project(&root);
+    let config = root.join(".nunjari.jsonc");
+    let legacy = root.join(".nunjari.json");
+    let (mut rt, rx) = begin(
+        &dir.0.join("session.json"),
+        vec![Location::Local(root.join("build"))],
+    );
+    until(&mut rt, &rx, is_git);
+    for lang in ["language en", "language ko"] {
+        choose_look(&mut rt, lang);
+        for exists in [true, false] {
+            if !exists {
+                std::fs::rename(&config, &legacy).unwrap();
+            }
+            choose_look(&mut rt, COPY_VISIBILITY_PROMPT);
+            until(&mut rt, &rx, |s| s.visibility_check.is_none());
+            let prompt = super::tests::copied(&mut rt).unwrap();
+            let expected = if exists {
+                language::update_visibility_prompt()
+            } else {
+                language::create_visibility_prompt()
+            };
+            assert_eq!(prompt, expected);
+            assert_eq!(prompt.contains("```jsonc"), !exists);
+            assert_eq!(config.exists(), exists);
+            if !exists {
+                std::fs::rename(&legacy, &config).unwrap();
+            }
+        }
     }
 }
 

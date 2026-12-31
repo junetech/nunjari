@@ -33,18 +33,31 @@ Outside a Git repository, the tree shows all files and has no filter button.
 ## Where to edit
 
 Run `git rev-parse --show-toplevel` to find the repository root. Edit
-`.nunjari.json` there, even if you opened a subfolder. For SSH projects, edit
+`.nunjari.jsonc` there, even if you opened a subfolder. For SSH projects, edit
 the file on the server. Nunjari shows only files under the open folder.
 
-Nunjari reads `.nunjari.json` even if Git ignores it. It never writes to the
-file. Commit it to share your rules. To keep them local, add `/.nunjari.json`
+Nunjari reads `.nunjari.jsonc` even if Git ignores it. It never writes to the
+file. Commit it to share your rules. To keep them local, add `/.nunjari.jsonc`
 to `.git/info/exclude` before creating the file.
+
+### Migrating from `.nunjari.json`
+
+Rename the old file to `.nunjari.jsonc`. Update any local exclude entry too.
+If both files exist, merge the rules you want into `.nunjari.jsonc`. Nunjari
+reads only the new name.
+
+Choose **View → Copy file visibility prompt** to ask an agent for help.
+Nunjari checks for the file when you choose the command. With an existing
+file, the prompt asks the agent to preserve comments and unrelated rules.
+Otherwise it includes a commented template. Paste the prompt into the agent's
+chat and enter your request under **My request**.
 
 ## Choose a pattern
 
 This example shows one paper and the solver results for every run.
 
-```json
+```jsonc
+// Keep the paper and solver results visible.
 {
   "fileScanInclusions": [
     "build/paper.pdf",
@@ -80,7 +93,7 @@ paths to broad patterns such as `**/*.log`, especially over SSH.
    remains. If the user wants to keep only runs 2 and 3, replace the broad rule
    with those two paths. If future runs must still appear, explain the
    limitation before narrowing the rule.
-4. Edit only `.nunjari.json` unless the user asks for other changes. Leave
+4. Edit only `.nunjari.jsonc` unless the user asks for other changes. Leave
    `.gitignore`, the Git index and the user's `settings.json` alone.
 
 **Rules can only add files to the list.** They cannot hide files that Git
@@ -103,7 +116,8 @@ Use the `:(top,glob)` prefix only in the Git command. Refresh the file list or
 reopen `Ctrl+P` to reload the configuration.
 
 If Nunjari reports a configuration error, it uses the default list. Check
-that the file is a regular UTF-8 JSON file of at most 16 KiB. Use an array
-of nonempty strings. Each path must be relative to the repository root. Avoid
-empty path components, `.`, `..`, `.git`, backslashes, colons and control
+that the file is a regular UTF-8 JSONC file of at most 16 KiB, including
+comments. Use `//` for line comments or `/* ... */` for block comments. Use an
+array of nonempty strings. Each path must be relative to the repository root.
+Avoid empty path components, `.`, `..`, `.git`, backslashes, colons and control
 characters.
