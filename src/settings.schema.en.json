@@ -41,6 +41,11 @@
       "type": "boolean",
       "default": false
     },
+    "showVisibilityHint": {
+      "description": "Show how to copy a file visibility prompt in the unfiltered view.",
+      "type": "boolean",
+      "default": true
+    },
     "document": {
       "description": "Font size for rendered Markdown.",
       "$ref": "#/definitions/size",

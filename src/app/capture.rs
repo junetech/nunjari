@@ -78,6 +78,7 @@ fn run_scene(examples: &Path, dir: &Path, dark: bool, title: &str, commands: &st
     let mut app = App::new(None, Some(store), vec![]);
     app.settings.theme = if dark { Theme::Dark } else { Theme::Light };
     app.settings.language = Language::English;
+    app.settings.show_visibility_hint = title == "visibility-hint";
     app.settings.code.now = if title == "prompt" { 9. } else { 12. };
     app.settings.document.now = 11.;
     app.settings.code_font = Some("D2Coding".into());

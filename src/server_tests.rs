@@ -230,7 +230,9 @@ JSON"#,
             .iter()
             .any(|row| row.path == "결과/run 1/test.sol")
     );
-    assert_eq!(list("결과/run 1/").files().unwrap(), ["test.sol"]);
+    let inner = list("결과/run 1/");
+    assert_eq!(inner.files().unwrap(), ["test.sol"]);
+    assert_eq!(inner.inclusion("test.sol"), Some("결과/**/*.sol"));
 
     assert_eq!(
         crate::folder::has_visibility_config(&server.at("결과/run 1")),

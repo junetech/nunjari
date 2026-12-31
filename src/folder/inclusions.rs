@@ -96,9 +96,176 @@ pub(super) fn inside(path: &str) -> bool {
     !path.is_empty() && !path.starts_with("../") && path != ".."
 }
 
+/// Git decides which ignored files to include. Attribute those results in memory
+/// so displaying a tooltip never starts a process or another SSH connection.
+pub(super) fn markers(
+    opened: &crate::source::Location,
+    top: &crate::source::Location,
+    specs: &[String],
+    included: &[String],
+) -> super::Markers {
+    use std::sync::Arc;
+    let mut markers = super::Markers::new();
+    if included.is_empty() {
+        return markers;
+    }
+    let prefix = crate::reference::below(opened, top).map_or(String::new(), |p| p + "/");
+    let rules: Vec<Arc<str>> = specs
+        .iter()
+        .filter_map(|s| s.strip_prefix(":(top,glob)").map(Arc::from))
+        .collect();
+    for file in included.iter().filter(|s| inside(s)) {
+        let full = format!("{prefix}{file}");
+        // A whole subtree takes precedence over more specific overlapping rules.
+        // Only a folder visible inside the open tree can carry its marker.
+        let mut folder = None;
+        for (i, _) in file.match_indices('/') {
+            let dir = &file[..i];
+            if let Some(rule) = rules.iter().find(|r| {
+                r.strip_suffix("/**")
+                    .is_some_and(|base| matches_path(base, &full[..prefix.len() + i]))
+            }) {
+                folder = Some((dir, rule));
+                break;
+            }
+        }
+        if let Some((dir, rule)) = folder {
+            markers
+                .entry(dir.to_owned())
+                .or_insert_with(|| rule.clone());
+        } else if let Some(rule) = rules
+            .iter()
+            .find(|r| matches_path(r, &full))
+            .or_else(|| rules.first().filter(|_| rules.len() == 1))
+        {
+            markers.insert(file.clone(), rule.clone());
+        }
+    }
+    markers
+}
+
+/// Compare a known Git match with an individual top-level glob. A single star
+/// stays inside a component. A double star can consume entire components.
+fn matches_path(pattern: &str, path: &str) -> bool {
+    if !pattern.contains(['*', '?', '[']) {
+        return path == pattern
+            || path
+                .strip_prefix(pattern)
+                .is_some_and(|s| s.starts_with('/'));
+    }
+    let mut parts = path.split('/');
+    let mut rules = pattern.split('/');
+    let mut retry = None;
+    loop {
+        let rule = rules.next();
+        if rule == Some("**") {
+            if rules.clone().next().is_none() {
+                return true;
+            }
+            retry = Some((rules.clone(), parts.clone()));
+            continue;
+        }
+        match (rule, parts.next()) {
+            (None, None) => return true,
+            (Some(p), Some(s)) if component(p.as_bytes(), s.as_bytes()) => continue,
+            _ => {}
+        }
+        let Some((saved, next)) = &mut retry else {
+            return false;
+        };
+        if next.next().is_none() {
+            return false;
+        }
+        parts = next.clone();
+        rules = saved.clone();
+    }
+}
+
+fn component(mut pattern: &[u8], mut text: &[u8]) -> bool {
+    let mut retry = None;
+    while let Some((&ch, tail)) = text.split_first() {
+        match pattern {
+            [b'*', rest @ ..] => {
+                pattern = rest;
+                retry = Some((rest, text));
+                continue;
+            }
+            [b'?', rest @ ..] => pattern = rest,
+            [b'[', rest @ ..] if let Some(after) = class(rest, ch) => pattern = after,
+            [b, rest @ ..] if *b == ch && *b != b'[' => pattern = rest,
+            _ => {
+                let Some((saved, [_, next @ ..])) = retry else {
+                    return false;
+                };
+                pattern = saved;
+                text = next;
+                retry = Some((saved, next));
+                continue;
+            }
+        }
+        text = tail;
+    }
+    pattern.iter().all(|&b| b == b'*')
+}
+
+fn class(mut pattern: &[u8], ch: u8) -> Option<&[u8]> {
+    let negate = matches!(pattern.first(), Some(b'!' | b'^'));
+    if negate {
+        pattern = &pattern[1..];
+    }
+    let mut matched = false;
+    loop {
+        let (&lo, rest) = pattern.split_first()?;
+        if let [b'-', hi, after @ ..] = rest
+            && *hi != b']'
+        {
+            matched |= (lo..=*hi).contains(&ch);
+            pattern = after;
+        } else {
+            matched |= lo == ch;
+            pattern = rest;
+        }
+        if let [b']', after @ ..] = pattern {
+            return (matched != negate).then_some(after);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn attribute_only_included_files_and_collapse_whole_subtrees() {
+        use crate::source::Location;
+        let top = Location::remote("example", "/repo").unwrap();
+        let root = top.join("sub");
+        let files = vec![
+            "build/paper.pdf".into(),
+            "build/inner/a.pdf".into(),
+            "other/b.sol".into(),
+        ];
+        let mut rules = vec![
+            ":(top,glob)sub/build/**/*.pdf".into(),
+            ":(top,glob)**/*.sol".into(),
+        ];
+        let selected = markers(&root, &top, &rules, &files);
+        assert_eq!(&*selected["build/paper.pdf"], "sub/build/**/*.pdf");
+        assert_eq!(&*selected["build/inner/a.pdf"], "sub/build/**/*.pdf");
+        assert_eq!(&*selected["other/b.sol"], "**/*.sol");
+        assert_eq!(selected.len(), 3);
+        rules.push(":(top,glob)sub/build/**".into());
+        let tree = markers(&root, &top, &rules, &files);
+        assert_eq!(&*tree["build"], "sub/build/**");
+        assert_eq!(tree.len(), 2);
+        assert!(matches_path("sub/*/file[0-9]?.txt", "sub/foo/file1a.txt"));
+        assert!(!matches_path(
+            "sub/*/file[0-9]?.txt",
+            "sub/foo/bar/file1a.txt"
+        ));
+        assert!(matches_path("sub/[[]x]/*", "sub/[x]/a"));
+        assert!(!matches_path("build/*", "build/sub/x"));
+    }
 
     #[test]
     fn ignore_the_legacy_file_and_parse_both_prompt_templates() {

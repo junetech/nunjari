@@ -57,7 +57,7 @@ rune = { git = "https://github.com/junetech/rune", rev = "47f7bc9e454aee289c41f1
 ] }
 rune-fs-watch = { git = "https://github.com/junetech/rune", rev = "47f7bc9e454aee289c41f1ad80254dcbd00020b8" }
 rune-json = { git = "https://github.com/junetech/rune", rev = "47f7bc9e454aee289c41f1ad80254dcbd00020b8" }
-rune-kit = { git = "https://github.com/junetech/rune", rev = "47f7bc9e454aee289c41f1ad80254dcbd00020b8", default-features = false, features = ["code-editor", "markdown", "math", "shell-layout", "syntax"] }
+rune-kit = { git = "https://github.com/junetech/rune", rev = "47f7bc9e454aee289c41f1ad80254dcbd00020b8", default-features = false, features = ["code-editor", "markdown", "math", "menu", "shell-layout", "syntax"] }
 rune-markdown = { git = "https://github.com/junetech/rune", rev = "47f7bc9e454aee289c41f1ad80254dcbd00020b8" }
 # Use Rune's SVG renderer directly to draw only the visible area and supply installed fonts for text.
 rune-svg = { git = "https://github.com/junetech/rune", rev = "47f7bc9e454aee289c41f1ad80254dcbd00020b8", default-features = false, features = ["text"] }
@@ -81,7 +81,7 @@ windows-registry = "0.6"
 zune-jpeg = { version = "=0.5.17", default-features = false }
 
 [features]
-capture-ui = ["rune/tooling", "rune-kit/menu"]
+capture-ui = ["rune/tooling"]
 
 [dev-dependencies]
 # Enable headless mode so tests can run the app without opening a window.

@@ -29,6 +29,8 @@ pub struct Settings {
     pub korean_break: Break,
     /// Show Git diffs side by side if the window is wide enough.
     pub split_diff: bool,
+    /// Show the introduction to visibility prompts until dismissed.
+    pub show_visibility_hint: bool,
     /// Font size for rendered Markdown.
     pub document: Size,
     /// Font size for text files, Markdown source, and Git diffs.
@@ -46,6 +48,7 @@ impl Default for Settings {
             word_wrap: true,
             korean_break: Break::Letter,
             split_diff: false,
+            show_visibility_hint: true,
             document: Size::new(10.5),
             code: Size::new(9.0),
         }
@@ -110,6 +113,7 @@ impl Settings {
             "wordWrap": self.word_wrap,
             "koreanLineBreak": self.korean_break.id(),
             "splitDiff": self.split_diff,
+            "showVisibilityHint": self.show_visibility_hint,
             "document": size(self.document),
             "code": size(self.code),
         });
@@ -141,6 +145,7 @@ impl Settings {
                     value.as_str().and_then(Break::from_id),
                 ),
                 "splitDiff" => set(&mut settings.split_diff, value.as_bool()),
+                "showVisibilityHint" => set(&mut settings.show_visibility_hint, value.as_bool()),
                 "document" => set(&mut settings.document, read_size(value, own.document)),
                 "code" => set(&mut settings.code, read_size(value, own.code)),
                 _ => false,
@@ -362,6 +367,7 @@ mod tests {
             chosen.word_wrap = !chosen.word_wrap;
             chosen.korean_break = Break::Word;
             chosen.split_diff = !chosen.split_diff;
+            chosen.show_visibility_hint = !chosen.show_visibility_hint;
             store.write(&chosen).unwrap();
             assert!(store.read().is_none(), "written by the app itself");
             let read = Store::open(file.clone()).read().unwrap();
@@ -474,6 +480,7 @@ mod tests {
             "wordWrap",
             "koreanLineBreak",
             "splitDiff",
+            "showVisibilityHint",
             "document",
             "code",
         ] {

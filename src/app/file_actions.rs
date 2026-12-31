@@ -1,7 +1,11 @@
 //! Actions shared by Files and Changed. Resolve the row before opening a popup:
 //! a refresh may reorder the list while the native menu is open.
 use super::*;
+
+#[path = "visibility_menu.rs"]
+mod visibility_menu;
 use rune_kit::diff::FileStatus;
+pub(super) use visibility_menu::VisibilityMenu;
 
 const SIDE: &str = "open-side";
 const DEFAULT: &str = "open-default";
@@ -10,6 +14,7 @@ const DOWNLOAD: &str = "download";
 const RELATIVE: &str = "copy-relative";
 const ABSOLUTE: &str = "copy-absolute";
 
+#[derive(Clone)]
 struct Target {
     file: Location,
     root: Location,
@@ -142,7 +147,23 @@ impl App {
         })
     }
 
-    pub(super) fn file_menu(&self, path: &str, changed: bool, at: PointerPress, tx: &mut Tx) {
+    pub(super) fn file_menu(&mut self, path: &str, changed: bool, at: PointerPress, tx: &mut Tx) {
+        if !changed
+            && let Some(folder) = self.folder()
+            && let Some(entry) = folder.rows().iter().find(|r| r.path == path && r.extra)
+            && let Some(top) = folder.top()
+        {
+            let file = folder.full_path(path);
+            let target = Target {
+                file,
+                root: folder.root().clone(),
+                deleted: false,
+            };
+            if let Some(menu) = VisibilityMenu::new(target, top, entry.dir, at) {
+                self.visibility_menu = Some(menu);
+                return;
+            }
+        }
         if let Some(target) = self.file_target(path, changed) {
             target.show(at, tx)
         }

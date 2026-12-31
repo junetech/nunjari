@@ -12,12 +12,17 @@ use crate::language;
 static FILTER: Icon = Icon {
     name: "filter",
     view: 16.0,
-    body: r#"<path d="M2.5 3.5H13.5L9.5 8.5V11.5L6.5 13.5V8.5L2.5 3.5Z" stroke="currentColor" stroke-linejoin="round"/>"#,
+    body: r#"<path d="M1 3.5H15L9.5 8.5V12L6.5 14V8.5Z" fill="currentColor" stroke="currentColor" stroke-linejoin="round"/>"#,
+};
+pub static INCLUDED: Icon = Icon {
+    name: "included",
+    view: 20.0,
+    body: r#"<path d="M1 3.5H15L9.5 8.5V12L6.5 14V8.5Z" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"/><path fill="currentColor" fill-rule="evenodd" d="M18.25 13.2A4.25 4.25 0 1 1 9.75 13.2A4.25 4.25 0 1 1 18.25 13.2ZM13.3 10.4H14.7V12.5H16.8V13.9H14.7V16H13.3V13.9H11.2V12.5H13.3Z"/>"#,
 };
 static FILTER_OFF: Icon = Icon {
     name: "filter-off",
     view: 16.0,
-    body: r#"<path d="M2 2L14 14M6 3.5H13.5L10 7.9M9.5 11.5L6.5 13.5V8.5L3 4.1" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"/>"#,
+    body: r#"<path d="M2 2L14 14M6 3.5H15L10.45 7.64M9.5 9.5V12L6.5 14V8.5L1 3.5H3.5" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"/>"#,
 };
 
 static ABOUT: About = About {
@@ -38,9 +43,10 @@ pub fn filter_button(folder: Option<&Folder>, k: &Kit) -> Option<El> {
     let (icon, help) = if all {
         (&FILTER_OFF, language::apply_filters())
     } else {
-        (&FILTER, language::show_all_files())
+        (&FILTER, language::filter_help())
     };
     let selected = k.selection();
+    let active = rune::Color::srgb(if k.dark { 0xffda55 } else { 0x7135c5 });
     let button = IconButton::new(icon)
         .variant(IconButtonVariant::GhostMuted)
         .control_size(ControlSize::Regular)
@@ -49,6 +55,8 @@ pub fn filter_button(folder: Option<&Folder>, k: &Kit) -> Option<El> {
         .skin_with(move |skin| ButtonSkin {
             // The fill of a pressed button is hard to see in the dark theme.
             fill: if all { selected } else { skin.fill },
+            icon: if all { skin.icon } else { active },
+            icon_hover: if all { skin.icon_hover } else { Some(active) },
             ..skin
         })
         .help(help)

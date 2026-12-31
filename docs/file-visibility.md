@@ -30,6 +30,29 @@ no matches, **Search all files** keeps your query and turns off the filters.
 Outside a Git repository, the tree shows all files and has no filter button.
 `Ctrl+P` skips subfolders whose names start with a dot.
 
+## Copy a request from the file tree
+
+1. Click the filled funnel in **Files** to show all files. A slash across
+   the funnel means you are viewing the unfiltered list.
+2. Right-click or press and hold a dimmed item. Open **Copy Visibility Prompt**
+   and choose which files to include. On a touchscreen, tap the submenu.
+3. Paste the completed prompt into your AI agent's chat and send it.
+4. Once the agent has updated the file, click **Refresh** and switch back
+   to the default view.
+
+For a file, choose just that file or files with the same extension directly
+in its folder, anywhere under that folder, or throughout the repository.
+For a folder, choose its immediate files or its entire subtree. The prompt
+uses paths relative to the repository root, including over SSH.
+
+A green funnel with a plus sign marks entries added by the configuration
+in both views. Hover over the icon to see the matching rule. A rule like
+`build/**` marks the folder once. A rule like `build/**/*.pdf` marks each
+included PDF. When both rules match, the folder indicator takes precedence.
+
+Dismiss the hint above the tree with **×**. To bring it back, set
+`showVisibilityHint` to `true` in your Nunjari settings.
+
 ## Where to edit
 
 Run `git rev-parse --show-toplevel` to find the repository root. Edit

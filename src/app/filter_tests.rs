@@ -111,6 +111,115 @@ fn open(dir: &TempDir) -> (Runtime<App>, Receiver<()>) {
     (rt, rx)
 }
 
+#[test]
+fn dismiss_the_visibility_hint_and_keep_the_inclusion_marker() {
+    let dir = TempDir::new("visibility hint");
+    let (mut rt, rx) = open(&dir);
+    let hint = language::dismiss_visibility_hint();
+    assert!(!has(&rt, hint));
+    rt.click_by_role("button", "build");
+    rt.frame(0.1);
+    let marked = |rt: &Runtime<App>| {
+        rt.elements()
+            .iter()
+            .any(|e| e.help == Some(language::inclusion_help("build/*.pdf")))
+    };
+    assert!(marked(&rt));
+    press_filter(&mut rt, 0);
+    until(&mut rt, &rx, all_read);
+    assert!(has(&rt, hint) && marked(&rt));
+    rt.click_by_role("button", hint);
+    rt.frame(0.1);
+    assert!(!has(&rt, hint));
+    let mut saved = settings::Store::open(dir.0.join("settings.json"));
+    assert!(!saved.read().unwrap().settings.unwrap().show_visibility_hint);
+    press_filter(&mut rt, 0);
+    press_filter(&mut rt, 0);
+    assert!(!has(&rt, hint));
+}
+
+#[test]
+fn visibility_menu_copies_a_ready_to_send_request() {
+    let dir = TempDir::new("visibility menu");
+    let (mut rt, rx) = open(&dir);
+    choose_look(&mut rt, "language en");
+    press_filter(&mut rt, 0);
+    until(&mut rt, &rx, all_read);
+    let [x, y, w, h] = rt.find_by_role("button", "main.pdf").unwrap().rect;
+    let (x, y) = (x + w / 2., y + h / 2.);
+    rt.pointer_move(x, y);
+    rt.secondary_down(x, y);
+    rt.secondary_up(x, y);
+    for _ in 0..5 {
+        rt.frame(0.1);
+    }
+    assert!(rt.state.visibility_menu.is_some());
+    rt.click_by_role("menuitem", language::visibility_submenu());
+    for _ in 0..6 {
+        rt.frame(0.1);
+    }
+    rt.click_by_role("menuitem", "This file");
+    for _ in 0..4 {
+        rt.frame(0.1);
+    }
+    assert!(rt.state.visibility_menu.is_none());
+    until(&mut rt, &rx, |s| s.visibility_check.is_none());
+    let write = rt.take_copy_request().unwrap();
+    let text = write.content().text();
+    assert!(
+        text.starts_with(language::update_visibility_prompt()),
+        "{text}"
+    );
+    assert!(text.ends_with(r#""main.pdf""#), "{text}");
+    rt.complete_copy(write.id().unwrap(), Ok(()));
+    rt.frame(0.1);
+    assert!(shows(&rt, language::visibility_request_copied()));
+}
+
+#[test]
+fn touch_a_hidden_folder_to_create_a_rule_in_the_repository_root() {
+    use rune::TouchPhase;
+    let dir = TempDir::new("folder visibility prompt");
+    let root = dir.0.join("repo");
+    let sub = root.join("sub");
+    std::fs::create_dir_all(sub.join("out [1]")).unwrap();
+    super::tests::git(&root, &["init", "-q"]);
+    std::fs::write(root.join(".gitignore"), "sub/out*/\n").unwrap();
+    std::fs::write(sub.join("out [1]/run.log"), "done").unwrap();
+    std::fs::write(sub.join("readme"), "").unwrap();
+    let (mut rt, rx) = begin(&dir.0.join("session.json"), vec![Location::Local(sub)]);
+    until(&mut rt, &rx, is_git);
+    choose_look(&mut rt, "language en");
+    press_filter(&mut rt, 0);
+    until(&mut rt, &rx, all_read);
+    let [x, y, w, h] = rt.find_by_role("button", "out [1]").unwrap().rect;
+    let (x, y) = (x + w / 2., y + h / 2.);
+    rt.touch(1, TouchPhase::Started, x, y, 0.);
+    rt.frame(0.8);
+    rt.touch(1, TouchPhase::Ended, x, y, 0.81);
+    for _ in 0..6 {
+        rt.frame(0.1);
+    }
+    assert!(rt.state.visibility_menu.is_some());
+    for (id, label) in [
+        (2, language::visibility_submenu()),
+        (3, "All files in out [1] and its subfolders"),
+    ] {
+        let [x, y, w, h] = rt.find_by_role("menuitem", label).unwrap().rect;
+        let (x, y) = (x + w / 2., y + h / 2.);
+        rt.touch(id, TouchPhase::Started, x, y, id as f64);
+        rt.touch(id, TouchPhase::Ended, x, y, id as f64 + 0.04);
+        for _ in 0..6 {
+            rt.frame(0.1);
+        }
+    }
+    until(&mut rt, &rx, |s| s.visibility_check.is_none());
+    let prompt = super::tests::copied(&mut rt).unwrap();
+    assert!(prompt.starts_with(language::create_visibility_prompt()));
+    assert!(prompt.ends_with(r#""sub/out [[]1]/**""#), "{prompt}");
+    assert!(!root.join(".nunjari.jsonc").exists());
+}
+
 fn is_git(s: &App) -> bool {
     s.folder().is_some_and(Folder::is_git)
 }
@@ -298,7 +407,7 @@ fn the_button_tells_its_state_and_what_it_does() {
         ("language en", "Show all files", "Apply file filters"),
     ] {
         choose_look(&mut rt, language);
-        for (selected, help) in [(false, name), (true, back)] {
+        for (selected, help) in [(false, language::filter_help()), (true, back)] {
             let button = filters(&rt).remove(0);
             assert_eq!(button.role, "button");
             assert_eq!(button.label.as_deref(), Some(name));
@@ -355,6 +464,8 @@ fn the_tree_stays_in_place_when_rows_come_and_go() {
     let store = dir.0.join("session.json");
     let (mut rt, rx) = begin(&store, vec![Location::Local(root)]);
     until(&mut rt, &rx, is_git);
+    // Exercise scroll anchoring with a constant viewport height.
+    rt.state.settings.show_visibility_hint = false;
     let place = |rt: &mut Runtime<App>, name: &str| {
         for _ in 0..10 {
             rt.frame(0.1);
