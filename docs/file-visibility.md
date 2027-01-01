@@ -45,6 +45,15 @@ Outside a Git repository, the tree shows all files and has no filter button.
 4. Once the agent has updated the file, click **Refresh** and switch back
    to the default view.
 
+<!-- markdownlint-disable MD033 -->
+<picture>
+  <source media="(prefers-color-scheme: dark)"
+          srcset="../assets/screenshots/file-visibility-menu-dark.png">
+  <img src="../assets/screenshots/file-visibility-menu-light.png"
+       alt="Copy Visibility Prompt with four scope options for paper.pdf">
+</picture>
+<!-- markdownlint-enable MD033 -->
+
 Choose **This file** to include only the selected file. If it has an
 extension, you can also include files with that extension in the same
 folder, in that folder and its subfolders, or across the repository.
@@ -72,9 +81,16 @@ to `.git/info/exclude` before creating the file.
 
 ### Migrating from `.nunjari.json`
 
-Nunjari reads only `.nunjari.jsonc`. Rename `.nunjari.json` and update any
-entry for it in `.git/info/exclude`. If both files exist, copy the rules
-you want to keep into `.nunjari.jsonc`.
+Starting with 0.2.0, Nunjari reads only `.nunjari.jsonc`, including over SSH.
+
+- If you have only `.nunjari.json`, rename it to `.nunjari.jsonc`. The existing
+  JSON works unchanged.
+- If you have both files, copy the rules you want to keep into
+  `.nunjari.jsonc`. Keep any existing comments and unrelated rules.
+- If you listed the old name in `.git/info/exclude`, change that entry to
+  `/.nunjari.jsonc` before renaming the file.
+
+Press `F5` or reopen `Ctrl+P` to check the result.
 
 ### Ask an agent to edit the rules
 

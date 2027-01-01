@@ -78,8 +78,11 @@ or defaults to `target/captures`.
 
 Open `index.html` in that folder to compare matching PNGs from `dark` and
 `light`. If the source PNGs are available, the script uses ImageMagick 7 and
-Segoe UI to recreate both comparison images for the README. After a layout
-change, make sure that each crop still shows the intended area.
+Segoe UI to recreate both comparison images for the README. It also crops
+`visibility-menu.png` to show the file and both menu levels in
+[File visibility](../docs/file-visibility.md). Check the crops after any
+layout change. Use a new output folder to avoid mixing captures from
+different runs. The script leaves the images in the capture folder.
 
 ## `screenshot.mjs` — Clean up window borders in README screenshots
 

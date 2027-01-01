@@ -1,4 +1,4 @@
-// Build a local gallery and two comparison images for the README from headless screenshots.
+// Build the local gallery and documentation images from headless screenshots.
 import { execFileSync } from "node:child_process";
 import { existsSync, readdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -12,8 +12,8 @@ const comparisons = new Map([
     ["included", "With .nunjari.jsonc", "390x450+0+0"],
   ]],
   ["file-visibility-prompt", [
-    ["prompt", "1. Copy from View", "328x480+1501+60"],
-    ["request", "2. Paste the prompt and add your request", "1068x480+395+113"],
+    ["prompt", "1. Copy from View", "328x464+1501+52"],
+    ["request", "2. Paste the prompt and add your request", "720x464+395+114"],
   ]],
 ]);
 
@@ -38,6 +38,13 @@ const shots = theme => readdirSync(join(root, theme))
   .filter(f => /^[a-z0-9-]+\.png$/.test(f)).sort();
 for (const theme of themes) {
   for (const [name, panels] of comparisons) compare(theme, name, panels);
+  const dir = join(root, theme);
+  const menu = join(dir, "visibility-menu.png");
+  if (existsSync(menu)) {
+    // Keep the selected file, the main menu, and the full scope submenu together.
+    execFileSync("magick", [menu, "-crop", "976x616+0+0", "+repage",
+      join(dir, "file-visibility-menu.png")]);
+  }
 }
 const files = shots("dark");
 if (!files.length || files.join() !== shots("light").join()) {

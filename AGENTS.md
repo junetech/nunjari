@@ -59,7 +59,8 @@ node tools/capture-gallery.mjs
 - 첫 번째 명령은 `target/captures/dark`와 `target/captures/light`에
   PNG 파일을 39개씩 저장합니다. 캡처 테스트 1개가 통과했는지 확인합니다.
   `capture-ui`는 캡처할 때만 켜고 릴리스 빌드에서는 끕니다.
-- 두 번째 명령은 파일 목록 비교 그림과 프롬프트 복사 안내 그림을 만듭니다.
+- 두 번째 명령은 테마마다 파일 목록 비교 그림, 프롬프트 복사 안내 그림과
+  파일 표시 규칙 메뉴 그림을 만듭니다.
   이 단계는 선택 사항이며 Node.js와 ImageMagick 7의 `magick`이 필요합니다.
   `target/captures/index.html`에서 두 테마를 나란히 볼 수 있습니다.
   그림을 클릭하면 원본이 열립니다.
@@ -70,7 +71,7 @@ node tools/capture-gallery.mjs
 
 ```powershell
 $env:NUNJARI_SHOTS = "target/captures-review"
-$env:NUNJARI_SCENES = "git,tex,visibility,include,prompt"
+$env:NUNJARI_SCENES = "git,tex,visibility,include,prompt,visibility-menu"
 try {
     cargo test --locked --features capture-ui app::capture::capture_ui -- --exact --ignored --nocapture --test-threads=1
     if ($LASTEXITCODE -eq 0) { node tools/capture-gallery.mjs }
@@ -79,7 +80,8 @@ try {
 }
 ```
 
-위 예시는 README에 쓸 장면만 캡처합니다. `NUNJARI_SCENES`에 원하는
+위 예시는 README와 [파일 표시 안내](docs/file-visibility.md)에 쓸 장면만
+캡처합니다. `NUNJARI_SCENES`에 원하는
 장면 이름을 쉼표로 구분해 적습니다. 예를 들어 `git-list`는 변경 목록과
 나눠 보기, `markdown`은 원문과 미리보기, `server`는 서버 목록과 폴더
 탐색 화면을 캡처합니다.
@@ -101,6 +103,19 @@ try {
   항목은 Windows 기본 메뉴와 같습니다.
 - SSH 화면의 호스트 이름과 경로는 예시입니다. 실제 SSH 연결과 한글 입력기,
   Windows 대화 상자, 창 포커스는 따로 확인합니다.
+
+Git 화면에서 저장소와 브랜치, 선택한 두 줄과 README 아이콘을 확인합니다.
+PDF 화면에서는 첫 문단만 선택돼 있어야 합니다. 확인한 그림을 아래 이름으로
+`assets/screenshots`에 복사합니다.
+
+| 캡처 폴더의 파일 | 저장소 파일 이름 |
+| --- | --- |
+| `dark/copy-reference-diff.png` | `copy-reference-diff.png` |
+| `light/copy-reference-pdf.png` | `copy-reference-pdf.png` |
+| `dark/file-visibility.png` | `file-visibility.png` |
+| `light/file-visibility.png` | `file-visibility-light.png` |
+| 각 테마의 `file-visibility-prompt.png` | `file-visibility-prompt-dark.png`, `file-visibility-prompt-light.png` |
+| 각 테마의 `file-visibility-menu.png` | `file-visibility-menu-dark.png`, `file-visibility-menu-light.png` |
 
 ## 메모리 단위
 
