@@ -37,7 +37,7 @@ Nunjari에서는 문서와 Git 변경 내용을 읽기만 합니다. 문서 편�
 13단계에서는 언어 선택과 앱 정보 보기를 추가하고, 14단계에서는 화면에 보이는
 diff를 자동으로 새로 고칩니다. 15단계에서는 사용자가 선택한 부분의 참조를 복사해
 AI 에이전트에 전달할 수 있게 합니다. 16단계에서는 GitHub Releases에 실행 파일을
-공개하고 WinGet에 등록합니다.
+공개합니다. WinGet 등록은 남은 작업입니다.
 17단계에서는 창을 여러 개 열 수 있게 하고, 18단계에서는 이미지를 표시합니다.
 
 앱과 명령의 이름은 다음과 같습니다.
@@ -2582,15 +2582,17 @@ PDF의 페이지 번호와 발췌문은 모두 맞았습니다. `bbox`에서 선
 
 ### 16단계: Windows용 실행 파일 배포
 
-Windows x64용 `nunj.exe`를 GitHub Releases에서 먼저 배포합니다. 같은 파일을
-WinGet에도 등록해 설치와 업데이트를 지원합니다. 별도 설치 프로그램이나 앱 자체의
-자동 업데이트 기능은 만들지 않습니다.
+Windows x64용 `nunj.exe`를 GitHub Releases에서 배포합니다. 별도 설치
+프로그램이나 앱 자체의 자동 업데이트 기능은 없습니다. WinGet 등록과
+업데이트 검증은 16-3절의 계획입니다. 버전 변경 PR부터 게시 후 검증까지는
+[릴리스 절차](releasing.md)를 따릅니다.
 
 #### 16-1. 버전과 실행 파일 확인
 
-버전 번호는 `Cargo.toml`의 `package.version` 한 곳에서 관리합니다. 예를 들어
-버전이 `0.1.0`이면 Git 태그는 `v0.1.0`, WinGet의 `PackageVersion`은
-`0.1.0`입니다.
+앱의 버전과 Windows 파일 속성은 `Cargo.toml`의 `package.version`을
+따릅니다. 배포본은 링크 시간 최적화(LTO)를 켜고 C 런타임을 정적으로
+연결합니다. Cargo의 `trim-paths = "object"` 설정으로 빌드 PC의 소스 경로가
+실행 파일과 라이브러리에 남는 것을 줄입니다.
 
 | Windows 파일 속성 | 값 |
 | --- | --- |
@@ -2614,50 +2616,15 @@ PowerShell 7.7.0에서 `nunj --version > version.txt`를 실행하면 빈 파일
 nunj --version | Set-Content version.txt
 ```
 
-1. 배포할 버전과 라이선스 고지문을 확인합니다. 첫 공개 전에는 저장소와 이력에
-   공개하면 안 되는 정보가 없는지 점검합니다.
-2. 작업 트리가 깨끗한 상태에서 배포할 커밋을 정합니다. 저장소 루트에서
-   테스트와 릴리스 빌드를 마친 뒤 Python 3으로 실행 파일을 검사합니다.
-
-   ```powershell
-   cargo test --locked
-   cargo build --release --locked
-   python tools/check_release_paths.py .\target\release\nunj.exe
-   .\target\release\nunj.exe --version
-   (Get-Item .\target\release\nunj.exe).VersionInfo
-   git rev-parse --short=8 HEAD
-   ```
-
-   릴리스 빌드에는 링크 시간 최적화(LTO)와 C 런타임 정적 링크를 적용합니다.
-   Cargo의 `trim-paths = "object"` 설정으로 실행 파일과 라이브러리에 기록되는
-   소스 경로에서 이 PC의 디렉터리 정보를 제거합니다.
-
-   검사 스크립트는 실행 파일에서 사용자 홈, 저장소, Cargo와 rustup의 홈,
-   `CARGO_TARGET_DIR`로 지정한 폴더의 절대 경로를 UTF-8과 UTF-16LE로 찾습니다.
-   하나라도 발견되면 검사가 실패합니다. 빌드 결과를 다른 폴더에 저장했다면
-   위 명령에서도 해당 실행 파일의 경로를 사용합니다.
-
-3. 파일 속성, "Nunjari 정보", 명령 출력의 버전이 같은지 확인합니다. 앱과 명령에
-   표시된 커밋이 배포할 커밋과 같고 명령 출력에 `-dirty`가 없어야 합니다.
-4. 코드 서명을 하는 경우에는 서명을 마친 뒤 최종 파일의 SHA-256을 계산합니다.
-
-   ```powershell
-   $hash = (Get-FileHash .\target\release\nunj.exe -Algorithm SHA256).Hash
-   "$hash  nunj.exe" | Set-Content .\target\release\nunj.exe.sha256 -Encoding ascii
-   ```
+빌드 명령과 버전, 경로, SHA-256 검사 방법은
+[릴리스 절차 4절](releasing.md#4-정식-빌드)에 있습니다.
 
 #### 16-2. GitHub Releases
 
-1. 확인한 커밋에 버전 태그를 붙이고 원격 저장소에 올립니다. 그 태그로 릴리스
-   초안을 만듭니다.
-2. 변경 내용, 지원하는 Windows 아키텍처, 알려진 제약을 적습니다. `nunj.exe`,
-   `nunj.exe.sha256`, `LICENSE`, `THIRD-PARTY-NOTICES.txt`를 첨부합니다.
-   실행 파일에도 두 라이선스 문서의 내용이 들어 있습니다.
-3. 깨끗한 Windows x64 환경에서 실행 파일 하나만으로 로컬 문서를 열어 봅니다.
-   다른 폴더로 옮긴 뒤에도 설정과 탭이 복원되는지 확인합니다.
-4. 릴리스를 공개하고 로그인하지 않은 상태에서 내려받은 파일의 SHA-256을
-   대조합니다. 첫 정식 릴리스가 공개되면 README의 다운로드 안내를 표시합니다.
-   배포한 파일을 수정할 때는 새 버전과 새 태그를 사용합니다.
+릴리스를 게시하면 이 저장소의 버전 태그와 첨부 파일을 교체할 수 없습니다.
+그래서 배포할 파일로 전력을 측정하고, 초안에서 첨부 파일을 검증한 뒤
+게시합니다. [배포 검증 기록](#v020-배포-검증)과
+[유휴 전력 측정 결과](#v020-유휴-전력)는 7절에 있습니다.
 
 #### 16-3. WinGet
 
@@ -2671,8 +2638,8 @@ nunj --version | Set-Content version.txt
 | 게시자와 제품 이름 | `JuneTech`, `Nunjari` |
 | 설치 형식과 아키텍처 | `portable`, `x64` |
 | 실행 명령(`Commands`) | `nunj` |
-| 다운로드 주소(`InstallerUrl`) | `https://github.com/junetech/nunjari/releases/download/v0.1.0/nunj.exe` |
-| 해시(`InstallerSha256`) | 16-1에서 계산한 최종 실행 파일의 SHA-256 |
+| 다운로드 주소(`InstallerUrl`) | `https://github.com/junetech/nunjari/releases/download/v0.2.0/nunj.exe` |
+| 해시(`InstallerSha256`) | [정식 빌드](releasing.md#4-정식-빌드)에서 계산한 최종 실행 파일의 SHA-256 |
 
 1. `wingetcreate new`로 버전, 설치 정보, 기본 언어 설명을 담은 매니페스트를
    만듭니다. 기본 언어는 영어(`en-US`)로 하고 한국어(`ko-KR`) 설명을 추가합니다.
