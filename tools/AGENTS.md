@@ -3,11 +3,11 @@
 Run the commands below in PowerShell from the repository root. Follow the
 [repository guidelines](../AGENTS.md) when editing documentation.
 
-## `release.py` — Build and verify a Windows release candidate
+## `release.py` — Prepare and verify a Windows release
 
 Follow the [release procedure](../vault/releasing.md). You'll need Python
-3.11 or later, Git, the pinned Rust toolchain with `rust-docs`, PowerShell 7
-and the x64 MSVC build tools. Put `dumpbin.exe` on `PATH` or let the tool
+3.11 or later, Git, the pinned Rust toolchain, PowerShell 7 and the x64
+MSVC build tools. Put `dumpbin.exe` on `PATH` or let the tool
 find it through Visual Studio's `vswhere.exe`. After the merge, the tool
 uses the GitHub CLI to look up the latest release. Fetch the tags first.
 
@@ -48,8 +48,82 @@ Each candidate has its own folder. Keep the release cache separate from
 development builds. If a build fails, read `build.log`. Use `build --new`
 to create another candidate. Pass `--candidate PATH` to `verify` and
 `status` to select a different commit or choose among multiple candidates.
-Keep logs and reports private. No command uploads files, creates tags or
-publishes releases.
+Keep logs and reports private.
+
+### Measure idle power
+
+Run `python tools/release.py power --prepare` on the build PC after
+`verify`. Copy the entire `power/` folder to the measurement PC and compare
+the SHA-256 of `protocol.json` with the value printed by the command.
+Use the signed-in user's local console, with the display on. Close Nunjari,
+Task Manager and any builds. Run these commands from the copied folder.
+
+```powershell
+pwsh -NoProfile -File ./measure.ps1 -CheckOnly
+pwsh -NoProfile -File ./measure.ps1
+```
+
+The first command checks the kit, session and CPU package counter without
+starting the app. The second takes about 25 minutes. Leave the PC untouched
+and avoid remote activity. The script uses separate settings and session
+folders and closes only the processes it starts. It requires PowerShell 7,
+an interactive Windows desktop and the `RAPL_Package0_PKG` counter.
+
+Copy only `measurement.json` and `raw.csv` back from each attempt folder.
+Keep them together. Import attempts in order on the build PC.
+
+```powershell
+python tools/release.py power --import ./attempt-000001/measurement.json
+python tools/release.py status
+```
+
+The tool saves each attempt under `power-history/` and the latest verdict
+in `power-result.json`. Watt values are exact fractions in JSON. The
+console rounds them to three decimal places. Only `pass` exits with zero.
+Check the cause of `fail`, `remeasure` or `invalid` before repeating.
+To repeat, keep the same kit and run `measure.ps1` with `-Reason` and a
+short explanation. Keep personal details out of the explanation.
+
+Use `power --replay PATH` to recalculate historical `raw.csv` or long-run
+`points.csv` data without saving an upload decision. A v0.2.0 archive can
+also serve as a rehearsal candidate. Neither mode authorizes an upload.
+
+### Prepare a draft
+
+Run `python tools/release.py draft --prepare` after `verify`. This reads
+the version section of `docs/release-notes.md` at the build commit. Use
+`## 1.2.3` or a linked version heading, then an opening paragraph and
+`###` headings for the changes. Use inline links for local documents.
+The tool joins wrapped lines in paragraphs and list items, keeps fenced
+examples intact and links to the tagged files.
+
+Edit `release-notes-v<version>.md` in the candidate folder. If the section
+has no introduction, replace the opening comment. Review the requirements,
+limitations, links and checksum. Preparing a draft never overwrites edits.
+
+### Upload a draft
+
+Only `python tools/release.py draft --upload` writes to GitHub. Run it
+only when authorized, after reviewing the notes and importing a passing
+idle power result. Keep the measurement history with the candidate.
+The tool checks the readings, PDF and executable hashes before writing.
+It creates an unpublished draft and records the release ID in `draft.json`.
+
+After an interruption, run the same command from the same candidate folder
+with `--candidate PATH`. It checks existing files, uploads only missing
+ones and downloads all four to verify their hashes. It stops if a file
+differs or a draft for the tag exists without a matching local record.
+If someone edited the draft on GitHub, review and reconcile those changes
+locally first. No command publishes a release.
+
+### Verify a public download
+
+After publishing manually, run `python tools/release.py download`.
+The tool checks the public tag, release page, notes and four files without
+using GitHub credentials. Successful runs save the files, `report.md` and
+`download.json` in separate timestamped folders under `downloads/`.
+Use `--candidate PATH` to check an older release, including a v0.2.0 folder
+with its original `build.json` and `assets/`.
 
 Run the release tool tests with `python -m unittest discover -s tools/tests`.
 They use temporary files and mock remote responses.
@@ -62,8 +136,10 @@ source files, licenses, and copyright notices.
 It also covers the Rust standard library and its dependencies, Rune's Unicode
 data, and third-party works bundled with Rune and hayro.
 
-Use Python 3 and the [pinned Rust toolchain](../rust-toolchain.toml). The
-toolchain's `rust-docs` component supplies the standard library notices.
+Use Python 3 and the [pinned Rust toolchain](../rust-toolchain.toml).
+In this toolchain, `rustc` installs `COPYRIGHT-library.html`,
+`licenses/MIT.txt` and `licenses/Unicode-3.0.txt` under `share/doc/rust/`
+in the sysroot. You can skip the `rust-docs` component.
 
 Run `python tools/notices.py --check` to compare the notices with the generated
 output. The command leaves the file intact and fails if it is missing or
