@@ -95,9 +95,11 @@ from the number of logical processors and the busy and total CPU times
 recorded in 100 ns ticks.
 
 Check `reader_stops` for how each run ended. The import command warns if
-CPU usage averaged at least 12% of one logical processor in any segment,
+CPU usage averaged at least 20% of one logical processor in any segment,
 Nunjari did not exit normally or either record is missing. These warnings
-do not affect the power verdict or upload eligibility.
+do not affect the power verdict or upload eligibility. For reports saved
+under the earlier 12% threshold, `status` verifies the original warnings
+and displays the current ones without changing the saved report.
 
 Check the cause of `fail`, `remeasure` or `invalid` before repeating.
 To repeat, keep the same kit and run `measure.ps1` with `-Reason` and a

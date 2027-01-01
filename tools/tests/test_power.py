@@ -134,7 +134,7 @@ class Power(unittest.TestCase):
 
     def test_one_busy_logical_processor_counts_as_100_percent(self):
         for count in (4, 24):
-            for busy in (0, 12, 100, 150, count * 100):
+            for busy in (0, 20, 100, 150, count * 100):
                 cpu = dict(logical_processors=count, busy_100ns=busy, total_100ns=100 * count)
                 self.assertEqual(power.one_cpu_percent(cpu), busy)
         self.assertIsNone(power.one_cpu_percent(dict(busy_100ns=10, total_100ns=100)))
@@ -143,12 +143,12 @@ class Power(unittest.TestCase):
         source = fixture(self.path, self.item)
         data = read_json(source)
         for seg in data["segments"]:
-            # This rounds to 12.00% but falls below the warning threshold.
+            # This rounds to 20.00% but falls below the warning threshold.
             seg["system_cpu"] = dict(
-                logical_processors=4, busy_100ns=29999, total_100ns=1000000, one_cpu_percent=12
+                logical_processors=4, busy_100ns=49999, total_100ns=1000000, one_cpu_percent=20
             )
         data["segments"][2]["system_cpu"] = dict(
-            logical_processors=24, busy_100ns=5, total_100ns=1000, one_cpu_percent=0
+            logical_processors=24, busy_100ns=10, total_100ns=1200, one_cpu_percent=0
         )
         data["segments"][4]["system_cpu"] = dict(unavailable="GetSystemTimes failed")
         data["reader_stops"] = [
@@ -160,7 +160,8 @@ class Power(unittest.TestCase):
         self.assertEqual(result["verdict"], "pass")
         self.assertTrue(result["eligible"])
         self.assertEqual(len(result["warnings"]), 3)
-        self.assertIn("Segment 3 (C): system CPU usage averaged 12.00%", result["warnings"][0])
+        self.assertEqual(result["cpu_warning_percent"], 20)
+        self.assertIn("Segment 3 (C): system CPU usage averaged 20.00%", result["warnings"][0])
         self.assertIn("Segment 5 (B): system CPU usage unavailable", result["warnings"][1])
         self.assertIn("Run 2", result["warnings"][2])
         power.require_pass(self.path, self.item)
@@ -174,6 +175,27 @@ class Power(unittest.TestCase):
         failed = power.import_result(self.path, second)
         self.assertEqual(failed["verdict"], "fail")
         self.assertFalse(failed["eligible"])
+
+    def test_previous_warning_threshold_preserves_evidence(self):
+        source = fixture(self.path, self.item)
+        data = read_json(source)
+        data["segments"][0]["system_cpu"]["busy_100ns"] = 35  # 14% of one logical processor
+        save_json(source, data)
+        saved = power.import_result(self.path, source)
+        self.assertEqual(saved["warnings"], [])
+        del saved["cpu_warning_percent"]
+        saved["warnings"] = ["Segment 1 (A): system CPU usage averaged 14.00% of one logical processor"]
+        copies = [p / "power-result.json" for p in (self.path, power.attempts(self.path)[0])]
+        for file in copies:
+            save_json(file, saved)
+        current = power.latest(self.path, self.item)
+        self.assertEqual(current["warnings"], [])
+        self.assertTrue(current["eligible"])
+        for file in copies:
+            self.assertEqual(read_json(file), saved)
+            save_json(file, dict(saved, warnings=[]))
+        with self.assertRaisesRegex(ValueError, "evidence changed"):
+            power.latest(self.path, self.item)
 
     def test_missing_diagnostics_warn_without_blocking_upload(self):
         source = fixture(self.path, self.item)

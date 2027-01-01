@@ -17,9 +17,9 @@ foreach ($statement in $ast.EndBlock.Statements) {
 }
 
 $first = @{ Busy = 50L; Total = 200L; LogicalProcessors = 4; Unavailable = $null }
-$last = @{ Busy = 53L; Total = 300L; LogicalProcessors = 4; Unavailable = $null }
+$last = @{ Busy = 55L; Total = 300L; LogicalProcessors = 4; Unavailable = $null }
 $cpu = Get-CpuUsage $first $last
-if ($cpu.one_cpu_percent -ne 12 -or $cpu.busy_100ns -ne 3 -or $cpu.total_100ns -ne 100) {
+if ($cpu.one_cpu_percent -ne 20 -or $cpu.busy_100ns -ne 5 -or $cpu.total_100ns -ne 100) {
     throw 'Expected the change in CPU counters over one interval'
 }
 foreach ($count in 4,24) {

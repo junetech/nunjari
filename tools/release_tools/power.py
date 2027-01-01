@@ -26,8 +26,9 @@ METHOD = dict(
 COUNTERS = ("energy0", "energy1", "time0", "time1")
 SCRIPTS = ("measure.ps1", "PowerProbe.cs")
 SCHEMA = 1
-# On a PC with four logical processors, 12% of one is 3% of total CPU time.
-CPU_WARNING_PERCENT = 12
+# One fully busy logical processor counts as 100%.
+CPU_WARNING_PERCENT = 20
+LEGACY_CPU_WARNING_PERCENT = 12
 
 
 def sample(sha):
@@ -226,14 +227,14 @@ def one_cpu_percent(cpu):
     return Fraction(100 * busy * count, total)
 
 
-def diagnostic_warnings(data):
+def diagnostic_warnings(data, threshold=CPU_WARNING_PERCENT):
     """Flag CPU load and shutdown problems without changing the power verdict."""
     for segment in data["segments"]:
         label = f"Segment {segment['index']} ({segment['state']})"
         usage = one_cpu_percent(segment.get("system_cpu"))
         if usage is None:
             yield f"{label}: system CPU usage unavailable"
-        elif usage >= CPU_WARNING_PERCENT:
+        elif usage >= threshold:
             yield f"{label}: system CPU usage averaged {float(usage):.2f}% of one logical processor"
 
     stops = data.get("reader_stops")
@@ -255,7 +256,7 @@ def diagnostic_warnings(data):
             yield f"Run {i}: could not confirm a normal exit"
 
 
-def evaluate(path, item, directory, history):
+def evaluate(path, item, directory, history, *, threshold=CPU_WARNING_PERCENT):
     """Treat imports as evidence, never as an asserted pass."""
     measurement = directory / "measurement.json"
     raw = directory / "raw.csv"
@@ -301,7 +302,8 @@ def evaluate(path, item, directory, history):
         )
         result["checks"].append("Window states, conditions and counters match")
         result.update(metrics)
-        result["warnings"].extend(diagnostic_warnings(data))
+        result["cpu_warning_percent"] = threshold
+        result["warnings"].extend(diagnostic_warnings(data, threshold))
         result["eligible"] = metrics["verdict"] == "pass" and "version" in read_json(
             path / "build.json"
         )
@@ -356,11 +358,15 @@ def latest(path, item):
     require(dirs, "Upload blocked: missing idle power measurement")
     history = [digest(p / "measurement.json") for p in dirs[:-1]]
     result = evaluate(path, item, dirs[-1], history)
-    require(
-        result == read_json(dirs[-1] / "power-result.json")
-        and result == read_json(path / "power-result.json"),
-        "Idle power evidence changed",
-    )
+    saved = read_json(dirs[-1] / "power-result.json")
+    require(saved == read_json(path / "power-result.json"), "Idle power evidence changed")
+    expected = result
+    if "cpu_warning_percent" not in saved and "cpu_warning_percent" in result:
+        # Verify the original warnings too, then display today's warnings without rewriting history.
+        previous = evaluate(path, item, dirs[-1], history, threshold=LEGACY_CPU_WARNING_PERCENT)
+        expected = dict(result, warnings=previous["warnings"])
+        del expected["cpu_warning_percent"]
+    require(saved == expected, "Idle power evidence changed")
     return result
 
 
