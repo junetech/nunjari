@@ -10,8 +10,7 @@
 
 A **lean, read-only viewer** for Windows x64.
 
-View code, Markdown, PDFs, images, and Git diffs on your PC or a Linux server over SSH.
-Select a passage and press `Ctrl+Shift+C` to copy a reference you can paste into your AI agent's chat.
+View code, Markdown, PDFs, images, and Git diffs on your PC or a Linux server over SSH. Select a passage and press `Ctrl+Shift+C` to copy a reference you can paste into your AI agent's chat.
 
 > *Nunjari* (눈자리) suggests the spot your eyes settle on.
 > In Korean, *nun* means "eye" and *jari* means "place."
@@ -41,27 +40,23 @@ src/reference.rs:22-23 in worktree (uncommitted changes)
 Text: "const WHOLE: usize = 80; const PART: usize = 40;"
 ```
 
-Nunjari copies the file path, the location of your selection, and a short excerpt to the clipboard.
-In a diff, the reference also tells you which version the lines came from.
-Use `Ctrl+C` to copy just the text.
+Nunjari copies the file path, the location of your selection, and a short excerpt to the clipboard. In a diff, the reference also tells you which version the lines came from. Use `Ctrl+C` to copy just the text.
 
 Nunjari creates the reference locally. It doesn't send it to an AI service.
 
 ### Follow changes
 
-- Watch Git diffs update automatically as files change.
-- Review staged and unstaged changes together or separately.
-- Switch between unified and side-by-side diffs.
-- Read code with syntax highlighting alongside another document.
-- When a file changes, Nunjari reloads it and keeps your place.
+- See the repository, branch, and file status in **Changed**. The diff updates as you work.
+- Review staged and unstaged changes together or separately. Nunjari remembers whether you prefer unified or side-by-side diffs.
+- Read code with syntax highlighting alongside another document. When a file changes, Nunjari reloads it and keeps your place.
 
 ### Stay light
 
-Nunjari does almost nothing when idle.
+Keep your documents open while you work. Nunjari does almost nothing when idle.
 
-> At most 0.016 seconds of CPU time and no measurable increase in GPU time over 60 seconds with five local files open.
+> Less than 0.1 seconds of CPU time over three minutes with a PDF open, whether the window was visible or minimized.
 >
-> Ten runs: five with the window visible and five with it minimized. Windows 11, Intel Core i5-7200U.
+> [Measurements](vault/nunjari-plan.md#v020-유휴-전력) on Windows 11, Intel Core i5-7200U.
 
 ### Work with your server
 
@@ -71,8 +66,9 @@ Nunjari does almost nothing when idle.
 
 ### Markdown, PDF & TeX
 
-- Switch between Markdown source and a rendered view with tables and math.
-- In the Markdown preview, check the address before opening a web or email link. You can also copy the address or cancel.
+- Switch between Markdown source and a preview with tables, math, images, and collapsible sections.
+- Follow heading links and footnotes. Click ↩ to return to the reference.
+- Check a web or email address before opening it from the preview. You can also copy the address or cancel.
 - Select and search for text in PDFs. When you rebuild a PDF, Nunjari reloads it and keeps your place.
 - `Ctrl`-click to jump between TeX and PDF with SyncTeX.
   - Compile your TeX document with `-synctex=1`.
@@ -105,6 +101,8 @@ The executable is unsigned. Microsoft Edge may warn that `nunj.exe` is not commo
 
 Before running `nunj.exe`, follow **Verify the download** in the release notes to compare SHA-256 hashes. If the hashes differ, do not run the file.
 
+**Upgrading from 0.1.0?** If you use `.nunjari.json`, [move your rules to `.nunjari.jsonc`](docs/file-visibility.md#migrating-from-nunjarijson). See the [release notes](docs/release-notes.md) for other changes.
+
 ### Build from source
 
 Install these tools before you build.
@@ -125,7 +123,9 @@ cargo install --path . --locked
 
 ### Open files and folders
 
-Double-click `nunj.exe` to open Nunjari. If Nunjari is already running, a new window opens. Press `Ctrl+O` to open a file.
+Double-click `nunj.exe` to open Nunjari. If Nunjari is already running, a new window opens.
+
+Use **Open** in the upper-right corner to choose a file, a local folder, or a server folder. Press `Ctrl+O` to go straight to the file picker.
 
 Press `Ctrl+P` to search the open folder by name. You can also paste a full path such as `D:\Notes\Draft 1.md` and press `Enter`, even with no folder open. If you use **Copy as path** in File Explorer, you can leave the quotes in place.
 
@@ -145,36 +145,40 @@ Run `nunj --version` to check the version without opening a window.
 
 1. In a Git repository with uncommitted changes, run `nunj .`.
 2. Click **Changed** above the file tree to open the diff.
-3. Click a modified file in the list to jump to its changes.
+3. Click a modified file in the list to jump to its changes. Press `F7` to go to the next change or `Shift+F7` to go back.
 4. Select a few lines and press `Ctrl+Shift+C`.
 5. Paste the reference into your AI agent's chat with your question.
 
-To read a document alongside the diff, press `Ctrl+P` and open the document. Click the split icon in the upper-right corner or press `Ctrl+\`. Both panes now show the document. In the left pane, click **Changes** to return to the diff.
+The letters in **Changed** show the file status. `M` means modified, `A` added, `D` deleted, `R` renamed, `C` copied, and `U` untracked. An exclamation mark (`!`) indicates a conflict.
+
+To keep the diff in view, right-click a file in **Files** or **Changed** and choose **Open to the Side**. To read the same document in both panes, open it and press `Ctrl+\`.
 
 ### Open files over SSH
 
-Replace `server` with a host alias from `~/.ssh/config`.
-Windows OpenSSH must be able to connect to the Linux server without prompting for input.
+Choose **Open → Open server folder**, select a server, and browse to the folder you want. Click **Open this folder** to show its files.
+
+Windows OpenSSH must be able to connect to the Linux server without prompting for input. In the commands below, replace `server` with a host alias from `~/.ssh/config`.
 
 ```powershell
 nunj server:/home/user/project/
 nunj server:/home/user/project/paper.pdf
 ```
 
-Git diffs require Git on the machine that hosts the repository.
-To refresh remote diffs automatically, Nunjari needs Python 3 on the server.
+Git diffs require Git on the machine that hosts the repository. To refresh remote diffs automatically, Nunjari needs Python 3 on the server.
+
+To save a local copy, right-click a remote file and choose **Download**.
 
 ### Work with multiple windows
 
-Press `Ctrl+Shift+N` or middle-click the taskbar icon to open a new window.
-To move a tab, right-click it and choose **Move to a new window**.
+Press `Ctrl+Shift+N` or middle-click the taskbar icon to open a new window. To move a tab, right-click it and choose **Move to a new window**.
 
 Files opened from File Explorer or the command line appear in the most recently used window.
 
-If you quit with `Ctrl+Q`, Nunjari reopens each window that had a tab or folder open.
-If you close them one at a time, only the last window reopens.
+If you quit with `Ctrl+Q`, Nunjari reopens each window that had a tab or folder open. If you close them one at a time, only the last window reopens.
 
 ### Keyboard shortcuts
+
+See the [shortcut guide](docs/keyboard-shortcuts.md) for tab and pane controls, file actions, search, and diff navigation.
 
 | Action | Shortcut |
 | --- | --- |
@@ -182,7 +186,8 @@ If you close them one at a time, only the last window reopens.
 | Open a new window | `Ctrl+Shift+N` |
 | Close all windows and exit | `Ctrl+Q` |
 | Find a file by name or full path | `Ctrl+P` |
-| Find text | `Ctrl+F` |
+| Find text in a PDF or source file | `Ctrl+F` |
+| Go to a source line | `Ctrl+G` |
 | Refresh the file list or Git changes | `F5` |
 | Copy text | `Ctrl+C` |
 | Copy a reference | `Ctrl+Shift+C` |
@@ -193,14 +198,14 @@ If you close them one at a time, only the last window reopens.
 
 ### File actions
 
-Right-click a file in **Files** or **Changed** to see the available actions. The shortcuts below work while a file in either list has focus.
+Right-click a file in **Files** or **Changed** to see the available actions. When a file in either list has focus, `Ctrl+C` and `Ctrl+Shift+C` copy paths. Click the document to copy text or a reference again.
 
 | Action | Shortcut | Availability |
 | --- | --- | --- |
 | Open to the Side | `Ctrl+Enter` | Local and SSH |
 | Open with Default App | `Alt+Enter` | Local only |
 | Reveal in File Manager | `Shift+Alt+R` | Local only |
-| Download a local copy | | SSH only |
+| Download | | SSH only |
 | Copy Relative Path | `Ctrl+C` | Local and SSH |
 | Copy Absolute Path | `Ctrl+Shift+C` | Local and SSH |
 
@@ -210,7 +215,7 @@ Relative paths start at the folder you opened. Over SSH, Nunjari copies the path
 
 Open the **View** menu to change the theme and fonts or switch between English and Korean.
 
-You can also edit `~/.config/nunjari/settings.json`. Nunjari provides a JSON schema for validation and autocompletion.
+Choose **View → Open settings file** to edit your preferences. By default, Nunjari stores them in `~/.config/nunjari/settings.json` and writes a JSON schema alongside it for validation and autocompletion.
 
 ### Show files ignored by Git
 
@@ -222,9 +227,9 @@ A filled funnel above the file tree and in `Ctrl+P` means the filter is on. Clic
   <img alt="The build folder is hidden by default. Turning off the filter shows paper.aux, paper.log, and paper.pdf. With a .nunjari.jsonc rule, only paper.pdf appears in build." src="assets/screenshots/file-visibility-light.png">
 </picture>
 
-To keep specific files visible, add patterns to `.nunjari.jsonc` at the repository root. If you already have a `.nunjari.json` file, rename it to `.nunjari.jsonc` to keep your rules. See [File visibility](docs/file-visibility.md) for examples.
+To keep specific files visible, add patterns to `.nunjari.jsonc` at the repository root. See [File visibility](docs/file-visibility.md) for examples.
 
-Right-click or press and hold a dimmed item in **Files**, then choose **Copy Visibility Prompt**. For example, select **This file** for `build/paper.pdf` to keep just that PDF visible. Paste the request into your AI agent's chat and send it.
+Right-click or press and hold a dimmed item in **Files**, then choose **Copy Visibility Prompt**. For example, select **This file** for `build/paper.pdf` to keep just that PDF visible. Paste the request into your AI agent's chat and send it. [See the menu and scope options](docs/file-visibility.md#copy-a-request-from-the-file-tree).
 
 In both views, a green funnel with a plus sign marks items added by your rules. Hover over it to see the matching pattern.
 
@@ -244,8 +249,6 @@ After your agent updates the file, click **Refresh** or reopen `Ctrl+P`.
 
 Nunjari is available under the [MIT License](LICENSE).
 
-The [test data](https://github.com/junetech/nunjari/blob/7094545a08d0fecc9608555ff0ba015e48463416/src/app.rs#L4162-L4177) includes three sentences quoted verbatim from [정동경's 2025 article](https://doi.org/10.25024/ksq.48.3.202509.166).
-Nunjari's MIT license does not cover these sentences.
-[CC BY-ND 4.0](https://creativecommons.org/licenses/by-nd/4.0/) allows you to share those sentences unchanged with attribution.
+The [test data](https://github.com/junetech/nunjari/blob/v0.2.0/src/app.rs#L4301-L4316) includes three sentences quoted verbatim from [정동경's 2025 article](https://doi.org/10.25024/ksq.48.3.202509.166). Nunjari's MIT license does not cover these sentences. [CC BY-ND 4.0](https://creativecommons.org/licenses/by-nd/4.0/) allows you to share those sentences unchanged with attribution.
 
 See [third-party notices](THIRD-PARTY-NOTICES.txt) for dependency licenses and [sample font licenses](samples/README.md) for fonts embedded in the PDFs.

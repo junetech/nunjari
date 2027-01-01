@@ -1,4 +1,17 @@
-# Fonts in the sample PDFs
+# Sample PDFs and TeX sources
+
+Each example includes a PDF, its TeX source, and a compressed SyncTeX file.
+Keep the three files together. From the repository root, open a pair with
+`nunj samples/turned.tex samples/turned.pdf`. Hold `Ctrl` and click text in
+either file to jump to the corresponding location in the other.
+
+- [turned.tex](turned.tex) includes a wide table printed sideways. The first
+  paragraph is the [PDF reference example](../README.md#markdown-pdf--tex).
+- [korean.tex](korean.tex) contains Korean text and math.
+- [paper.tex](paper.tex) is the source of the PDF used in the
+  [idle power measurements](../vault/nunjari-plan.md#v020-유휴-전력).
+
+## Fonts in the sample PDFs
 
 The sample PDFs embed subsets of the fonts below. Each font has its own license.
 Nunjari's MIT license grants no rights to the font files.

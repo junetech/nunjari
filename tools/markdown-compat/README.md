@@ -180,8 +180,27 @@ parsers disagree about where the following HTML line belongs.
 The default test run includes the tests for the fixed differences. It skips
 three known failures involving mixed tilde lengths, an image inside an
 image description and a line feed written as a character reference.
+See [#25](https://github.com/junetech/nunjari/issues/25) for these cases
+and the empty heading example.
 Run the following command to reproduce them.
 
 ```powershell
 cargo test --locked compat_tests::known:: -- --ignored
 ```
+
+### Follow-up checks for 0.2.0
+
+The
+[comparison results](../../vault/rune-fork.md#표-블록-수식-메일-링크-처리-추가-전후)
+use the same Rune revision as Nunjari 0.2.0. The counts above describe complete
+documents. A different sequence of edits can change the preview even when the
+final source is identical.
+
+- [#23](https://github.com/junetech/nunjari/issues/23) compares opening a
+  complete document with appending the end of an equation and saving.
+- [#24](https://github.com/junetech/nunjari/issues/24) checks whether images
+  and text survive after footnote definitions and other blocks.
+- [#26](https://github.com/junetech/nunjari/issues/26) covers inline math
+  with backticks. Check both the preview and the original source ranges.
+- [#27](https://github.com/junetech/nunjari/issues/27) tracks the final
+  comparison, including performance, memory use, and idle activity.

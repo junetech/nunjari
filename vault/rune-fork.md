@@ -2,9 +2,11 @@
 
 Nunjari는 [Rune 원본](https://github.com/anomalyco/rune)의 `dev`를 수정한
 [포크](https://github.com/junetech/rune)를 씁니다. 빌드할 때는
-[Cargo.toml](../Cargo.toml)의 `rev`에 지정한 커밋을 가져옵니다. 포크의
-`nunjari` 브랜치가 바뀌어도 이전 버전을 빌드할 수 있도록 해당 커밋에 보존 태그를
+[Cargo.toml](../Cargo.toml)의 `rev`에 지정한 커밋을 가져옵니다. 작업
+브랜치가 바뀌어도 이전 버전을 빌드할 수 있도록 해당 커밋에 보존 태그를
 붙입니다.
+[눈자리 0.2.0](https://github.com/junetech/nunjari/releases/tag/v0.2.0)은 아래의
+`d84548ad4`를 사용합니다.
 
 ## 현재 기준
 
@@ -181,7 +183,12 @@ Rune은 `Markdown::images`에 등록한 함수에 `<img>`의 `src`를 넘깁니�
 `default-features = false`로 Rune의 기본 feature를 끕니다. 그래서 `Cargo.toml`에
 `dx12-backend`를 명시했습니다.
 
-## 렌더링 최적화의 Cargo feature
+## 렌더링과 메뉴의 Cargo feature
+
+0.2.0부터 일반 빌드에서도 `rune-kit`의 `menu`를 켭니다. 모든 파일을
+표시할 때 흐린 항목의 메뉴에서 파일 표시 규칙의 범위를 고르는 데 씁니다.
+가상 창에서 문서용 화면을 캡처하는 `capture-ui`는 별도 기능입니다.
+배포본에서는 켜지 않습니다.
 
 [PR #12781](https://github.com/anomalyco/rune/pull/12781)부터 두 최적화를 따로
 켤 수 있습니다. `eager-scroll-cull`은 화면 밖 행의 배치를 미루고,
