@@ -26,6 +26,8 @@ METHOD = dict(
 COUNTERS = ("energy0", "energy1", "time0", "time1")
 SCRIPTS = ("measure.ps1", "PowerProbe.cs")
 SCHEMA = 1
+# On a PC with four logical processors, 12% of one is 3% of total CPU time.
+CPU_WARNING_PERCENT = 12
 
 
 def sample(sha):
@@ -211,6 +213,48 @@ def check_conditions(before, after, segments, rows):
     return missing
 
 
+def one_cpu_percent(cpu):
+    """Return system-wide CPU usage with one fully busy logical processor at 100%."""
+    if not isinstance(cpu, dict):
+        return None
+    busy, total = cpu.get("busy_100ns"), cpu.get("total_100ns")
+    count = cpu.get("logical_processors")
+    if not all(type(n) is int for n in (busy, total, count)):
+        return None
+    if not (1 <= count <= 64 and total > 0 and 0 <= busy <= total):
+        return None
+    return Fraction(100 * busy * count, total)
+
+
+def diagnostic_warnings(data):
+    """Flag CPU load and shutdown problems without changing the power verdict."""
+    for segment in data["segments"]:
+        label = f"Segment {segment['index']} ({segment['state']})"
+        usage = one_cpu_percent(segment.get("system_cpu"))
+        if usage is None:
+            yield f"{label}: system CPU usage unavailable"
+        elif usage >= CPU_WARNING_PERCENT:
+            yield f"{label}: system CPU usage averaged {float(usage):.2f}% of one logical processor"
+
+    stops = data.get("reader_stops")
+    if not isinstance(stops, list):
+        yield "Missing Nunjari exit records"
+        return
+    # Each run ends after its minimized (C) segment.
+    expected = [i for i, state in enumerate(ORDER, 1) if state == "C"]
+    if len(stops) != len(expected):
+        yield f"Expected {len(expected)} Nunjari exit records, found {len(stops)}"
+    for i, (stop, end) in enumerate(zip(stops, expected), 1):
+        if not isinstance(stop, dict) or stop.get("after_segment") != end:
+            yield f"Run {i}: missing exit record after segment {end}"
+        elif stop.get("method") == "killed":
+            yield f"Run {i}: the script had to force Nunjari to quit"
+        elif stop.get("method") == "already_exited":
+            yield f"Run {i}: Nunjari had already exited"
+        elif stop.get("method") != "closed" or stop.get("exit_code") != 0:
+            yield f"Run {i}: could not confirm a normal exit"
+
+
 def evaluate(path, item, directory, history):
     """Treat imports as evidence, never as an asserted pass."""
     measurement = directory / "measurement.json"
@@ -257,6 +301,7 @@ def evaluate(path, item, directory, history):
         )
         result["checks"].append("Window states, conditions and counters match")
         result.update(metrics)
+        result["warnings"].extend(diagnostic_warnings(data))
         result["eligible"] = metrics["verdict"] == "pass" and "version" in read_json(
             path / "build.json"
         )
@@ -275,8 +320,10 @@ def show(result):
     if "means" in result:
         for key in ("range_a", "increase_b", "increase_c"):
             print(f"  {key}: {float(Fraction(result[key])):.3f} W")
-    for detail in result["checks"] + result.get("warnings", []):
+    for detail in result["checks"]:
         print(detail)
+    for warning in result.get("warnings", []):
+        print(f"[WARN] {warning}")
     if result["missing_conditions"]:
         print("Unavailable: " + ", ".join(result["missing_conditions"]))
     if not result["eligible"]:

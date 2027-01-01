@@ -29,6 +29,46 @@ function Read-PackageCounter {
     return $rows[0]
 }
 
+function Get-CpuUsage($First, $Last) {
+    $usage = [ordered]@{
+        logical_processors = $null
+        busy_100ns = $null
+        total_100ns = $null
+        one_cpu_percent = $null
+    }
+    $busy = $Last.Busy - $First.Busy
+    $total = $Last.Total - $First.Total
+    if ($First.Unavailable -or $Last.Unavailable) {
+        $usage.unavailable = $First.Unavailable ?? $Last.Unavailable
+    } elseif ($First.LogicalProcessors -ne $Last.LogicalProcessors) {
+        $usage.unavailable = 'Logical processor count changed'
+    } elseif ($total -le 0 -or $busy -lt 0 -or $busy -gt $total) {
+        $usage.unavailable = 'Inconsistent CPU counters'
+    } else {
+        $usage.logical_processors = $First.LogicalProcessors
+        $usage.busy_100ns = $busy
+        $usage.total_100ns = $total
+        # Total includes all logical processors. One fully busy logical processor is 100%.
+        $usage.one_cpu_percent = 100.0 * $busy * $First.LogicalProcessors / $total
+    }
+    return $usage
+}
+
+function Show-Readiness($Conditions) {
+    $first = [PowerProbe]::ReadCpu()
+    Start-Sleep -Seconds 2
+    $Conditions.system_cpu = Get-CpuUsage $first ([PowerProbe]::ReadCpu())
+    $Conditions.last_input_ms = [PowerProbe]::LastInput()
+    $now = [DateTimeOffset]::Now
+    $uptime = [long][PowerProbe]::GetTickCount64()
+    # GetLastInputInfo returns the low 32 bits of a session's last input tick.
+    $idle = ($uptime - $Conditions.last_input_ms) -band 4294967295L
+    $Conditions.uptime_seconds = [math]::Floor($uptime / 1000)
+    $Conditions.input_idle_seconds = [math]::Floor($idle / 1000)
+    $Conditions.last_input_estimate = $now.AddMilliseconds(-$idle).ToString('o')
+    $Conditions | ConvertTo-Json -Depth 5
+}
+
 function Get-OtherProcesses($App) {
     foreach ($p in (Get-Process -Name nunj,Taskmgr,cargo,rustc -ErrorAction SilentlyContinue)) {
         if (!$App -or $p.Id -ne $App.Id) { $p.ProcessName }
@@ -80,10 +120,35 @@ function Start-Reader([string]$Folder) {
 
 function Stop-Reader($App) {
     # Only close the exact process we launched. Never target an existing user process.
-    if ($App -and !$App.HasExited) {
-        if (!$App.CloseMainWindow() -or !$App.WaitForExit(5000)) {
-            if (!$App.HasExited) { $App.Kill(); $App.WaitForExit() }
-        }
+    if (!$App) { return }
+    $stop = [ordered]@{
+        after_segment = $measurement.segments.Count
+        method = 'failed'
+        exit_code = $null
+    }
+    $measurement.reader_stops += $stop
+    if ($App.HasExited) {
+        $stop.method = 'already_exited'
+    } elseif ($App.CloseMainWindow() -and $App.WaitForExit(5000)) {
+        $stop.method = 'closed'
+    } elseif ($App.HasExited) {
+        $stop.method = 'already_exited'
+    } else {
+        $App.Kill()
+        $App.WaitForExit()
+        $stop.method = 'killed'
+    }
+    $stop.exit_code = $App.ExitCode
+}
+
+function Save-Measurement {
+    if ($measurement) {
+        if (!(Test-Path -LiteralPath $raw)) { $null = New-Item -ItemType File -Path $raw }
+        $measurement.files.raw = Get-FileRecord $raw
+        $measurement.files.after = Get-KitFiles
+        $measurement | ConvertTo-Json -Depth 10 |
+            Set-Content -LiteralPath "$folder/measurement.json" -Encoding utf8NoBOM
+        Write-Host "Measurement: $folder"
     }
 }
 
@@ -121,8 +186,8 @@ $raw = $null
 try {
     [PowerProbe]::Subscribe()
     $before = Get-Conditions
+    if ($CheckOnly) { Show-Readiness $before }
     $null = Read-PackageCounter
-    if ($CheckOnly) { $before | ConvertTo-Json -Depth 5 }
     if ($before.remote_session) { throw 'Run in the active local console session' }
     if ($before.display_state -ne 1) { throw 'Turn on the display before measuring' }
     if ($before.busy.Count) { throw ("Already running: " + ($before.busy -join ', ')) }
@@ -145,6 +210,7 @@ try {
         before = $before
         after = $null
         segments = @()
+        reader_stops = @()
         exit_code = 1
     }
     $awake = [PowerProbe]::SetThreadExecutionState(2147483651u) -ne 0
@@ -172,8 +238,10 @@ try {
         if ($reader) { $cpu0 = $reader.TotalProcessorTime.Ticks }
         $start = [DateTimeOffset]::Now.ToString('o')
         $a = Read-PackageCounter
+        $system0 = [PowerProbe]::ReadCpu()
         Start-Sleep -Milliseconds 180000
         $b = Read-PackageCounter
+        $system1 = [PowerProbe]::ReadCpu()
         $end = [DateTimeOffset]::Now.ToString('o')
         Assert-Interval $state $reader
         if ($b.Energy -le $a.Energy -or $b.Time -le $a.Time) { throw 'Counter did not advance' }
@@ -188,6 +256,7 @@ try {
             time1 = [long]$b.Time
             iconic = $(if ($reader) { [PowerProbe]::IsIconic($window) })
             app_cpu_100ns = $(if ($reader) { $reader.TotalProcessorTime.Ticks - $cpu0 })
+            system_cpu = Get-CpuUsage $system0 $system1
             last_input_ms = [PowerProbe]::LastInput()
             display_state = [PowerProbe]::Display
         }
@@ -203,15 +272,7 @@ try {
     $measurement.exit_code = 0
 } finally {
     try {
-        Stop-Reader $reader
-        if ($measurement) {
-            if (!(Test-Path -LiteralPath $raw)) { $null = New-Item -ItemType File -Path $raw }
-            $measurement.files.raw = Get-FileRecord $raw
-            $measurement.files.after = Get-KitFiles
-            $measurement | ConvertTo-Json -Depth 10 |
-                Set-Content -LiteralPath "$folder/measurement.json" -Encoding utf8NoBOM
-            Write-Host "Measurement: $folder"
-        }
+        try { Stop-Reader $reader } finally { Save-Measurement }
     } finally {
         if ($awake) { [void][PowerProbe]::SetThreadExecutionState(2147483648u) }
         [PowerProbe]::Unsubscribe()

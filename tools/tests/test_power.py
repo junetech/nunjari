@@ -7,6 +7,8 @@ from datetime import datetime, timedelta, timezone
 from fractions import Fraction
 import io
 from pathlib import Path
+import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -52,6 +54,7 @@ def fixture(path, item, history=(), extra=None):
                 energy1=i * 150000000000 + 100000000000 + (extra or {}).get(i, 0),
                 iconic=None if state == "A" else state == "C",
                 app_cpu_100ns=None if state == "A" else 0,
+                system_cpu=dict(logical_processors=4, busy_100ns=0, total_100ns=1000),
                 last_input_ms=123,
                 display_state=1,
             )
@@ -72,6 +75,7 @@ def fixture(path, item, history=(), extra=None):
         before=condition,
         after=deepcopy(condition),
         segments=segments,
+        reader_stops=[dict(after_segment=i, method="closed", exit_code=0) for i in (3, 6)],
         files=dict(before=plan["files"], after=deepcopy(plan["files"]), raw=describe(raw)),
     )
     save_json(folder / "measurement.json", data)
@@ -118,6 +122,71 @@ class Power(unittest.TestCase):
         self.assertEqual(power.summarize(values, [])["verdict"], "fail")
         values[0] += Fraction(1, 10**15)
         self.assertEqual(power.summarize(values, [])["verdict"], "remeasure")
+
+    @unittest.skipUnless(sys.platform == "win32" and shutil.which("pwsh"), "Needs PowerShell 7")
+    def test_windows_diagnostics(self):
+        script = Path(__file__).with_name("probe.ps1")
+        subprocess.run(
+            ["pwsh", "-NoProfile", "-NonInteractive", "-File", script],
+            check=True,
+            timeout=30,
+        )
+
+    def test_one_busy_logical_processor_counts_as_100_percent(self):
+        for count in (4, 24):
+            for busy in (0, 12, 100, 150, count * 100):
+                cpu = dict(logical_processors=count, busy_100ns=busy, total_100ns=100 * count)
+                self.assertEqual(power.one_cpu_percent(cpu), busy)
+        self.assertIsNone(power.one_cpu_percent(dict(busy_100ns=10, total_100ns=100)))
+
+    def test_cpu_load_and_shutdown_are_advisory(self):
+        source = fixture(self.path, self.item)
+        data = read_json(source)
+        for seg in data["segments"]:
+            # This rounds to 12.00% but falls below the warning threshold.
+            seg["system_cpu"] = dict(
+                logical_processors=4, busy_100ns=29999, total_100ns=1000000, one_cpu_percent=12
+            )
+        data["segments"][2]["system_cpu"] = dict(
+            logical_processors=24, busy_100ns=5, total_100ns=1000, one_cpu_percent=0
+        )
+        data["segments"][4]["system_cpu"] = dict(unavailable="GetSystemTimes failed")
+        data["reader_stops"] = [
+            dict(after_segment=3, method="closed", exit_code=0),
+            dict(after_segment=6, method="killed", exit_code=-1),
+        ]
+        save_json(source, data)
+        result = power.import_result(self.path, source)
+        self.assertEqual(result["verdict"], "pass")
+        self.assertTrue(result["eligible"])
+        self.assertEqual(len(result["warnings"]), 3)
+        self.assertIn("Segment 3 (C): system CPU usage averaged 12.00%", result["warnings"][0])
+        self.assertIn("Segment 5 (B): system CPU usage unavailable", result["warnings"][1])
+        self.assertIn("Run 2", result["warnings"][2])
+        power.require_pass(self.path, self.item)
+
+        second = fixture(self.path, self.item, [digest(source)], {2: 1})
+        repeat = read_json(second)
+        repeat["segments"][2]["system_cpu"] = dict(
+            logical_processors=4, busy_100ns=100, total_100ns=100
+        )
+        save_json(second, repeat)
+        failed = power.import_result(self.path, second)
+        self.assertEqual(failed["verdict"], "fail")
+        self.assertFalse(failed["eligible"])
+
+    def test_missing_diagnostics_warn_without_blocking_upload(self):
+        source = fixture(self.path, self.item)
+        data = read_json(source)
+        self.assertEqual(list(power.diagnostic_warnings(data)), [])
+        del data["segments"][0]["system_cpu"]
+        data["reader_stops"].pop()
+        save_json(source, data)
+        result = power.import_result(self.path, source)
+        self.assertEqual(len(result["warnings"]), 2)
+        self.assertIn("Segment 1 (A)", result["warnings"][0])
+        self.assertIn("exit records", result["warnings"][1])
+        power.require_pass(self.path, self.item)
 
     def test_corrupt_or_incomplete_evidence(self):
         source = fixture(self.path, self.item)

@@ -14,6 +14,32 @@ public static class PowerProbe {
     [DllImport("user32.dll")] public static extern int GetSystemMetrics(int index);
     [DllImport("user32.dll")] static extern bool GetLastInputInfo(ref Input data);
     [DllImport("kernel32.dll")] static extern bool GetSystemPowerStatus(out Supply data);
+    [DllImport("kernel32.dll")] public static extern ulong GetTickCount64();
+    [DllImport("kernel32.dll")] static extern ushort GetActiveProcessorGroupCount();
+    [DllImport("kernel32.dll")] static extern uint GetActiveProcessorCount(ushort group);
+    [DllImport("kernel32.dll")] static extern bool GetSystemTimes(
+        out long idle, out long kernel, out long user);
+
+    public sealed class CpuTimes {
+        public long Busy, Total;
+        public uint LogicalProcessors;
+        public string Unavailable;
+    }
+
+    public static CpuTimes ReadCpu() {
+        // GetSystemTimes covers only the calling thread's processor group.
+        if (GetActiveProcessorGroupCount() != 1)
+            return new CpuTimes { Unavailable = "Multiple processor groups" };
+        uint count = GetActiveProcessorCount(0);
+        if (count == 0)
+            return new CpuTimes { Unavailable = "Unknown logical processor count" };
+        if (!GetSystemTimes(out long idle, out long kernel, out long user))
+            return new CpuTimes { Unavailable = "GetSystemTimes failed" };
+        // Kernel time includes idle time. All three counters use 100 ns ticks.
+        return new CpuTimes {
+            LogicalProcessors = count, Total = kernel + user, Busy = kernel + user - idle
+        };
+    }
 
     [StructLayout(LayoutKind.Sequential)]
     struct Input { public uint size, tick; }
