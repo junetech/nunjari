@@ -4,10 +4,60 @@
 릴리스 태그로 소스를 열어도 해당 버전의 사용법을 읽을 수 있습니다.
 빌드와 전력 측정, 공개 다운로드 검증 결과는 게시 후에 기록합니다.
 
-아래 명령은 저장소 루트에서 PowerShell로 실행합니다.
+아래 명령은 저장소 루트에서 PowerShell 7로 실행합니다.
 [개발 절차](../AGENTS.md#개발-절차)에 따라 관리자도 버전 변경은 PR로
 진행합니다. 에이전트는 사용자가 요청한 범위에서만 커밋, 푸시, PR 생성과
 병합, 릴리스 작업을 합니다.
+
+## 자동화 범위와 구현 계획
+
+로컬에서 [릴리스 도구](../tools/AGENTS.md)를 실행합니다. 실행 파일을
+한 번 빌드한 뒤 검사와 전력 측정, 배포에 같은 파일을 씁니다. 단계마다
+결과와 입력 파일의 SHA-256을 기록하고 다음 단계에서 해시를 대조합니다.
+
+| 순서 | 범위 | 완료 조건 |
+| --- | --- | --- |
+| PR 1 | `check`, `deps`, `build`, `verify`, `status` | 의존성 변경 내역을 확인하고 정식 빌드로 첨부 파일 네 개를 만듭니다. 검증 후 파일이 바뀌면 이를 감지합니다. |
+| PR 2 | `power --prepare`, `power --import` | 측정용 실행 파일과 PDF의 해시를 대조합니다. 0.2.0의 원자료로 판정을 재현하고 경곗값과 잘못된 입력을 검사합니다. |
+| PR 3 | `draft --prepare`, `draft --upload`, `download` | 영문 초안을 검토한 뒤 업로드합니다. 모의 서버에서 끊긴 업로드를 재개하고, 로그인하지 않고 0.2.0의 공개 파일을 받아 해시를 대조합니다. |
+
+현재는 PR 1의 명령만 쓸 수 있습니다. 5\~7절은 직접 진행합니다.
+자동화를 마친 뒤에도 버전 결정, 문서와 화면 검토, 전력 측정 환경 확인,
+릴리스 노트 교정과 정식 게시는 사람이 맡습니다. 도구는 Git 이력을
+바꾸거나 측정용 PC를 원격으로 제어하지 않습니다.
+
+### 의존성 관리
+
+의존성은 필요할 때만 별도 PR로 갱신합니다. 릴리스마다 일괄 갱신하지
+않습니다. Rust 버전 변경도 따로 검토합니다.
+
+- `Cargo.toml`에 버전 조건과 기능을 지정하고 Cargo가 결정한 버전과 출처를
+  `Cargo.lock`에 보관합니다. 두 파일을 함께 검토하고 `--locked`로 빌드합니다.
+- 레지스트리 패키지는 출처, 이름, 버전과 체크섬을 대조합니다. 여러 버전을
+  쓰면 각각 기록합니다. `zune-jpeg`는 hayro와 호환되도록 `0.5.17`로
+  고정했습니다.
+- Git 패키지는 저장소 URL과 패키지 이름, 전체 커밋 해시로 식별합니다.
+  버전이 같아도 커밋이 다르면 변경입니다. `rev`와 잠금 파일의 커밋이
+  다르거나 로컬 경로가 남아 있으면 배포하지 않습니다.
+- Rune 패키지는 모두 [같은 커밋](rune-fork.md)을 써야 합니다. 포크의
+  보존 태그가 해당 커밋을 가리키는지 확인합니다. Rune을 갱신하면 포크의
+  각 패치가 여전히 필요한지 확인하고 화면과 성능을 비교합니다. hayro를
+  갱신하면 샘플 PDF의 화면, 메모리 사용량과 렌더링 시간을 비교합니다.
+- 새로 추가한 Git 저장소와 패키지별 기능 및 라이선스 변경 내역을
+  검토합니다. 직접 포함한 외부 자료는 출처, 원본 버전이나 커밋, 파일
+  해시를 따로 대조합니다. 수식 모듈과 Rust 표준 라이브러리, 외부 자료의
+  고지문도 검사합니다.
+
+```powershell
+python tools/release.py deps
+python tools/release.py deps --since v0.1.0
+```
+
+`deps`는 기본적으로 현재 커밋에서 이력을 거슬러 올라가 가장 가까운
+로컬 버전 태그와 비교합니다. 다른 태그를 쓰려면 `--since`로 지정합니다.
+`build`는 GitHub에서 최신 정식 릴리스를 조회해 비교합니다. 두 명령 모두
+잠금 파일의 모든 패키지를 비교하고 Windows 빌드에서 켠 기능을 따로
+표시합니다. 잠금 파일에는 실행 파일에 들어가지 않는 패키지도 있습니다.
 
 ## 1. 릴리스 범위 확정
 
@@ -63,7 +113,12 @@ PR의 마지막 커밋에서 문서와 스크린샷을 실제 동작과 대조�
 ```powershell
 git diff --check origin/main...HEAD
 markdownlint-cli2 "**/*.md"
+python tools/release.py check --pre-merge
 ```
+
+`check --pre-merge`는 작업 브랜치에서 Rust 도구 모음, 빌드 설정, 릴리스
+노트의 버전, 의존성, Rune 보존 태그와 고지문을 검사합니다. 앱 테스트는
+아래 명령으로 따로 실행합니다.
 
 검사 대상 커밋과 Rune 고정 버전을 확인한 뒤 변경 범위에 따라 검사합니다.
 **전체 검사** 명령은 다음과 같습니다.
@@ -99,37 +154,39 @@ git rev-parse HEAD origin/main
 ```
 
 저장소의 `release` 설정으로 빌드합니다. `target-cpu=native`, `fast-release`
-또는 `capture-ui`를 사용한 실행 파일은 배포하지 않습니다.
+또는 `capture-ui`를 사용한 실행 파일은 배포하지 않습니다. 기본 출력 폴더는
+`~/nunjari-releases/v<버전>-<커밋 앞자리>/`입니다.
 
 ```powershell
-cargo build --release --locked
-$target = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { "target" }
-$exe = Join-Path $target "release/nunj.exe"
-python tools/check_release_paths.py $exe
-& $exe --version | Out-String
-(Get-Item -LiteralPath $exe).VersionInfo
-git rev-parse --short=8 HEAD
+python tools/release.py build && python tools/release.py verify && python tools/release.py status
 ```
 
-1. [로컬 경로 검사](../tools/AGENTS.md#check_release_pathspy--check-the-executable-for-local-paths)가
-   통과했는지 확인합니다.
-2. [Windows 파일 속성](nunjari-plan.md#16-1-버전과-실행-파일-확인),
-   **보기 → Nunjari 정보**, `--version`의 버전을 대조합니다. 정보 창과
-   명령 출력에 배포할 커밋이 표시되고 `-dirty`가 없어야 합니다.
-3. 코드 서명을 한다면 서명까지 마친 뒤 SHA-256을 계산합니다. 아래 명령은
-   실행 파일 옆에 `nunj.exe.sha256`을 만듭니다.
+1. `build`는 빌드 전에 `check`를 실행합니다. 로컬과 원격의 `main`이
+   같은 커밋을 가리키고 미커밋 변경이 없는지 확인합니다. 새 버전은
+   최신 정식 버전보다 높아야 하며 태그가 이미 있으면 중단합니다.
+   검사만 하려면 `python tools/release.py check`를 실행합니다.
+2. 후보 폴더에 `build.log`, `build.json`, `dependencies.json`과
+   `nunj.exe`를 보관합니다. `inputs/`에는 빌드에 쓴 라이선스와 고지문을
+   줄바꿈까지 그대로 복사합니다. 정식 빌드만 `build-cache`를 공유합니다.
+   다시 빌드하려면 `build --new`를 사용합니다. 후보가 여럿이면 `verify`와
+   `status`에 `--candidate`로 폴더를 지정합니다.
+3. `verify`는 Windows x64 실행 파일 형식, VC 런타임 DLL 의존성, 서명 상태,
+   [파일 속성](nunjari-plan.md#16-1-버전과-실행-파일-확인), 로컬 경로와
+   `--version` 출력을 검사합니다. 라이선스와 고지문은 줄바꿈을 제외하고
+   해당 커밋의 원문과 일치해야 합니다. 실행 파일에 포함된 내용은
+   `inputs/`의 파일과 바이트 단위로 일치해야 합니다. 성공하면 결과를
+   `verification.json`에 기록하고 `assets/`에 첨부 파일 네 개를 만듭니다.
+   `status`로 첨부 파일의 해시를 대조합니다.
+4. **보기 → Nunjari 정보**에서 버전과 커밋을 직접 확인합니다. 현재
+   배포본은 서명하지 않습니다. 서명을 도입할 때는 최종 해시를 기록하기
+   전에 서명하도록 빌드 절차를 바꿉니다.
 
-```powershell
-$hash = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash.ToLowerInvariant()
-"$hash  nunj.exe" | Set-Content -LiteralPath "$exe.sha256" -Encoding ascii
-```
-
-빌드 도구가 없는 Windows x64 PC에서 실행 파일 하나로 로컬 문서를 열어
+빌드 도구가 없는 Windows x64 PC에서 `assets/nunj.exe` 하나로 로컬 문서를 열어
 봅니다. 실행 파일을 다른 폴더로 옮긴 뒤 설정과 탭이 복원되는지 확인합니다.
 
 ## 5. 저전력 검증
 
-4절에서 만든 `nunj.exe`를 저전력 검증용 PC에서 사용합니다. 빌드와
+4절에서 만든 `assets/nunj.exe`를 저전력 검증용 PC에서 사용합니다. 빌드와
 다른 검사를 마친 뒤 [계획서 3절](nunjari-plan.md#소비-전력-측정)에 따라
 CPU 패키지 전력을 측정합니다. 창 표시와 최소화 구간에는
 `samples/paper.pdf`만 엽니다.
@@ -139,6 +196,10 @@ CPU 패키지 전력을 측정합니다. 창 표시와 최소화 구간에는
   반올림 전 값으로 판정합니다.
 - 창 표시와 최소화가 모두 기준을 충족한 뒤 다음 단계로 넘어갑니다.
   실행 파일이 바뀌면 새 파일의 해시를 확인하고 다시 검증합니다.
+
+PR 2에서는 측정용 파일과 조건을 준비하고, 측정 전후의 해시와 원자료를
+가져와 순서, 측정 시간, 판정을 확인합니다. 기준선의 변동이 커서 다시
+측정해야 하는 경우와 전력 증가량이 허용 기준을 넘은 경우를 구분합니다.
 
 ## 6. GitHub 릴리스 초안
 
@@ -190,6 +251,12 @@ CPU 패키지 전력을 측정합니다. 창 표시와 최소화 구간에는
 
 이 저장소는 게시 후 태그와 첨부 파일을 교체할 수 없습니다. 초안 작성까지만
 요청받았다면 초안 링크를 전달하고 게시하지 않습니다.
+
+PR 3에서는 전력 검증을 통과한 후보만 업로드합니다. 대상 커밋과 초안
+번호를 저장하고 중단된 업로드는 같은 초안에서 이어 갑니다. 기존 파일이
+다르면 덮어쓰지 않고 중단합니다. 본문만 바뀌면 본문과 링크, 체크섬을
+다시 확인합니다. 게시 후에는 공개 파일을 별도 폴더에 받아 검증하고
+7절의 기록에 쓸 보고서를 만듭니다.
 
 ## 7. 게시 후 검증
 

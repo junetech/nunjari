@@ -3,6 +3,57 @@
 Run the commands below in PowerShell from the repository root. Follow the
 [repository guidelines](../AGENTS.md) when editing documentation.
 
+## `release.py` — Build and verify a Windows release candidate
+
+Follow the [release procedure](../vault/releasing.md). You'll need Python
+3.11 or later, Git, the pinned Rust toolchain with `rust-docs`, PowerShell 7
+and the x64 MSVC build tools. Put `dumpbin.exe` on `PATH` or let the tool
+find it through Visual Studio's `vswhere.exe`. After the merge, the tool
+uses the GitHub CLI to look up the latest release. Fetch the tags first.
+
+```powershell
+git fetch origin --tags
+python tools/release.py deps
+python tools/release.py check --pre-merge
+```
+
+`deps` compares the working copy with the nearest reachable version tag.
+To compare against a specific tag, pass `--since v0.1.0`, for example.
+Cargo may download packages for both versions. Use `--output PATH` to
+save the list of locked dependencies to a new file. Only packages used
+in the Windows build have a `features` field. It combines features enabled
+for the host and target and excludes those enabled only for tests. Review
+changes to sources, features and licenses alongside the notices.
+
+After merging the version PR, update `main` and check that the working
+tree is clean. In PowerShell 7, `&&` stops the sequence if a command fails.
+
+```powershell
+python tools/release.py build && python tools/release.py verify && python tools/release.py status
+```
+
+- `build` runs the same checks as `check`, then runs Cargo with
+  `--release --locked` for Windows x64. Pass `--checks PATH` to save a copy
+  of the PR's Markdown test report. The tool neither interprets the report
+  nor runs the app's tests.
+- `verify` runs `nunj.exe --version`, so use it only on trusted builds.
+  It checks the license and notices in `inputs/` against the recorded
+  commit, allowing for differences in line endings. Both files must also
+  appear byte for byte in the executable. It then prepares the four files
+  in `assets/` or verifies the existing files without replacing them.
+- `status` checks the saved hashes without running the executable.
+
+All three commands accept `--root PATH` (default `~/nunjari-releases`).
+Each candidate has its own folder. Keep the release cache separate from
+development builds. If a build fails, read `build.log`. Use `build --new`
+to create another candidate. Pass `--candidate PATH` to `verify` and
+`status` to select a different commit or choose among multiple candidates.
+Keep logs and reports private. No command uploads files, creates tags or
+publishes releases.
+
+Run the release tool tests with `python -m unittest discover -s tools/tests`.
+They use temporary files and mock remote responses.
+
 ## `notices.py` — Generate and verify third-party notices
 
 The script lists dependencies of the Windows x64 executable and Rune's formula
