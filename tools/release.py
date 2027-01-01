@@ -1,4 +1,4 @@
-"""Build and verify Nunjari release candidates locally. Nothing is uploaded or published."""
+"""Prepare, upload and verify Nunjari releases. Publishing is always manual."""
 
 import argparse
 import json
@@ -7,7 +7,7 @@ import re
 import subprocess
 import sys
 
-from release_tools import build, deps, verify
+from release_tools import build, deps, download, draft, notes, power, verify
 from release_tools.common import ROOT, git, require
 
 
@@ -40,8 +40,11 @@ def main():
         ("build", "Check and build a candidate"),
         ("verify", "Inspect a local build and prepare four assets"),
         ("status", "Check saved hashes without running the executable"),
+        ("power", "Prepare the idle test or evaluate measurements"),
+        ("draft", "Prepare local notes or upload an unpublished draft"),
+        ("download", "Verify a public release without signing in"),
     ):
-        command = commands.add_parser(action, help=summary)
+        command = commands.add_parser(action, help=summary, allow_abbrev=False)
         command.add_argument(
             "--root",
             type=Path,
@@ -58,6 +61,32 @@ def main():
         else:
             command.add_argument(
                 "--candidate", type=Path, help="Path to a trusted local candidate folder"
+            )
+        if action == "power":
+            mode = command.add_mutually_exclusive_group(required=True)
+            mode.add_argument(
+                "--prepare", action="store_true", help="Create a portable measurement kit"
+            )
+            mode.add_argument(
+                "--import",
+                dest="measurement",
+                type=Path,
+                metavar="MEASUREMENT.JSON",
+                help="Archive and evaluate a measurement and its raw.csv",
+            )
+            mode.add_argument(
+                "--replay",
+                type=Path,
+                metavar="RAW.CSV",
+                help="Recalculate historical readings without authorizing upload",
+            )
+        if action == "draft":
+            mode = command.add_mutually_exclusive_group(required=True)
+            mode.add_argument(
+                "--prepare", action="store_true", help="Create editable notes locally"
+            )
+            mode.add_argument(
+                "--upload", action="store_true", help="Upload or resume a verified draft"
             )
     args = cli.parse_args()
     if args.action == "check":
@@ -76,14 +105,31 @@ def main():
         if args.checks:
             require(args.checks.is_file(), "Missing PR test report")
         build.build(base, args.new, args.checks)
+    elif args.action == "power" and args.replay:
+        if power.replay(args.replay)["verdict"] != "pass":
+            sys.exit(1)
     else:
         path = candidate(args.root.resolve(), args.candidate)
         if args.action == "verify":
             verify.verify(path)
+        elif args.action == "power":
+            if args.prepare:
+                power.prepare(path)
+            elif power.import_result(path, args.measurement)["verdict"] != "pass":
+                sys.exit(1)
+        elif args.action == "draft":
+            if args.prepare:
+                notes.prepare(path)
+            else:
+                draft.upload(path)
+        elif args.action == "download":
+            download.download(path)
         elif not path.exists():
             print(f"[WAIT] No build for {path.name}. Run build to create a candidate.")
         else:
             verify.status(path)
+            if (path / "verification.json").is_file():
+                power.status(path)
 
 
 if __name__ == "__main__":
