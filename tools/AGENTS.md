@@ -101,6 +101,13 @@ do not affect the power verdict or upload eligibility. For reports saved
 under the earlier 12% threshold, `status` verifies the original warnings
 and displays the current ones without changing the saved report.
 
+A slow CIM query can extend a 180-second segment to about 185 seconds.
+Use the actual elapsed time (`time1 - time0` in milliseconds) in `raw.csv`.
+Keep the full segment. On one PC, all seven long segments out of 28
+coincided with Windows Background Intelligent Transfer Service (BITS)
+activity. The cause and the effect on measured power are unknown.
+The tool warns when a segment exceeds 190 seconds.
+
 Check the cause of `fail`, `remeasure` or `invalid` before repeating.
 To repeat, keep the same kit and run `measure.ps1` with `-Reason` and a
 short explanation. Keep personal details out of the explanation.
