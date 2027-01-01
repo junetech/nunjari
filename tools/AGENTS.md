@@ -85,7 +85,8 @@ python tools/release.py status
 
 The tool saves each attempt under `power-history/` and the latest verdict
 in `power-result.json`. Watt values are exact fractions in JSON. The
-console rounds them to three decimal places. Only `pass` exits with zero.
+console rounds them to three decimal places. The import command exits
+with zero only for `pass`.
 
 Both `-CheckOnly` and `measurement.json` report system-wide CPU usage in
 `system_cpu.one_cpu_percent`. One fully busy logical processor counts as
@@ -103,8 +104,12 @@ To repeat, keep the same kit and run `measure.ps1` with `-Reason` and a
 short explanation. Keep personal details out of the explanation.
 
 Use `power --replay PATH` to recalculate historical `raw.csv` or long-run
-`points.csv` data without saving an upload decision. A v0.2.0 archive can
-also serve as a rehearsal candidate. Neither mode authorizes an upload.
+`points.csv` data without saving an upload decision. To rehearse with a
+v0.2.0 archive, pass `--candidate PATH` to both `power` and `status`.
+The path must contain the original `build.json` and `assets/`. The status
+command labels the archive `[REHEARSAL]`, checks all four assets and
+recalculates the latest imported result, if any. Neither replay nor
+rehearsal authorizes an upload.
 
 ### Prepare a draft
 

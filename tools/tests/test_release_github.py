@@ -11,6 +11,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import release
 from release_tools import candidate, download, draft, notes, power, verify
 from test_power import fixture
 from release_tools.common import describe, digest, read_json, save_json, TARGET
@@ -245,6 +246,69 @@ class Release(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Archived"):
             draft.upload(self.path)
         self.api.assert_not_called()
+
+    def status(self):
+        output = io.StringIO()
+        with redirect_stdout(output), patch.object(
+            sys, "argv", ["release.py", "status", "--candidate", str(self.path)]
+        ):
+            release.main()
+        return output.getvalue()
+
+    def use_archive(self):
+        report = self.path / "verification.json"
+        assets = read_json(report)["assets"]
+        report.unlink()
+        save_json(
+            self.path / "build.json",
+            dict(sha=SHA, tree="tree", profile="release", assets=assets),
+        )
+
+        def archive_git(command, *_):
+            return "tree" if command == "rev-parse" else '[package]\nversion = "1.2.3"'
+
+        self.enterContext(patch.object(candidate, "git", side_effect=archive_git))
+
+    def test_archive_status_checks_power_without_authorizing_upload(self):
+        self.use_archive()
+        output = self.status()
+        self.assertIn("[REHEARSAL]", output)
+        self.assertIn(self.item.checksum, output)
+        self.assertIn("No idle power measurement", output)
+        self.assertNotIn("Run verify", output)
+        result = self.allow_power()
+        self.assertFalse(result["eligible"])
+        output = self.status()
+        self.assertIn("Idle power: pass", output)
+        self.assertIn("does not authorize an upload", output)
+        with self.assertRaisesRegex(ValueError, "Archived"):
+            draft.upload(self.path)
+        self.api.assert_not_called()
+        (power.attempts(self.path)[0] / "raw.csv").write_bytes(b"changed")
+        with self.assertRaisesRegex(ValueError, "evidence changed"):
+            self.status()
+
+    def test_archive_status_checks_assets_even_before_measurement(self):
+        self.use_archive()
+        (self.path / "assets/nunj.exe").write_bytes(b"changed")
+        with self.assertRaisesRegex(ValueError, "Archived asset changed"):
+            self.status()
+
+    def test_missing_version_does_not_make_a_build_an_archive(self):
+        record = read_json(self.path / "build.json")
+        del record["version"]
+        save_json(self.path / "build.json", record)
+        with self.assertRaisesRegex(ValueError, "Missing build version"):
+            self.status()
+
+    def test_current_build_still_requires_verification(self):
+        self.allow_power()
+        self.assertIn("Idle power: pass", self.status())
+        (self.path / "verification.json").unlink()
+        output = self.status()
+        self.assertIn("Run verify", output)
+        self.assertNotIn("[REHEARSAL]", output)
+        self.assertNotIn("Idle power: pass", output)
 
     def test_changed_body_checksum_blocks_upload(self):
         self.allow_power()

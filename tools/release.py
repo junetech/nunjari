@@ -8,7 +8,8 @@ import subprocess
 import sys
 
 from release_tools import build, deps, download, draft, notes, power, verify
-from release_tools.common import ROOT, git, require
+from release_tools.candidate import load as load_candidate
+from release_tools.common import ROOT, git, read_json, require
 
 
 def candidate(base, selected):
@@ -24,6 +25,27 @@ def candidate(base, selected):
     ]
     require(len(matches) <= 1, "Multiple candidates found. Select one with --candidate PATH.")
     return matches[0] if matches else base / stem
+
+
+def status(path):
+    if not path.exists():
+        print(f"[WAIT] No build for {path.name}. Run build to create a candidate.")
+        return
+    manifest = path / "build.json"
+    if manifest.is_file():
+        record = read_json(manifest)
+        # The v0.2.0 archive lists the four assets directly in build.json.
+        if "version" not in record:
+            require("assets" in record, "Missing build version or archived asset list")
+            item = load_candidate(path, archived=True)
+            print(f"[REHEARSAL] Nunjari {item.version} ({item.sha}) from {path}")
+            print("[PASS] All four assets match the archive. Upload is disabled.")
+            print(f"SHA-256 of nunj.exe: {item.checksum}")
+            power.status(path, item)
+            return
+    verify.status(path)
+    if manifest.is_file() and (path / "verification.json").is_file():
+        power.status(path)
 
 
 def main():
@@ -124,12 +146,8 @@ def main():
                 draft.upload(path)
         elif args.action == "download":
             download.download(path)
-        elif not path.exists():
-            print(f"[WAIT] No build for {path.name}. Run build to create a candidate.")
         else:
-            verify.status(path)
-            if (path / "verification.json").is_file():
-                power.status(path)
+            status(path)
 
 
 if __name__ == "__main__":

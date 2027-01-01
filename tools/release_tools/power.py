@@ -368,11 +368,11 @@ def require_pass(path, item):
     require(latest(path, item)["eligible"], "Upload blocked: idle power check did not pass")
 
 
-def status(path):
+def status(path, item=None):
     if not attempts(path):
         print("[WAIT] No idle power measurement imported.")
         return
-    show(latest(path, candidate.load(path, archived=True)))
+    show(latest(path, item or candidate.load(path, archived=True)))
 
 
 def historical_points(raw):
