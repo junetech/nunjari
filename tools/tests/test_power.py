@@ -1,0 +1,204 @@
+"""Counter boundaries, measurement records and repeat attempts."""
+
+from contextlib import redirect_stdout
+from copy import deepcopy
+import csv
+from datetime import datetime, timedelta, timezone
+from fractions import Fraction
+import io
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from release_tools import candidate, power
+from release_tools.common import describe, digest, read_json, save_json
+
+
+def fixture(path, item, history=(), extra=None):
+    folder = path / f"input-{len(history)}"
+    folder.mkdir()
+    plan = power.package(path, item)
+    condition = dict(
+        scheme="balanced",
+        overlay="efficiency",
+        ac_line=1,
+        battery_present=False,
+        battery_saver=False,
+        remote_session=False,
+        display_state=1,
+        display_changed=False,
+        last_input_ms=123,
+        busy=[],
+        brightness=None,
+        unavailable={"brightness": "unsupported"},
+        network=["Ethernet"],
+        resolution=[1920, 1080],
+    )
+    segments = []
+    for i, state in enumerate("ABCABCA"):
+        start = datetime(2027, 1, 1, tzinfo=timezone.utc) + timedelta(seconds=i * 210)
+        segments.append(
+            dict(
+                index=i + 1,
+                state=state,
+                start=start.isoformat(),
+                end=(start + timedelta(seconds=180)).isoformat(),
+                time0=i * 210000,
+                time1=i * 210000 + 180000,
+                energy0=i * 150000000000,
+                energy1=i * 150000000000 + 100000000000 + (extra or {}).get(i, 0),
+                iconic=None if state == "A" else state == "C",
+                app_cpu_100ns=None if state == "A" else 0,
+                last_input_ms=123,
+                display_state=1,
+            )
+        )
+    raw = folder / "raw.csv"
+    with raw.open("w", encoding="utf-8", newline="") as f:
+        writer = csv.DictWriter(f, ["state", "end", *power.COUNTERS], extrasaction="ignore")
+        writer.writeheader()
+        writer.writerows(segments)
+    data = dict(
+        schema=plan["schema"],
+        candidate=plan["candidate"],
+        method=plan["method"],
+        exit_code=0,
+        attempt=dict(
+            number=len(history) + 1, previous=list(history), reason="test" if history else ""
+        ),
+        before=condition,
+        after=deepcopy(condition),
+        segments=segments,
+        files=dict(before=plan["files"], after=deepcopy(plan["files"]), raw=describe(raw)),
+    )
+    save_json(folder / "measurement.json", data)
+    return folder / "measurement.json"
+
+
+class Power(unittest.TestCase):
+    def setUp(self):
+        self.path = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(redirect_stdout(io.StringIO()))
+        self.enterContext(patch.object(power, "sample", return_value=b"PDF"))
+        save_json(self.path / "build.json", dict(version="1.2.3"))
+        assets = self.path / "assets"
+        assets.mkdir()
+        (assets / "nunj.exe").write_bytes(b"program")
+        self.item = candidate.Candidate(
+            "1.2.3", "e" * 40, {"nunj.exe": describe(assets / "nunj.exe")}
+        )
+        self.enterContext(patch.object(candidate, "load", return_value=self.item))
+
+    def test_kit_preserves_existing_files(self):
+        power.prepare(self.path)
+        kit = self.path / "power"
+        self.assertEqual((kit / "paper.pdf").read_bytes(), b"PDF")
+        self.assertEqual((kit / "nunj.exe").read_bytes(), b"program")
+        power.prepare(self.path)
+        (kit / "measure.ps1").write_text("modified")
+        with self.assertRaises(ValueError):
+            power.prepare(self.path)
+        self.assertEqual((kit / "measure.ps1").read_text(), "modified")
+
+    def test_power_limits_use_exact_counters(self):
+        # 25 billion pWh in 180 seconds is exactly half a watt.
+        values = [Fraction(2)] * 7
+        values[0] += Fraction(1, 2)
+        values[1] = values[2] = Fraction(8, 3)
+        for i in (4, 5):
+            values[i] = Fraction(8, 3)
+        result = power.summarize(values, [])
+        self.assertEqual(result["range_a"], "1/2")
+        self.assertEqual(result["increase_b"], "1/2")
+        self.assertEqual(result["verdict"], "pass")
+        values[2] += Fraction(1, 10**15)
+        self.assertEqual(power.summarize(values, [])["verdict"], "fail")
+        values[0] += Fraction(1, 10**15)
+        self.assertEqual(power.summarize(values, [])["verdict"], "remeasure")
+
+    def test_corrupt_or_incomplete_evidence(self):
+        source = fixture(self.path, self.item)
+        original = read_json(source)
+        for target, key, value in (
+            (["segments", 2], "iconic", False),
+            (["segments", 1], "iconic", True),
+            (["segments", 3], "last_input_ms", 124),
+            (["segments", 3], "energy0", 1),
+            (["segments", 1], "start", "2026-01-01T00:00:00+00:00"),
+            (["after"], "overlay", "other"),
+            (["before"], "busy", ["cargo"]),
+            (["before"], "display_state", 0),
+            (["after"], "display_changed", True),
+            (["before"], "remote_session", True),
+            (["after"], "ac_line", 0),
+            (["files", "before", "paper.pdf"], "length", 999),
+            (["files", "after", "nunj.exe"], "sha256", "x"),
+            (["files", "after", "measure.ps1"], "sha256", "x"),
+            (["candidate"], "sha", "x"),
+            (["method"], "measure_ms", 60_000),
+            ([], "exit_code", 1),
+            (["attempt"], "previous", ["x"]),
+        ):
+            with self.subTest(target=target, key=key):
+                data = deepcopy(original)
+                obj = data
+                for step in target:
+                    obj = obj[step]
+                obj[key] = value
+                save_json(source, data)
+                result = power.evaluate(self.path, self.item, source.parent, [])
+                self.assertEqual(result["verdict"], "invalid")
+                self.assertFalse(result["eligible"])
+
+    def test_latest_attempt_and_archived_inputs_control_upload(self):
+        first = fixture(self.path, self.item)
+        a = power.import_result(self.path, first)
+        self.assertEqual(a["missing_conditions"], ["brightness"])
+        power.require_pass(self.path, self.item)
+        with self.assertRaises(ValueError):
+            power.import_result(self.path, first)
+        second = fixture(self.path, self.item, [digest(first)], {2: 1})
+        b = power.import_result(self.path, second)
+        self.assertEqual(b["verdict"], "fail")
+        self.assertEqual(len(power.attempts(self.path)), 2)
+        save_json(self.path / "power-result.json", a)
+        with self.assertRaises(ValueError):
+            power.require_pass(self.path, self.item)
+
+    def test_recompute_from_raw_even_if_result_says_pass(self):
+        first = fixture(self.path, self.item)
+        power.import_result(self.path, first)
+        archive = power.attempts(self.path)[0]
+        (archive / "raw.csv").write_text("bad")
+        with self.assertRaises(ValueError):
+            power.require_pass(self.path, self.item)
+
+    def test_old_data_only_replays_and_duration_warning_is_not_a_failure(self):
+        source = fixture(self.path, self.item).with_name("raw.csv")
+        rows = source.read_text().splitlines()
+        fields = rows[-1].split(",")
+        fields[-1] = str(int(fields[-2]) + 192000)
+        fields[-3] = str(int(fields[-4]) + 106666666667)
+        rows[-1] = ",".join(fields)
+        source.write_text("\n".join(rows))
+        result = power.replay(source)
+        self.assertEqual(result["verdict"], "pass")
+        self.assertTrue(result["warnings"])
+        self.assertFalse(result["eligible"])
+        self.assertFalse((self.path / "power-result.json").exists())
+
+    def test_raw_rejects_overlap_short_or_reordered_segments(self):
+        source = fixture(self.path, self.item).with_name("raw.csv")
+        rows = source.read_text().splitlines()
+        for update in (
+            rows[:-1],
+            rows + [rows[-1]],
+            rows[:1] + rows[2:3] + rows[1:2] + rows[3:],
+            [r.replace(",0,180000", ",0,179999") for r in rows],
+            [r.replace(",210000,390000", ",90000,270000") for r in rows],
+        ):
+            with self.assertRaises(ValueError):
+                power.calculate("\n".join(update).encode())
