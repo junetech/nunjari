@@ -64,10 +64,16 @@ pwsh -NoProfile -File ./measure.ps1
 ```
 
 The first command checks the kit, session and CPU package counter without
-starting the app. The second takes about 25 minutes. Leave the PC untouched
-and avoid remote activity. The script uses separate settings and session
-folders and closes only the processes it starts. It requires PowerShell 7,
-an interactive Windows desktop and the `RAPL_Package0_PKG` counter.
+starting Nunjari. It shows how long the PC has been running and how long
+this session has been idle. It also estimates when you last used the
+keyboard or mouse and samples system CPU usage for two seconds. Wait for
+background activity to subside before measuring. The Windows input timer
+wraps every 49.7 days, so longer idle periods can appear shorter.
+
+The second command takes about 25 minutes. Leave the PC untouched and avoid
+remote activity. The script uses separate settings and session folders and
+closes only the processes it starts. It requires PowerShell 7, an interactive
+Windows desktop and the `RAPL_Package0_PKG` counter.
 
 Copy only `measurement.json` and `raw.csv` back from each attempt folder.
 Keep them together. Import attempts in order on the build PC.
@@ -80,6 +86,18 @@ python tools/release.py status
 The tool saves each attempt under `power-history/` and the latest verdict
 in `power-result.json`. Watt values are exact fractions in JSON. The
 console rounds them to three decimal places. Only `pass` exits with zero.
+
+Both `-CheckOnly` and `measurement.json` report system-wide CPU usage in
+`system_cpu.one_cpu_percent`. One fully busy logical processor counts as
+100%, two as 200%. For each segment, the import command recalculates usage
+from the number of logical processors and the busy and total CPU times
+recorded in 100 ns ticks.
+
+Check `reader_stops` for how each run ended. The import command warns if
+CPU usage averaged at least 12% of one logical processor in any segment,
+Nunjari did not exit normally or either record is missing. These warnings
+do not affect the power verdict or upload eligibility.
+
 Check the cause of `fail`, `remeasure` or `invalid` before repeating.
 To repeat, keep the same kit and run `measure.ps1` with `-Reason` and a
 short explanation. Keep personal details out of the explanation.
