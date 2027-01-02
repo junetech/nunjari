@@ -27,11 +27,28 @@ impl Inventory {
         dirs: &[Location],
         stop: &Stop,
     ) -> Result<(), String> {
-        if dirs.is_empty() || stop.is_stopped() {
+        let sources = if dirs.iter().any(|dir| dir.same(&source.parent())) {
+            std::slice::from_ref(source)
+        } else {
+            &[]
+        };
+        self.batch(top, sources, dirs, stop)
+    }
+
+    /// A batch can also read source directives or the beginning of a SyncTeX map.
+    pub fn batch(
+        &mut self,
+        top: &Location,
+        sources: &[Location],
+        dirs: &[Location],
+        stop: &Stop,
+    ) -> Result<(), String> {
+        if (dirs.is_empty() && sources.is_empty()) || stop.is_stopped() {
             return Ok(());
         }
         if let Some(host) = top.server() {
-            let mut names = vec![top.path(), source.path()];
+            let mut names = vec![top.path(), sources.len().to_string()];
+            names.extend(sources.iter().map(Location::path));
             names.extend(dirs.iter().map(Location::path));
             let args: Vec<_> = names.iter().map(String::as_str).collect();
             let done = ssh::run_until(host, include_str!("list.sh"), &args, stop)?;
@@ -55,7 +72,8 @@ impl Inventory {
                     continue;
                 };
                 let parent = at.parent();
-                if !dirs.contains(&parent)
+                if !sources.contains(&at)
+                    && !dirs.contains(&parent)
                     && !(at.name() == "settings.json"
                         && parent.name() == ".vscode"
                         && dirs.contains(&parent.parent()))
@@ -78,6 +96,40 @@ impl Inventory {
         let mut metadata = 24;
         let mut records = 8;
         let mut remaining = 256;
+        let safe = |path: &Path| {
+            path.ancestors()
+                .take_while(|p| *p != top)
+                .collect::<Vec<_>>()
+                .into_iter()
+                .rev()
+                .all(|p| regular(p, true))
+        };
+        for at in sources {
+            if stop.is_stopped() {
+                return Ok(());
+            }
+            let Location::Local(p) = at else {
+                unreachable!()
+            };
+            if !p.parent().is_some_and(safe) || !regular(p, false) || metadata == 0 {
+                continue;
+            }
+            metadata -= 1;
+            let Ok(file) = std::fs::File::open(p) else {
+                continue;
+            };
+            let mut bytes = Vec::new();
+            let mut data = file.take(65536);
+            if at.name().ends_with(".synctex.gz") {
+                // A partial stream is enough for complete Input lines in the preamble.
+                let _ = flate2::read::GzDecoder::new(data)
+                    .take(65536)
+                    .read_to_end(&mut bytes);
+            } else if data.read_to_end(&mut bytes).is_err() {
+                continue;
+            }
+            self.add_text(at.clone(), &bytes);
+        }
         for dir in dirs {
             let Location::Local(path) = dir else {
                 unreachable!()
@@ -85,14 +137,7 @@ impl Inventory {
             if stop.is_stopped() {
                 break;
             }
-            if !path
-                .ancestors()
-                .take_while(|p| *p != top)
-                .collect::<Vec<_>>()
-                .into_iter()
-                .rev()
-                .all(|p| regular(p, true))
-            {
+            if !safe(path) {
                 continue;
             }
             let Ok(entries) = path.read_dir() else {
@@ -112,9 +157,6 @@ impl Inventory {
                     self.add_text(at, &bytes);
                 }
             };
-            if source.parent().same(dir) {
-                read(source.clone(), &mut metadata, 65536);
-            }
             for name in [".latexmkrc", "latexmkrc"] {
                 read(dir.join(name), &mut metadata, 65536);
             }

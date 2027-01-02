@@ -41,6 +41,11 @@
       "type": "boolean",
       "default": false
     },
+    "showTexOutputPdfs": {
+      "description": "Automatically include TeX output PDFs in the file tree and Ctrl+P in Git repositories.",
+      "type": "boolean",
+      "default": true
+    },
     "showVisibilityHint": {
       "description": "Show a hint about copying visibility prompts when all files are visible.",
       "type": "boolean",

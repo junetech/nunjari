@@ -41,6 +41,11 @@
       "type": "boolean",
       "default": false
     },
+    "showTexOutputPdfs": {
+      "description": "Git 저장소의 파일 목록과 Ctrl+P 검색 결과에 TeX 출력 PDF를 자동으로 표시합니다.",
+      "type": "boolean",
+      "default": true
+    },
     "showVisibilityHint": {
       "description": "전체 보기에서 파일 표시 설정 프롬프트를 복사하는 방법을 안내합니다.",
       "type": "boolean",

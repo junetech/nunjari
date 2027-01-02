@@ -13,6 +13,7 @@
 pub mod discover;
 mod outputs;
 use outputs::Target;
+pub(crate) use outputs::visibility;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::Read;

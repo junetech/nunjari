@@ -309,6 +309,8 @@ texts! {
     filter_help() "모든 파일 표시\nGit이 무시하는 파일도 표시합니다.\n파일 목록에서 흐리게 표시된 항목을 오른쪽 클릭하면 표시 설정 프롬프트를 복사할 수 있습니다.", "Show all files\nShow files ignored by Git.\nRight-click a dimmed item in Files to copy a visibility prompt.";
     visibility_hint() "흐리게 표시된 파일이나 폴더를 오른쪽 클릭하거나 길게 누르면 표시 설정 프롬프트를 복사할 수 있습니다.", "Right-click or press and hold a dimmed file or folder to copy a visibility prompt.";
     dismiss_visibility_hint() "파일 표시 안내 닫기", "Dismiss file visibility hint";
+    show_tex_pdfs() "TeX 출력 PDF 자동 표시", "Automatically show TeX output PDFs";
+    tex_output_help(file: &str) "TeX 출력 PDF로 자동 표시됨\n근거 파일: {file}", "Automatically included as a TeX output PDF\nIdentified from {file}";
     inclusion_help(pattern: &str) ".nunjari.jsonc로 표시됨\n적용된 패턴: {pattern}", "Included by .nunjari.jsonc\nMatching pattern: {pattern}";
     visibility_file() "이 파일만", "This file";
     visibility_direct(folder: &str) "{folder} 바로 아래의 파일", "Files directly in {folder}";

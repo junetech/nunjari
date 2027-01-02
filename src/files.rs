@@ -23,6 +23,17 @@ pub static INCLUDED: Icon = Icon {
     view: 20.0,
     body: r#"<path d="M1 3.5H15L9.5 8.5V12L6.5 14V8.5Z" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"/><path fill="currentColor" fill-rule="evenodd" d="M18.25 13.2A4.25 4.25 0 1 1 9.75 13.2A4.25 4.25 0 1 1 18.25 13.2ZM13.3 10.4H14.7V12.5H16.8V13.9H14.7V16H13.3V13.9H11.2V12.5H13.3Z"/>"#,
 };
+/// The lowered E is part of the path so the mark does not depend on installed fonts.
+pub static TEX_OUTPUT: Icon = Icon {
+    name: "tex-output",
+    view: 20.0,
+    body: r#"<path fill="currentColor" d="M.35 4.15H7.82L7.96 6.69H7.23Q7.02 4.95 5.67 4.95H4.98V11.95Q4.98 12.59 5.88 12.59V13.35H1.83V12.59Q3.14 12.59 3.14 11.95V4.95H2.44Q1.1 4.95 .89 6.69H.16ZM6.04 7.67H12.27L12.44 10.07H11.78Q11.53 8.46 10.36 8.46H8.69V11.58H9.86Q10.71 11.58 10.74 10.44H11.4V13.52H10.74Q10.71 12.38 9.86 12.38H8.69V15.65H10.63Q11.98 15.65 12.26 14.01H12.95L12.64 16.45H6.04V15.73Q7.01 15.7 7.01 15.18V8.95Q7.01 8.39 6.04 8.38ZM11.35 4.15H15.34V4.87Q14.41 4.89 14.74 5.45L16.07 7.55L17.46 5.43Q17.84 4.91 16.91 4.87V4.15H19.88V4.87Q19.12 4.91 18.68 5.53L16.61 8.37L19.03 11.99Q19.38 12.55 19.98 12.61V13.35H16.04V12.61Q17.12 12.59 16.76 12.02L15.38 9.78L13.88 12.01Q13.52 12.53 14.49 12.61V13.35H11.98V12.61Q12.32 12.53 12.75 11.94L14.86 8.97L12.49 5.55Q12.1 4.94 11.35 4.87Z"/>"#,
+};
+
+pub fn filter_color(k: &Kit) -> rune::Color {
+    rune::Color::srgb(if k.dark { 0xffda55 } else { 0x7135c5 })
+}
+
 static FILTER_OFF: Icon = Icon {
     name: "filter-off",
     view: 16.0,
@@ -50,7 +61,7 @@ pub fn filter_button(folder: Option<&Folder>, k: &Kit) -> Option<El> {
         (&FILTER, language::filter_help())
     };
     let selected = k.selection();
-    let active = rune::Color::srgb(if k.dark { 0xffda55 } else { 0x7135c5 });
+    let active = filter_color(k);
     let button = IconButton::new(icon)
         .variant(IconButtonVariant::GhostMuted)
         .control_size(ControlSize::Regular)
