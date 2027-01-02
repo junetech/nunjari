@@ -818,3 +818,92 @@ fn server_finds_parent_pdf_for_a_child_source() {
     let sync = links.get(&pdf, &wake).unwrap().as_ref().unwrap();
     assert_eq!(sync.areas(&source, 31)[0].0, 0);
 }
+
+#[test]
+#[ignore = "needs a server"]
+fn server_finds_a_renamed_pdf_and_separate_auxiliary_file() {
+    use crate::synctex::discover::Search;
+    let server = Server::alone();
+    server.run(r#"mkdir -p '문서/sections' '문서/최종 파일' '문서/aux-data'
+        : > '문서/sections/child.tex'; : > '문서/main.tex'; : > '문서/최종 파일/report.pdf'
+        printf '%s\n' "\$out_dir = '최종 파일';" "\$aux_dir = 'aux-data';" 'system("touch marker");' > '문서/.latexmkrc'"#);
+    server.send("paper.synctex.gz", "문서/sample.gz");
+    server.run(r#"cd 문서 || exit 1
+        zcat sample.gz | sed 's|^Input:1:.*|Input:9999:./main.tex\nInput:1:./sections/child.tex|' | gzip > aux-data/report.synctex.gz"#);
+    let source = server.at("문서/sections/child.tex");
+    let pdf = server.at("문서/최종 파일/report.pdf");
+    let (tx, rx) = channel();
+    let wake: crate::app::Wake = Arc::new(move || tx.send(()).unwrap_or_default());
+    let mut links = Links::default();
+    let mut search = Search::start(
+        source.clone(),
+        31,
+        vec![server.at("문서")],
+        Vec::new(),
+        wake.clone(),
+    );
+    wait(&rx, "separate output directories");
+    assert_eq!(
+        search.poll(&mut links).unwrap().unwrap(),
+        std::slice::from_ref(&pdf)
+    );
+    let sync = links.get(&pdf, &wake).unwrap().as_ref().unwrap();
+    let (page, area) = sync.areas(&source, 31)[0];
+    let origin = sync
+        .origin(page, (area[0] + 1.0, area[1] + 1.0), Around::default())
+        .unwrap();
+    assert_eq!(origin.file, source);
+    server.run("test ! -e marker && test ! -e 문서/marker");
+}
+
+#[test]
+#[ignore = "needs a server"]
+fn server_offers_both_jobs_for_a_shared_source_but_skips_linked_folders() {
+    use crate::synctex::discover::Search;
+    let server = Server::alone();
+    server.run(
+        r#"mkdir -p project/.vscode project/out project/appendix project/build elsewhere
+        : > project/chapter.tex
+        : > project/out/body.pdf
+        : > project/appendix/extra.pdf
+        : > elsewhere/linked.pdf
+        ln -s ../elsewhere project/link
+        cat > project/.vscode/settings.json <<'JSON'
+        { "latex-workshop.latex.tools": [
+            { "args": ["-outdir=out","-jobname=body","-auxdir=build"] },
+            { "args": ["-outdir=appendix","-jobname=extra","-auxdir=build"] },
+            { "args": ["-outdir=link","-jobname=linked","-auxdir=build"] },
+        ] }
+JSON"#,
+    );
+    server.send("paper.synctex.gz", "project/test.gz");
+    server.run(
+        r#"cd project || exit 1
+        zcat test.gz | sed 's|^Input:1:.*|Input:1:./chapter.tex|' | gzip > build/body.synctex.gz
+        cp build/body.synctex.gz build/extra.synctex.gz
+        cp build/body.synctex.gz build/linked.synctex.gz"#,
+    );
+    let source = server.at("project/chapter.tex");
+    let appendix = server.at("project/appendix/extra.pdf");
+    let (tx, rx) = channel();
+    let wake: crate::app::Wake = Arc::new(move || tx.send(()).unwrap_or_default());
+    let mut links = Links::default();
+    let mut search = Search::start(
+        source.clone(),
+        31,
+        vec![server.at("project")],
+        Vec::new(),
+        wake.clone(),
+    );
+    wait(&rx, "two jobs");
+    assert_eq!(
+        search.poll(&mut links).unwrap().unwrap(),
+        [appendix.clone(), server.at("project/out/body.pdf")]
+    );
+    links.choose(&appendix);
+    if links.get(&appendix, &wake).is_none() {
+        wait(&rx, "selected job")
+    }
+    let sync = links.get(&appendix, &wake).unwrap().as_ref().unwrap();
+    assert_eq!(sync.areas(&source, 31)[0].0, 0);
+}

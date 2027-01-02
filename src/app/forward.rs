@@ -199,6 +199,135 @@ mod tests {
         s.go_to_page(s.here().shown().unwrap().id, 31, tx);
     }
 
+    fn copy_output(dir: &TempDir, folder: &str, name: &str) {
+        fs::create_dir_all(dir.0.join(folder)).unwrap();
+        fs::create_dir_all(dir.0.join("aux-data")).unwrap();
+        fs::copy(
+            dir.0.join("main.pdf"),
+            dir.0.join(folder).join(format!("{name}.pdf")),
+        )
+        .unwrap();
+        fs::copy(
+            dir.0.join("main.synctex.gz"),
+            dir.0.join("aux-data").join(format!("{name}.synctex.gz")),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn separate_output_and_aux_folders_work_even_when_the_pdf_is_open() {
+        for open in [false, true] {
+            let dir = TempDir::new("aux-directory");
+            let source = project(&dir);
+            copy_output(&dir, "output files", "별도 원고");
+            fs::remove_file(dir.0.join("main.pdf")).unwrap();
+            fs::write(
+                dir.0.join(".latexmkrc"),
+                "$out_dir = 'output files';\n$aux_dir = 'aux-data';\n",
+            )
+            .unwrap();
+            let pdf = Location::Local(dir.0.join("output files/별도 원고.pdf"));
+            let mut files = Vec::new();
+            if open {
+                files.push(pdf.clone())
+            }
+            files.push(source.clone());
+            let (mut rt, rx) = begin(&dir.0.join("session.json"), files);
+            until(&mut rt, &rx, loaded);
+            rt.update(jump);
+            until(&mut rt, &rx, |s| s.jump.is_none() && loaded(s));
+            assert_eq!(rt.state.notice, None);
+            assert_eq!(rt.state.here().shown().unwrap().path, pdf);
+            assert_eq!(
+                rt.state.tabs().count(),
+                2,
+                "reuse the open PDF even with mixed separators"
+            );
+            assert!(rt.state.pdf().unwrap().is_marked(0));
+
+            // After a rebuild, read the map again from the same auxiliary directory.
+            rt.state.links.invalidate(&pdf);
+            let from = rt.state.tabs().find(|t| t.path.same(&source)).unwrap().id;
+            rt.update(|s, tx| {
+                let (half, i) = s.find_tab(|t| t.id == from).unwrap();
+                s.activate(half, i, tx);
+                s.go_to_page(from, 31, tx);
+            });
+            until(&mut rt, &rx, |s| s.jump.is_none() && loaded(s));
+            assert_eq!(rt.state.notice, None);
+            assert!(rt.state.pdf().unwrap().is_marked(0));
+        }
+    }
+
+    #[test]
+    fn a_build_hint_cannot_override_the_synctex_path_or_line() {
+        let dir = TempDir::new("wrong-build");
+        let source = project(&dir);
+        copy_output(&dir, "output", "wrong");
+        fs::remove_file(dir.0.join("main.pdf")).unwrap();
+        fs::write(
+            dir.0.join("latexmkrc"),
+            "$out_dir = 'output';\n$aux_dir = 'aux-data';\n",
+        )
+        .unwrap();
+        for (input, expected) in [
+            ("other/abstract.tex", language::no_pdf()),
+            ("sections/abstract.tex", language::no_place_in_pdf()),
+        ] {
+            let mut data = GzEncoder::new(
+                fs::File::create(dir.0.join("aux-data/wrong.synctex.gz")).unwrap(),
+                Compression::fast(),
+            );
+            let line = if input.starts_with("other") { 32 } else { 2 };
+            write!(
+                data,
+                "SyncTeX Version:1\nInput:2:./main.tex\nInput:1:./{input}\nContent:\n{{1\n\
+                (1,{line}:0,1000000:800000,100000,0\nx1,{line}:800000,1000000\n)\n}}\n"
+            )
+            .unwrap();
+            data.finish().unwrap();
+            let (rt, notice) =
+                jump_with(&dir, vec![Location::Local(dir.0.clone()), source.clone()]);
+            assert_eq!(notice.as_deref(), Some(expected), "{input}");
+            assert_eq!(names(&rt.state), ["abstract.tex"]);
+        }
+    }
+
+    #[test]
+    fn select_a_job_with_separate_synctex_data_for_a_shared_chapter() {
+        let dir = TempDir::new("shared-chapter");
+        let source = project(&dir);
+        copy_output(&dir, "out", "body");
+        copy_output(&dir, "부록", "appendix");
+        copy_output(&dir, "부록", "unrelated");
+        fs::remove_file(dir.0.join("main.pdf")).unwrap();
+        fs::create_dir(dir.0.join(".vscode")).unwrap();
+        fs::write(
+            dir.0.join(".vscode/settings.json"),
+            r#"{
+            "latex-workshop.latex.tools": [
+                {"args":["-output-directory=out","-auxdir=aux-data","-jobname=body"]},
+                {"args":["-outdir=부록","-auxdir=aux-data","-jobname=appendix"]},
+            ],
+        }"#,
+        )
+        .unwrap();
+        let (mut rt, rx) = begin(&dir.0.join("session.json"), vec![source]);
+        until(&mut rt, &rx, loaded);
+        rt.update(jump);
+        until(&mut rt, &rx, |s| s.jump.is_none());
+        let Some(Panel::Pdfs(pdfs)) = &rt.state.panel else {
+            panic!("{:?}", rt.state.notice)
+        };
+        assert_eq!(pdfs.paths.len(), 2);
+        type_text(&mut rt, "appendix");
+        press(&mut rt, Key::Enter);
+        until(&mut rt, &rx, |s| s.jump.is_none() && loaded(s));
+        assert_eq!(rt.state.notice, None);
+        assert_eq!(rt.state.here().shown().unwrap().path.name(), "appendix.pdf");
+        assert!(rt.state.pdf().unwrap().is_marked(0));
+    }
+
     #[test]
     fn find_parent_pdf_by_source_and_line_then_reuse_open_match() {
         let dir = TempDir::new("forward");
