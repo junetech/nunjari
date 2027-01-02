@@ -1,43 +1,42 @@
 # Nunjari에서 쓰는 Rune 포크
 
-Nunjari는 [Rune 원본](https://github.com/anomalyco/rune)의 `dev`를 수정한
+눈자리는 [Rune 원본](https://github.com/anomalyco/rune)의 `dev`에 패치를 적용한
 [포크](https://github.com/junetech/rune)를 씁니다. 빌드할 때는
-[Cargo.toml](../Cargo.toml)의 `rev`에 지정한 커밋을 가져옵니다. 작업
-브랜치가 바뀌어도 이전 버전을 빌드할 수 있도록 해당 커밋에 보존 태그를
-붙입니다.
-[눈자리 0.2.0](https://github.com/junetech/nunjari/releases/tag/v0.2.0)은 아래의
-`d84548ad4`를 사용합니다.
+[Cargo.toml](../Cargo.toml)의 `rev`에 지정한 커밋을 가져옵니다. 브랜치가
+바뀌어도 같은 커밋을 받을 수 있도록 보존 태그를 붙입니다.
+
+[눈자리 0.2.0](https://github.com/junetech/nunjari/releases/tag/v0.2.0)은
+포크의 [`d84548ad4`][rune-020]를 사용합니다.
+
+[rune-020]: https://github.com/junetech/rune/commit/d84548ad482ad7c64f844f310b52c14335ebab7a
 
 ## 현재 기준
 
 | 구분 | 커밋 또는 태그 |
 | --- | --- |
-| 원본 기준 커밋 | [`0c0db417a7116d16287d5206efd3328509090cb4`](https://github.com/anomalyco/rune/commit/0c0db417a7116d16287d5206efd3328509090cb4) |
-| Nunjari에서 사용하는 커밋 | [`d84548ad482ad7c64f844f310b52c14335ebab7a`](https://github.com/junetech/rune/commit/d84548ad482ad7c64f844f310b52c14335ebab7a) |
-| 포크의 브랜치 | `integration/markdown-compatibility` |
-| 보존 태그 | [`nunjari-d84548ad4`](https://github.com/junetech/rune/tree/nunjari-d84548ad4) |
-| 이전 보존 태그 | [`nunjari-47f7bc9e4`](https://github.com/junetech/rune/tree/nunjari-47f7bc9e4), [`nunjari-6a0f40005`](https://github.com/junetech/rune/tree/nunjari-6a0f40005), [`nunjari-b80d674ef`](https://github.com/junetech/rune/tree/nunjari-b80d674ef), [`nunjari-0b0737ab1`](https://github.com/junetech/rune/tree/nunjari-0b0737ab1), [`nunjari-fc4f42d7c`](https://github.com/junetech/rune/tree/nunjari-fc4f42d7c), [`nunjari-314f9991f`](https://github.com/junetech/rune/tree/nunjari-314f9991f), [`nunjari-206b7f8c2`](https://github.com/junetech/rune/tree/nunjari-206b7f8c2) |
+| 원본 기준 커밋 | [`8e0022458432663a0f04b7b6bca084da371b26b5`](https://github.com/anomalyco/rune/commit/8e0022458432663a0f04b7b6bca084da371b26b5) |
+| 눈자리에서 사용하는 커밋 | [`87274dec609c55c7056cf3f4d2fcb7826af1cc24`](https://github.com/junetech/rune/commit/87274dec609c55c7056cf3f4d2fcb7826af1cc24) |
+| 포크의 브랜치 | [`refresh/nunjari-8e0022458`](https://github.com/junetech/rune/tree/refresh/nunjari-8e0022458) |
+| 보존 태그 | [`nunjari-87274dec6`](https://github.com/junetech/rune/tree/nunjari-87274dec6) |
+| 이전 보존 태그 | [`nunjari-d84548ad4`](https://github.com/junetech/rune/tree/nunjari-d84548ad4), [`nunjari-47f7bc9e4`](https://github.com/junetech/rune/tree/nunjari-47f7bc9e4), [`nunjari-6a0f40005`](https://github.com/junetech/rune/tree/nunjari-6a0f40005), [`nunjari-b80d674ef`](https://github.com/junetech/rune/tree/nunjari-b80d674ef), [`nunjari-0b0737ab1`](https://github.com/junetech/rune/tree/nunjari-0b0737ab1), [`nunjari-fc4f42d7c`](https://github.com/junetech/rune/tree/nunjari-fc4f42d7c), [`nunjari-314f9991f`](https://github.com/junetech/rune/tree/nunjari-314f9991f), [`nunjari-206b7f8c2`](https://github.com/junetech/rune/tree/nunjari-206b7f8c2) |
 
 ## 포크에 남겨 둔 변경
 
-원본에 다음 변경을 순서대로 적용했습니다.
+원본에 다음 패치 11개를 순서대로 적용했습니다.
 
 | 커밋 | 변경한 이유 | 원본으로 대체하기 전에 확인할 사항 |
 | --- | --- | --- |
-| [`1d7cd954a`](https://github.com/junetech/rune/commit/1d7cd954a025cbfcb0e53a53b5a521195b89ad9c) | Windows에서 수식 이미지를 CPU 메모리에도 보관해 [반복 요청](https://github.com/anomalyco/rune/issues/12023)을 막습니다. | 서로 다른 수식이 20개인 Markdown 문서와 250개인 문서를 각각 엽니다. 수식을 모두 표시한 뒤 이미지 요청이 멈추고 화면에 빈칸이 없는지 확인합니다. |
-| [`17babedb7`](https://github.com/junetech/rune/commit/17babedb7d7f5e33431e9083a15bdd9acf4a6a73) | Windows 보조 창이 받은 닫기 요청을 앱 창에 전달합니다. | 최소화한 창을 다른 프로그램에서 닫았을 때 앱이 종료되고 다시 열면 탭과 읽던 위치가 복원되는지 확인합니다. |
-| [`fc4f42d7c`](https://github.com/junetech/rune/commit/fc4f42d7c53a08f51d609e6325749438389eb9cd) | Markdown 표의 열 너비를 계산할 때 줄 나눔 기준을 적용하는지 확인합니다. 테스트만 추가했습니다. | 원본에서도 표의 열 너비를 테스트하면 이 커밋을 뺍니다. |
-| [`0b0737ab1`](https://github.com/junetech/rune/commit/0b0737ab1cd52c5a7fcde6d9dc4f9b4e104b08be) | 문서 구조를 유지하면서 HTML 주석을 숨기고 취소선과 번호 목록을 처리합니다. | 아래 첫 세 옵션의 동작과 참조 복사의 줄 번호를 확인합니다. |
-| [`b80d674ef`](https://github.com/junetech/rune/commit/b80d674efd92ffa5fd0eea08bdaac3aa8bdf43d4) | 문서를 파싱할 때 각주 번호와 복귀 링크를 연결합니다. | 같은 각주를 여러 번 참조해도 각 링크가 올바른 위치로 돌아가는지 확인합니다. 코드나 표로 끝나는 각주와 작성 중인 표도 검사합니다. |
-| [`6a0f40005`](https://github.com/junetech/rune/commit/6a0f400056593edb12737eff4c256d723d1c74bb) | 문서를 블록으로 나눈 뒤 HTML 이미지를 처리해 앞뒤의 글과 원문 위치를 보존합니다. | 테마를 바꾸며 `<picture>`의 이미지가 바뀌는지 확인합니다. 인용문, 목록, 각주, 접이식 구역에서 이미지 뒤의 글과 참조 복사의 줄 번호도 확인합니다. |
-| [`47f7bc9e4`](https://github.com/junetech/rune/commit/47f7bc9e454aee289c41f1ad80254dcbd00020b8) | Rune이 파싱한 접이식 구역의 번호, 위치, 제목과 원문 범위를 눈자리에서 읽을 수 있게 합니다. | 문서의 구역 순서를 바꿔도 접힘 상태가 유지되는지, 각주에서 돌아올 때 참조를 가린 구역만 펼쳐지는지 확인합니다. |
-| [`f4a773b25`](https://github.com/junetech/rune/commit/f4a773b25736901a746832beaa1df04b64de09f5) | 인용문이나 각주 바로 다음 줄의 번호 목록을 밖에 표시합니다. 들여 쓴 코드나 HTML 태그 하나만 있는 줄에서 표를 끝냅니다. | `> 가` 다음 줄에 `2. 나`를 쓰면 목록이 인용문 밖에 보이는지 확인합니다. 이름이 같은 각주를 두 번 쓴 뒤의 목록, 표 바로 뒤의 이미지와 코드도 확인합니다. |
-| [`d46668a55`](https://github.com/junetech/rune/commit/d46668a550ffa611a19e2897d11a1f04a41290ff) | 항목 사이에 빈 줄이 없는 목록과 각주에서도 블록 수식을 표시합니다. | 목록 항목의 주석 뒤와 각주의 글 다음 줄에 `$$`로 여러 줄 수식을 쓰고 수식으로 보이는지 확인합니다. |
-| [`c15f262d1`](https://github.com/junetech/rune/commit/c15f262d15685c9a6778a13f5a95f7af330299ab) | `<name@example.org>` 같은 메일 자동 링크의 주소에 `mailto:`를 붙입니다. | 메일 링크를 누르면 파일 탭 대신 확인 창이 나타나는지 확인합니다. `?`나 `%`가 있는 주소도 확인합니다. |
-| [`203b041d9`](https://github.com/junetech/rune/commit/203b041d9bbda5ca2292ea405e4ddd9163df6769) | 표의 칸에 있는 `<details>`와 `<summary>`를 접이식 구역으로 처리하지 않습니다. | 태그 앞뒤의 글이 모두 보이는지, 표 밖의 구역을 접고 펼 수 있는지 확인합니다. 참조 복사의 줄 번호도 확인합니다. |
-
-마지막 네 커밋은 포크의 PR 세 개로 차례로 병합했습니다. 현재 사용하는
-`d84548ad4`는 세 번째 PR의 병합 커밋입니다.
+| [`37a83773e`](https://github.com/junetech/rune/commit/37a83773e97bbd63359c10bb0c319d18a7c23811) | Windows에서 수식 이미지를 CPU 메모리에도 보관해 [반복 요청](https://github.com/anomalyco/rune/issues/12023)을 막습니다. | 서로 다른 수식이 20개인 Markdown 문서와 250개인 문서를 각각 엽니다. 수식을 모두 표시한 뒤 이미지 요청이 멈추고 화면에 빈칸이 없는지 확인합니다. |
+| [`60012a025`](https://github.com/junetech/rune/commit/60012a0257f661ced6e61be6ae95bd7d7cf2fea5) | Windows 보조 창이 받은 닫기 요청을 앱 창에 전달합니다. | 최소화한 창을 다른 프로그램에서 닫았을 때 앱이 종료되고 다시 열면 탭과 읽던 위치가 복원되는지 확인합니다. |
+| [`146e29a4f`](https://github.com/junetech/rune/commit/146e29a4f8007ea2c56e36b89d08f3bf4a420f97) | Markdown 표의 열 너비를 계산할 때 줄 나눔 기준을 적용하는지 확인합니다. 테스트만 추가했습니다. | 원본에서도 표의 열 너비를 테스트하면 이 커밋을 뺍니다. |
+| [`3fa428131`](https://github.com/junetech/rune/commit/3fa4281315a7befcbd24d1a74ca6025c2f0d9ac6) | 문서 구조를 유지하면서 HTML 주석을 숨기고 취소선과 번호 목록을 처리합니다. | 아래 첫 세 옵션의 동작과 참조 복사의 줄 번호를 확인합니다. |
+| [`225181819`](https://github.com/junetech/rune/commit/22518181998e903c918cd0b340e690dbd0524d7e) | 문서를 파싱할 때 각주 번호와 복귀 링크를 연결합니다. | 같은 각주를 여러 번 참조해도 각 링크가 올바른 위치로 돌아가는지 확인합니다. 코드나 표로 끝나는 각주와 작성 중인 표도 검사합니다. |
+| [`a6d8cc27b`](https://github.com/junetech/rune/commit/a6d8cc27b08797e0f12b3a1257cb9c7c5e6b808a) | 문서를 블록으로 나눈 뒤 HTML 이미지를 처리해 앞뒤의 글과 원문 위치를 보존합니다. | 테마를 바꾸며 `<picture>`의 이미지가 바뀌는지 확인합니다. 인용문, 목록, 각주, 접이식 구역에서 이미지 뒤의 글과 참조 복사의 줄 번호도 확인합니다. |
+| [`42cff07ef`](https://github.com/junetech/rune/commit/42cff07ef5c43ac06f9cedc207105268878c16d5) | Rune이 파싱한 접이식 구역의 번호, 위치, 제목과 원문 범위를 눈자리에서 읽을 수 있게 합니다. | 문서의 구역 순서를 바꿔도 접힘 상태가 유지되는지, 각주에서 돌아올 때 참조를 가린 구역만 펼쳐지는지 확인합니다. |
+| [`e390222ce`](https://github.com/junetech/rune/commit/e390222ce036178eede1839ade13ed1d796e5769) | 인용문이나 각주 바로 다음 줄의 번호 목록을 밖에 표시합니다. 들여 쓴 코드나 HTML 태그 하나만 있는 줄에서 표를 끝냅니다. | `> 가` 다음 줄에 `2. 나`를 쓰면 목록이 인용문 밖에 보이는지 확인합니다. 이름이 같은 각주를 두 번 쓴 뒤의 목록, 표 바로 뒤의 이미지와 코드도 확인합니다. |
+| [`f5795764c`](https://github.com/junetech/rune/commit/f5795764c82070e7277205d77347860aad797ecb) | 항목 사이에 빈 줄이 없는 목록과 각주에서도 블록 수식을 표시합니다. | 목록 항목의 주석 뒤와 각주의 글 다음 줄에 `$$`로 여러 줄 수식을 쓰고 수식으로 보이는지 확인합니다. |
+| [`3fc0328ee`](https://github.com/junetech/rune/commit/3fc0328ee4791577856082f0c42ec72b6275c4c4) | `<name@example.org>` 같은 메일 자동 링크의 주소에 `mailto:`를 붙입니다. | 메일 링크를 누르면 파일 탭 대신 확인 창이 나타나는지 확인합니다. `?`나 `%`가 있는 주소도 확인합니다. |
+| [`87274dec6`](https://github.com/junetech/rune/commit/87274dec609c55c7056cf3f4d2fcb7826af1cc24) | 표의 칸에 있는 `<details>`와 `<summary>`를 접이식 구역으로 처리하지 않습니다. | 태그 앞뒤의 글이 모두 보이는지, 표 밖의 구역을 접고 펼 수 있는지 확인합니다. 참조 복사의 줄 번호도 확인합니다. |
 
 ### Markdown 옵션
 
@@ -147,6 +146,9 @@ Rune은 `Markdown::images`에 등록한 함수에 `<img>`의 `src`를 넘깁니�
 
 ## 원본에서 가져온 변경
 
+- [PR #13701](https://github.com/anomalyco/rune/pull/13701)부터 큰 JPEG를
+  작게 표시할 때 가로와 세로를 각각 1/2, 1/4, 1/8로 줄여 디코딩할 수
+  있습니다. 눈자리는 창에 맞춘 크기를 Rune에 전달합니다.
 - [PR #12861](https://github.com/anomalyco/rune/pull/12861)부터 diff에서
   포인터를 반대쪽으로 옮겨도 처음 누른 쪽의 선택이 유지됩니다. 이 변경이 이전
   포크의 `6ca048873`을 대체합니다. 단, 반대쪽으로 여러 줄을 드래그할 때
@@ -204,6 +206,27 @@ cargo tree --locked -e normal --target x86_64-pc-windows-msvc `
 ```
 
 ## 포크와 원본의 테스트 결과
+
+### 원본 `8e0022458`로 갱신한 직후
+
+2027-01-02에 원본 `8e0022458`에 기존 패치 11개를 적용했습니다. 이 포크를
+사용해 Windows 11 x64에서 눈자리의 디버그 테스트와 릴리스 테스트를
+실행했습니다. 각각 415개가 통과했고 32개는 제외했습니다.
+
+Rune의 스크롤 선택 테스트 402개와 그리기 캐시 테스트 9개가 통과했습니다.
+다음은 실패한 테스트를 같은 기준의 원본과 대조한 결과입니다.
+
+- 표에서 줄이 바뀌는 도중에 값을 추가하면 원본과 포크 모두 `tick = 5`에서
+  두 글자의 세로 좌표가 12.5와 12.0으로 달랐습니다.
+- `wm_windowposchanged_and_create_guard_null_lparam`은 원본과 포크 모두
+  단독 실행 중에 접근 위반으로 종료됐습니다.
+- 메시지 전용 창의 활성화 요청을 거절하는지 원본과 포크에서 번갈아
+  확인했습니다. 한 PC에서는 각각 30회 모두 활성화에 성공했다고 보고해
+  테스트가 실패했습니다. 다른 PC에서는 원본이 10회 중 9회, 포크가 10회
+  모두 같은 이유로 실패했습니다.
+- GPU 준비 단계에서 유효성 검사 오류를 처리하는 테스트 두 개는 원본과
+  포크에서 같은 이유로 실패했습니다. 하나는 오류가 발생해도 종료 상태로
+  바뀌지 않았고, 다른 하나는 상태 변경을 기다리다 제한 시간을 넘겼습니다.
 
 ### 표, 블록 수식, 메일 링크 처리 추가 전후
 
@@ -304,7 +327,7 @@ GFM과 확장 문법 예제 702개(LF와 CRLF), 두 저장소의 Markdown 파일
 `streamed_value_appended_during_a_wrap_keeps_the_prefix_on_its_arc`만
 실패했습니다. 새로 추가한 테스트 18개는 모두 통과했습니다.
 
-### 원본 갱신 직후
+### 원본 `0c0db417a`로 갱신한 직후
 
 2026-12-30에 Windows 11 x64에서 포크 `fc4f42d7c`를 테스트했습니다. 실패한
 테스트는 같은 PC에서 원본 `0c0db417a`로 다시 실행하거나 원본 저장소의
@@ -350,9 +373,9 @@ GFM과 확장 문법 예제 702개(LF와 CRLF), 두 저장소의 Markdown 파일
    ```powershell
    git fetch upstream dev:refs/remotes/upstream/dev
    git fetch origin dev:refs/remotes/origin/dev nunjari:refs/remotes/origin/nunjari
-   git fetch origin tag nunjari-d84548ad4
-   git log --oneline 0c0db417a..upstream/dev
-   git log --reverse --oneline 0c0db417a..nunjari-d84548ad4
+   git fetch origin tag nunjari-87274dec6
+   git log --oneline 8e0022458..upstream/dev
+   git log --reverse --oneline 8e0022458..nunjari-87274dec6
    ```
 
 2. `upstream/dev`에서 임시 브랜치를 만듭니다. 원본에서 해결된 변경은 위 표의
@@ -368,7 +391,7 @@ GFM과 확장 문법 예제 702개(LF와 CRLF), 두 저장소의 Markdown 파일
    cargo test --locked -p rune-el --lib text_spec::storage
    cargo test --locked -p rune-kit-core --features syntax,markdown,mermaid,math --lib -- `
      markdown::dialect_tests markdown::footnote_links_tests markdown::html_images_tests `
-     markdown::details_sections_tests markdown::html_as_text_tests markdown::links_tests `
+     markdown::details_sections_tests markdown::html_as_text_tests markdown::links::tests `
      markdown::parser::math
    cargo test --locked -p rune-markdown
    cargo test --locked -p rune-kit-core --features math,code-editor --lib -- `
@@ -382,14 +405,17 @@ GFM과 확장 문법 예제 702개(LF와 CRLF), 두 저장소의 Markdown 파일
    cargo test --locked -p rune-window --features windows --lib -- win32:: --test-threads=1
    ```
 
-4. 검증한 커밋에 보존 태그를 붙이고 포크에 먼저 푸시합니다. 태그 이름은
-   `nunjari-` 뒤에 커밋 해시의 앞 아홉 자를 붙입니다. 이미 푸시한 태그는
-   옮기거나 지우지 않습니다. 두 저장소의 `dev`에는 강제 푸시하지 않습니다.
+4. 검증한 커밋에 보존 태그를 붙이고 작업 브랜치와 함께 포크에 먼저
+   푸시합니다. 태그 이름은 `nunjari-`로 시작하고 커밋 해시의 앞 아홉 자로
+   끝납니다. 원격 브랜치와 태그의 `^{}` 줄이 모두 검증한 커밋을 가리키는지
+   확인합니다. 이미 푸시한 태그는 옮기거나 지우지 않습니다. 두 저장소의
+   `dev`에는 강제 푸시하지 않습니다.
 
    ```powershell
    $tag = "nunjari-$(git rev-parse --short=9 HEAD)"
    git tag -a $tag -m "Preserve the Rune revision for Nunjari"
-   git push origin "refs/tags/$tag"
+   git push --atomic origin HEAD "refs/tags/$tag"
+   git ls-remote origin "refs/heads/$(git branch --show-current)" "refs/tags/$tag^{}"
    ```
 
 ### Nunjari 저장소
