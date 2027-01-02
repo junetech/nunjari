@@ -225,6 +225,47 @@ fn touch_a_hidden_folder_to_create_a_rule_in_the_repository_root() {
     assert!(!root.join(".nunjari.jsonc").exists());
 }
 
+#[test]
+fn toggle_tex_outputs_in_the_tree_and_finder() {
+    let dir = TempDir::new("tex view");
+    let root = dir.0.join("repo");
+    std::fs::create_dir(&root).unwrap();
+    project(&root);
+    std::fs::write(root.join(".latexmkrc"), "$out_dir = 'build';").unwrap();
+    std::fs::write(root.join("build/main.pdf"), "").unwrap();
+    let rules = r#"{"fileScanInclusions":["build/paper.pdf"]}"#;
+    std::fs::write(root.join(".nunjari.jsonc"), rules).unwrap();
+    let store = dir.0.join("session.json");
+    let (mut rt, rx) = begin(&store, vec![Location::Local(root.clone())]);
+    let ready = |s: &App| s.folder().is_some_and(|f| f.is_git() && !f.is_busy());
+    until(&mut rt, &rx, ready);
+    rt.click_by_role("button", "build");
+    rt.frame(0.1);
+    for on in [true, false, true] {
+        if rt.state.settings.show_tex_output_pdfs != on {
+            choose_look(&mut rt, TEX_PDFS);
+        }
+        until(&mut rt, &rx, ready);
+        assert_eq!(has(&rt, "build/main.pdf"), on);
+        assert!(has(&rt, "build/paper.pdf"));
+        let folder = rt.state.folder().unwrap();
+        assert_eq!(
+            folder.tex_output("build/main.pdf"),
+            on.then_some(".latexmkrc")
+        );
+        assert_eq!(folder.inclusion("build/paper.pdf"), Some("build/paper.pdf"));
+        press(&mut rt, Key::Command('p'));
+        type_text(&mut rt, "main.pdf");
+        until(&mut rt, &rx, ready);
+        assert_eq!(found(&rt, "build/main.pdf"), on);
+        press(&mut rt, Key::Escape);
+    }
+    assert_eq!(
+        std::fs::read_to_string(root.join(".nunjari.jsonc")).unwrap(),
+        rules
+    );
+}
+
 fn is_git(s: &App) -> bool {
     s.folder().is_some_and(Folder::is_git)
 }
