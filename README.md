@@ -227,6 +227,8 @@ A filled funnel above the file tree and in `Ctrl+P` means the filter is on. Clic
   <img alt="The build folder is hidden by default. Turning off the filter shows paper.aux, paper.log, and paper.pdf. With a .nunjari.jsonc rule, only paper.pdf appears in build." src="assets/screenshots/file-visibility-light.png">
 </picture>
 
+In TeX projects, a gold or purple **TeX** mark identifies [output PDFs that Nunjari shows automatically](docs/file-visibility.md#tex-output-pdfs). Turn this off in **View → Automatically show TeX output PDFs**.
+
 To keep specific files visible, add patterns to `.nunjari.jsonc` at the repository root. See [File visibility](docs/file-visibility.md) for examples.
 
 Right-click or press and hold a dimmed item in **Files**, then choose **Copy Visibility Prompt**. For example, select **This file** for `build/paper.pdf` to keep just that PDF visible. Paste the request into your AI agent's chat and send it. [See the menu and scope options](docs/file-visibility.md#copy-a-request-from-the-file-tree).

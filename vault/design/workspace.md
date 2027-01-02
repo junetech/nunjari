@@ -299,7 +299,8 @@ Rune이 기본으로 따르는 유니코드 줄바꿈
 
 ### 11-3. 설정 파일
 
-언어, 테마, 글꼴, 줄바꿈, 글꼴 크기, diff 보기 방식과 파일 표시 안내 여부를
+언어, 테마, 글꼴, 줄바꿈, 글꼴 크기, diff 보기 방식, TeX 출력 PDF 자동 표시
+여부와 파일 표시 안내 여부를
 `~/.config/nunjari/settings.json`에 저장합니다.
 환경 변수 `XDG_CONFIG_HOME`에 절대 경로가 있으면 `~/.config` 대신 그 폴더를
 사용합니다. 탭과 보던 위치는 이 PC에서만 의미가 있으므로
@@ -315,6 +316,7 @@ Rune이 기본으로 따르는 유니코드 줄바꿈
   "wordWrap": true,
   "koreanLineBreak": "letter",
   "splitDiff": false,
+  "showTexOutputPdfs": true,
   "showVisibilityHint": true,
   "document": { "now": 10.5, "default": 10.5 },
   "code": { "now": 9, "default": 9 }

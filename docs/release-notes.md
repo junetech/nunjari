@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Added
+
+- Nunjari can now find [TeX output PDFs](file-visibility.md#tex-output-pdfs)
+  that Git ignores and show them in the file tree and `Ctrl+P`. Hover over
+  the **TeX** mark to see why a PDF appears. You can turn this off in **View**.
+
 ### Changed
 
 - When you `Ctrl`-click a line in a TeX file, Nunjari now checks project
