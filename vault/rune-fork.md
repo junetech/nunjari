@@ -432,11 +432,12 @@ GFM과 확장 문법 예제 702개(LF와 CRLF), 두 저장소의 Markdown 파일
    cargo test --release --locked
    ```
 
-3. 위 표의 동작과 [저전력 목표](nunjari-plan.md#3-저전력-목표)를 확인합니다.
+3. 위 표의 동작과 [저전력 목표](measurements.md#저전력-목표)를 확인합니다.
    문제가 있으면 기존 커밋을 유지합니다.
 4. 검증을 마치면 포크의 `nunjari`를 새 커밋으로 옮깁니다. 이력이 갈라졌다면
    처음 확인한 원격 커밋과 현재 원격 커밋이 같은지 확인하고 그 해시를
    `--force-with-lease`에 명시합니다. 다른 사람이 추가한 커밋이 있으면 먼저
    내용을 검토합니다.
-5. 이 문서의 기준 커밋, 보존 태그, 변경 목록과 계획서의 TODO를 갱신합니다.
-   `Cargo.toml`, `Cargo.lock`, `THIRD-PARTY-NOTICES.txt`를 함께 커밋합니다.
+5. 이 문서의 기준 커밋, 보존 태그, 변경 목록과
+   [계획서의 TODO](nunjari-plan.md#todo)를 갱신합니다. `Cargo.toml`,
+   `Cargo.lock`, `THIRD-PARTY-NOTICES.txt`를 함께 커밋합니다.

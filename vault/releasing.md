@@ -2,7 +2,12 @@
 
 **버전을 올리는 PR에서 사용자 문서와 스크린샷을 완성합니다.** 그래야
 릴리스 태그로 소스를 열어도 해당 버전의 사용법을 읽을 수 있습니다.
-빌드와 전력 측정, 공개 다운로드 검증 결과는 게시 후에 기록합니다.
+게시 후 [릴리스 검증 기록](release-history.md)에 빌드와 전력 측정, 공개 다운로드
+검증 결과를 남깁니다.
+
+Windows x64용 `nunj.exe`를 GitHub Releases에서 배포합니다. 별도 설치
+프로그램이나 앱 자체의 자동 업데이트 기능은 없습니다.
+[WinGet 등록](nunjari-plan.md#winget-등록-계획)은 계획 단계입니다.
 
 아래 명령은 저장소 루트에서 PowerShell 7로 실행합니다.
 [개발 절차](../AGENTS.md#개발-절차)에 따라 관리자도 버전 변경은 PR로
@@ -113,9 +118,11 @@ git diff --stat v0.2.0..origin/main
   버전으로 README와 사용 설명서의 스크린샷을 모두 다시 찍습니다. 두 테마의
   문구, 선택 범위와 메뉴가 설명과 맞는지 확인하고 바뀐 그림을 교체합니다.
   픽셀이 같으면 기존 파일을 유지합니다.
-- [ ] 루트와 하위 폴더의 `AGENTS.md`, [계획서](nunjari-plan.md),
-  [교훈](nunjari-lessons.md), [Rune 포크 기록](rune-fork.md)을 검토합니다.
-  과거 측정값은 당시 버전과 조건을 유지합니다.
+- [ ] 루트와 하위 폴더의 `AGENTS.md`,
+  [계획서와 기능별 설계](nunjari-plan.md#단계별-설계와-검증),
+  [측정 방법](measurements.md), [교훈](nunjari-lessons.md),
+  [Rune 포크 기록](rune-fork.md)을 검토합니다. 과거 측정값은 당시 버전과 조건을
+  유지합니다.
 - [ ] 한글과 영어 문구를 다듬고 문서의 링크, 제목 앵커와 이미지 경로를
   확인합니다. 이번 배포본의 측정값이나 해시를 미리 적지 않습니다.
 - [ ] 의존성이나 Rust 버전을 바꿨다면 [고지문 생성 방법](../tools/AGENTS.md)에
@@ -187,7 +194,7 @@ python tools/release.py build && python tools/release.py verify && python tools/
    다시 빌드하려면 `build --new`를 사용합니다. 후보가 여럿이면 `verify`와
    `status`에 `--candidate`로 폴더를 지정합니다.
 3. `verify`는 Windows x64 실행 파일 형식, VC 런타임 DLL 의존성, 서명 상태,
-   [파일 속성](nunjari-plan.md#16-1-버전과-실행-파일-확인), 로컬 경로와
+   [파일 속성](#버전과-실행-파일-확인), 로컬 경로와
    `--version` 출력을 검사합니다. 라이선스와 고지문은 줄바꿈을 제외하고
    해당 커밋의 원문과 일치해야 합니다. 실행 파일에 포함된 내용은
    `inputs/`의 파일과 바이트 단위로 일치해야 합니다. 성공하면 결과를
@@ -200,10 +207,39 @@ python tools/release.py build && python tools/release.py verify && python tools/
 빌드 도구가 없는 Windows x64 PC에서 `assets/nunj.exe` 하나로 로컬 문서를 열어
 봅니다. 실행 파일을 다른 폴더로 옮긴 뒤 설정과 탭이 복원되는지 확인합니다.
 
+### 버전과 실행 파일 확인
+
+앱의 버전과 Windows 파일 속성은 `Cargo.toml`의 `package.version`을
+따릅니다. 배포본은 링크 시간 최적화(LTO)를 켜고 C 런타임을 정적으로
+연결합니다. Cargo의 `trim-paths = "object"` 설정으로 빌드 PC의 소스 경로가
+실행 파일과 라이브러리에 남는 것을 줄입니다.
+
+| Windows 파일 속성 | 값 |
+| --- | --- |
+| 회사 이름(`CompanyName`) | JuneTech |
+| 제품 이름(`ProductName`), 파일 설명(`FileDescription`) | Nunjari |
+| 내부 이름(`InternalName`) | `nunj` |
+| 원래 파일 이름(`OriginalFilename`) | `nunj.exe` |
+| 저작권(`LegalCopyright`) | Copyright © 2026 JuneTech |
+| 파일 버전(`FileVersion`), 제품 버전(`ProductVersion`) | `package.version` |
+
+`nunj --version`은 창을 열지 않고 버전과 빌드에 사용한 커밋을 한 줄로 출력한
+뒤 종료합니다. 이미 실행 중인 앱의 탭과 설정은 그대로 둡니다. 빌드에 쓰는
+파일에 커밋하지 않은 변경이 있으면 커밋 뒤에 `-dirty`를 붙입니다. Git 정보를
+얻지 못하면 커밋을 생략합니다.
+
+PowerShell에서 버전 정보를 파일로 저장할 때는 다음 명령을 사용합니다.
+PowerShell 7.7.0에서 `nunj --version > version.txt`를 실행하면 빈 파일이
+생겼습니다.
+
+```powershell
+nunj --version | Set-Content version.txt
+```
+
 ## 5. 저전력 검증
 
 4절에서 만든 `assets/nunj.exe`를 저전력 검증용 PC에서 사용합니다. 빌드와
-다른 검사를 마친 뒤 [계획서 3절](nunjari-plan.md#소비-전력-측정)에 따라
+다른 검사를 마친 뒤 [측정 절차](measurements.md#소비-전력-측정)에 따라
 CPU 패키지 전력을 측정합니다. 창 표시와 최소화 구간에는
 `samples/paper.pdf`만 엽니다.
 
@@ -409,7 +445,7 @@ GitHub에서 본문을 따로 수정했으면 덮어쓰지 않고 중단합니�
    체크섬 파일의 값까지 비교합니다. 배포 파일을 수정할 때는 새 버전과
    새 태그를 사용합니다.
 3. [릴리스 노트](../docs/release-notes.md)에 공개한 릴리스의 링크를
-   추가합니다. [계획서 7절](nunjari-plan.md#7-확인한-내용과-남은-테스트)에
+   추가합니다. [릴리스 검증 기록](release-history.md)에
    최종 커밋, 실행 파일의 SHA-256, 전력 측정과 공개 다운로드 검증 결과를
    기록합니다. README에서 측정값을 인용하면 해당 버전의 기록으로 연결합니다.
 

@@ -8,8 +8,8 @@ either file to jump to the corresponding location in the other.
 - [turned.tex](turned.tex) includes a wide table printed sideways. The first
   paragraph is the [PDF reference example](../README.md#markdown-pdf--tex).
 - [korean.tex](korean.tex) contains Korean text and math.
-- [paper.tex](paper.tex) is the source of the PDF used in the
-  [idle power measurements](../vault/nunjari-plan.md#v020-유휴-전력).
+- [paper.tex](paper.tex) is the TeX source for [paper.pdf](paper.pdf), which we
+  used to [measure idle power](../vault/release-history.md#v020-유휴-전력).
 
 ## Fonts in the sample PDFs
 

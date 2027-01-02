@@ -54,9 +54,9 @@ Nunjari creates the reference locally. It doesn't send it to an AI service.
 
 Keep your documents open while you work. Nunjari does almost nothing when idle.
 
-> Less than 0.1 seconds of CPU time over three minutes with a PDF open, whether the window was visible or minimized.
+> With a PDF open, Nunjari used less than 0.1 seconds of CPU time in each three-minute test, whether the window was visible or minimized.
 >
-> [Measured with Nunjari 0.2.0](vault/nunjari-plan.md#v020-유휴-전력) on Windows 11, Intel Core i5-7200U.
+> [Nunjari 0.2.0 test results](vault/release-history.md#v020-유휴-전력) on a Windows 11 PC with an Intel Core i5-7200U.
 
 ### Work with your server
 
