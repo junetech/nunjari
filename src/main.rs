@@ -15,6 +15,7 @@ mod files;
 mod folder;
 mod fonts;
 mod image;
+mod jsonc;
 mod language;
 mod layout;
 mod look;
