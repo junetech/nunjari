@@ -75,6 +75,12 @@ to the rendered view.
   the selection. Double-click a word or triple-click a paragraph to select it.
 - With [SyncTeX](../samples/README.md), `Ctrl`-click the TeX source or the PDF
   to jump to the corresponding position in the other file.
+  If the PDF and its `.synctex.gz` file are in different folders, start from
+  the TeX source. If several PDFs match the line you clicked, choose one
+  from the list.
+- If Nunjari can't find a matching PDF in the open tabs, the source folder,
+  or its parent folders, it checks the `% !TEX root` directive, latexmk and
+  LaTeX Workshop settings, and TeX recorder files (`.fls`).
 - With focus on the PDF, `Esc` first clears a SyncTeX highlight, then a
   selection, then the search bar. Each press clears one of these.
 

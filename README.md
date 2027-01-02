@@ -71,7 +71,7 @@ Keep your documents open while you work. Nunjari does almost nothing when idle.
 - Check a web or email address before opening it from the preview. You can also copy the address or cancel.
 - Select and search for text in PDFs. When you rebuild a PDF, Nunjari reloads it and keeps your place.
 - `Ctrl`-click to jump between TeX and PDF with SyncTeX.
-  - Compile your TeX document with `-synctex=1`.
+  - Compile with `-synctex=1`. If the PDF and its `.synctex.gz` file are in different folders, [start from the TeX source](docs/keyboard-shortcuts.md#pdf-and-tex).
 
 ![Copy reference for a paragraph in a PDF beside its TeX source](assets/screenshots/copy-reference-pdf.png)
 

@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Changed
+
+- When you `Ctrl`-click a line in a TeX file, Nunjari now checks project
+  settings and build records to find the PDF, even if it has a different name
+  or is in another folder. This works locally and over SSH.
+
 ## [0.2.1](https://github.com/junetech/nunjari/releases/tag/v0.2.1)
 
 Nunjari 0.2.1 fixes missing pixels in PDF images and opens large JPEGs
