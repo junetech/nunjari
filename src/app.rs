@@ -106,6 +106,7 @@ const LANGUAGE: &str = "language ";
 const TEXT_FONT: &str = "text font";
 const CODE_FONT: &str = "code font";
 const WRAP: &str = "wrap";
+const TEX_PDFS: &str = "tex-pdfs";
 const COPY_VISIBILITY_PROMPT: &str = "copy file visibility prompt";
 const EDIT: &str = "edit settings";
 const ABOUT: &str = "about";
@@ -403,6 +404,11 @@ impl App {
         if new.line_break() != old.line_break() {
             other = true;
         }
+        if new.show_tex_output_pdfs != old.show_tex_output_pdfs
+            && let Some(folder) = &mut self.folder
+        {
+            folder.show_tex(new.show_tex_output_pdfs);
+        }
         if new.word_wrap != old.word_wrap {
             if let Some(changes) = self.changes_mut() {
                 changes.set_wrap(new.word_wrap);
@@ -466,6 +472,10 @@ impl App {
             false => menu,
         };
         menu.separator()
+            .item(
+                PopupItem::new(TEX_PDFS, language::show_tex_pdfs())
+                    .checked(self.settings.show_tex_output_pdfs),
+            )
             .item(PopupItem::new(
                 COPY_VISIBILITY_PROMPT,
                 language::copy_visibility_prompt(),
@@ -486,6 +496,9 @@ impl App {
                 self.panel = Some(Panel::Fonts(fonts));
             }
             WRAP => self.change_and_write(|s| s.word_wrap = !s.word_wrap, tx),
+            TEX_PDFS => {
+                self.change_and_write(|s| s.show_tex_output_pdfs = !s.show_tex_output_pdfs, tx)
+            }
             COPY_VISIBILITY_PROMPT => self.copy_visibility_prompt(String::new(), tx),
             EDIT => self.edit_settings(),
             ABOUT => self.panel = Some(Panel::About),
@@ -1202,7 +1215,11 @@ impl App {
         }
         self.visibility_menu = None;
         self.visibility_check = None;
-        self.folder = Some(Folder::open(path, wake));
+        self.folder = Some(Folder::with_tex(
+            path,
+            wake,
+            self.settings.show_tex_output_pdfs,
+        ));
         self.save();
     }
 
@@ -1392,6 +1409,9 @@ impl App {
             return Some(Err(language::no_place_in_pdf().to_owned()));
         }
         self.pdf_in(id)?.mark(areas, tx);
+        if let Some(folder) = &mut self.folder {
+            folder.mapped_pdf(source, &pdf);
+        }
         Some(Ok(()))
     }
 
@@ -1545,7 +1565,11 @@ impl App {
 
     fn restore(&mut self, session: Session) {
         if let (Some(path), Some(wake)) = (session.folder, &self.wake) {
-            self.folder = Some(Folder::open(path, wake.clone()));
+            self.folder = Some(Folder::with_tex(
+                path,
+                wake.clone(),
+                self.settings.show_tex_output_pdfs,
+            ));
         }
         for (n, half) in session.halves.into_iter().enumerate() {
             if n > 0 {
@@ -1591,7 +1615,11 @@ impl App {
                         self.half = 0;
                     }
                 }
-                self.folder = Some(Folder::open(path, wake.clone()));
+                self.folder = Some(Folder::with_tex(
+                    path,
+                    wake.clone(),
+                    self.settings.show_tex_output_pdfs,
+                ));
             } else {
                 let i = self.add(path);
                 self.halves[self.half].active = i;
@@ -2295,13 +2323,27 @@ fn file(s: &App, i: usize, k: &Kit) -> El {
                 .color(if r.extra { faded(k) } else { k.c.text_base }),
         );
     line = line.hover_fill(k.c.hover);
-    if let Some(pattern) = folder.inclusion(&r.path) {
-        let help = language::inclusion_help(pattern);
+    let marker = if let Some(pattern) = folder.inclusion(&r.path) {
+        Some((
+            &crate::files::INCLUDED,
+            k.role_color(rune_kit::TextRole::Added),
+            language::inclusion_help(pattern),
+        ))
+    } else {
+        folder.tex_output(&r.path).map(|proof| {
+            (
+                &crate::files::TEX_OUTPUT,
+                crate::files::filter_color(k),
+                language::tex_output_help(proof),
+            )
+        })
+    };
+    if let Some((symbol, color, help)) = marker {
         line = line
             .child(el().grow(1.))
             .child(
-                icon(&crate::files::INCLUDED, 20.)
-                    .color(k.role_color(rune_kit::TextRole::Added))
+                icon(symbol, 20.)
+                    .color(color)
                     .label(help.clone())
                     .help(help),
             )

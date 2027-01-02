@@ -13,6 +13,7 @@ mod inclusions;
 use crate::language;
 use crate::source::Location;
 use crate::ssh::{self, CREATE_NO_WINDOW, Stop};
+use crate::synctex::visibility::{self, Outputs};
 
 /// File count and time limits for a recursive search. Git lists its files without them.
 const MOST: usize = 20_000;
@@ -68,7 +69,7 @@ struct View {
     message: Option<String>,
 }
 
-/// Pending reads, grouped into one request over a single connection for remote folders.
+/// Pending Git and directory reads share one connection. TeX probes follow in batches.
 #[derive(Default)]
 struct Want {
     /// The list of Git, or the top folder without Git.
@@ -108,6 +109,7 @@ enum Part {
     /// Why the server returned no directory listings.
     Unread(String),
     Below(Result<Below, String>),
+    Tex(Outputs),
 }
 
 pub struct Folder {
@@ -117,6 +119,9 @@ pub struct Folder {
     /// Git worktree root, possibly an ancestor of the open folder.
     top: Option<Location>,
     markers: Markers,
+    show_tex: bool,
+    outputs: Outputs,
+    jumps: Outputs,
     /// Files visible under Git and project rules, or all files outside Git.
     listed: View,
     /// All files in a Git worktree. The tree loads each folder as it opens.
@@ -141,13 +146,21 @@ pub struct Folder {
 }
 
 impl Folder {
+    #[cfg(test)]
     pub fn open(root: Location, wake: Arc<dyn Fn() + Send + Sync>) -> Self {
+        Self::with_tex(root, wake, true)
+    }
+
+    pub fn with_tex(root: Location, wake: Arc<dyn Fn() + Send + Sync>, show_tex: bool) -> Self {
         let (tx, rx) = channel();
         let mut folder = Folder {
             root,
             git: false,
             top: None,
             markers: Markers::new(),
+            show_tex,
+            outputs: Outputs::new(),
+            jumps: Outputs::new(),
             listed: View {
                 message: Some(language::reading_files().to_owned()),
                 ..View::default()
@@ -186,6 +199,47 @@ impl Folder {
 
     pub fn inclusion(&self, path: &str) -> Option<&str> {
         self.markers.get(path).map(AsRef::as_ref)
+    }
+
+    pub fn tex_output(&self, path: &str) -> Option<&str> {
+        self.outputs.get(path).map(String::as_str)
+    }
+
+    pub fn show_tex(&mut self, show: bool) {
+        self.show_tex = show;
+        if !show {
+            self.jumps.clear();
+        }
+        // The initial Git query may still be running with the previous preference.
+        if self.git || self.waits(|want| want.list) {
+            self.refresh();
+        }
+    }
+
+    /// Recheck the path on disk, including intermediate links, before showing a new PDF.
+    pub fn mapped_pdf(&mut self, source: &Location, pdf: &Location) {
+        if !self.show_tex || !self.git {
+            return;
+        }
+        let root = self.root.clone().normal();
+        let Some(source) = crate::reference::below(&source.clone().normal(), &root) else {
+            return;
+        };
+        let Some(pdf) = crate::reference::below(&pdf.clone().normal(), &root) else {
+            return;
+        };
+        if self.listed.files.as_ref().is_some_and(|list| {
+            list.files
+                .binary_search_by_key(&by_name(&pdf), |f| by_name(f))
+                .is_ok()
+        }) {
+            return;
+        }
+        if self.jumps.len() >= 24 {
+            self.jumps.pop_first();
+        }
+        self.jumps.insert(pdf, source);
+        self.refresh();
     }
 
     pub fn rows(&self) -> &[Row] {
@@ -399,11 +453,14 @@ impl Folder {
             stop: stop.clone(),
         });
         let (request, root, every) = (self.requests, self.root.clone(), self.git);
+        let tex = (want.list && self.show_tex).then(|| self.jumps.clone());
+        // Keep the previous PDF list available during refresh and Ctrl+P searches.
+        let first = self.outputs.is_empty();
         let (tx, wake) = (self.tx.clone(), self.wake.clone());
         let spawned = std::thread::Builder::new()
             .name("list".into())
             .spawn(move || {
-                let send = |parts, last| {
+                let deliver = |parts, last| {
                     let reply = Reply {
                         request,
                         parts,
@@ -412,6 +469,35 @@ impl Folder {
                     if !stop.is_stopped() && tx.send(reply).is_ok() {
                         wake();
                     }
+                };
+                let send = |mut parts: Vec<Part>, last| {
+                    if let Some(jumps) = &tex
+                        && let Some(Part::Git(children, ..)) = parts.first()
+                    {
+                        let names = tex_sources(children);
+                        if !names.is_empty() || !jumps.is_empty() {
+                            // Git and explicit inclusions take precedence. Do not read maps
+                            // just to decide whether to display an already visible PDF.
+                            let visible: HashSet<_> = children
+                                .values()
+                                .flatten()
+                                .filter(|e| {
+                                    !e.dir
+                                        && e.path
+                                            .rsplit_once('.')
+                                            .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("pdf"))
+                                })
+                                .map(|e| visibility::key(&root, &e.path))
+                                .collect();
+                            if first {
+                                deliver(std::mem::take(&mut parts), false);
+                            }
+                            parts.push(Part::Tex(visibility::find(
+                                &root, &names, jumps, &visible, &stop,
+                            )));
+                        }
+                    }
+                    deliver(parts, last);
                 };
                 match &root {
                     Location::Local(root) => read(root, &want, every, &stop, send),
@@ -445,9 +531,12 @@ impl Folder {
                 continue;
             }
             changed = true;
-            // Only the recursive search comes after the first reply.
+            // A Git listing can arrive before TeX discovery or a recursive search.
             request.rest = Want {
-                below: request.rest.below && !reply.last,
+                list: !reply.last && reply.parts.iter().any(|p| matches!(p, Part::Git(..))),
+                below: request.rest.below
+                    && !reply.last
+                    && !reply.parts.iter().any(|p| matches!(p, Part::Below(..))),
                 ..Want::default()
             };
             if reply.last {
@@ -480,6 +569,7 @@ impl Folder {
         match part {
             Part::Git(children, top, warning, markers) => {
                 self.markers = markers;
+                self.outputs.clear();
                 if !self.git {
                     self.git = true;
                     self.want.folders.clear();
@@ -500,6 +590,8 @@ impl Folder {
                     self.all = false;
                     self.top = None;
                     self.markers.clear();
+                    self.outputs.clear();
+                    self.jumps.clear();
                     self.every = View::default();
                     self.listed = View::default();
                     self.want.folders = self.open.iter().cloned().collect();
@@ -529,6 +621,7 @@ impl Folder {
                 }
             }
             Part::Unread(e) => self.on_disk().message = Some(e),
+            Part::Tex(outputs) => self.add_outputs(outputs),
             Part::Below(Ok(mut below)) => {
                 if let Some(listed) = self.listed.files.as_ref().filter(|_| self.git && below.cut) {
                     // The limits must not hide a file that the rules show.
@@ -544,6 +637,36 @@ impl Folder {
             Part::Below(Err(e)) => {
                 self.searched = false;
                 self.on_disk().error = Some(e);
+            }
+        }
+    }
+
+    fn add_outputs(&mut self, outputs: Outputs) {
+        if outputs.is_empty() {
+            return;
+        }
+        let Some(files) = &mut self.listed.files else {
+            return;
+        };
+        self.outputs = outputs;
+        let added: Vec<_> = self.outputs.keys().cloned().collect();
+        // Keep directory-only entries such as nested repositories in the Git tree.
+        for (parent, entries) in tree(&added) {
+            let rows = self.listed.children.entry(parent).or_default();
+            for entry in entries {
+                if !rows.iter().any(|r| r.path == entry.path) {
+                    rows.push(entry);
+                }
+            }
+            sort(rows);
+        }
+        files.files.extend(added);
+        files.files.sort_by_cached_key(|f| by_name(f));
+        if let Some(all) = &mut self.every.files {
+            for name in self.outputs.keys() {
+                if !all.files.contains(name) {
+                    all.files.push(name.clone());
+                }
             }
         }
     }
@@ -1014,6 +1137,27 @@ fn sort(entries: &mut [Entry]) {
     entries.sort_by_cached_key(|e| (!e.dir, e.path.to_lowercase(), e.path.clone()));
 }
 
+/// Keep the file cap deterministic even though the tree uses a hash map.
+fn tex_sources(children: &Children) -> Vec<String> {
+    let mut names = children
+        .values()
+        .flatten()
+        .filter(|e| {
+            !e.dir
+                && e.path
+                    .rsplit_once('.')
+                    .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("tex"))
+        })
+        .map(|e| &e.path)
+        .collect::<Vec<_>>();
+    names.sort_by_key(|p| (p.matches('/').count(), *p));
+    names
+        .into_iter()
+        .take(visibility::MAX_SOURCES)
+        .cloned()
+        .collect()
+}
+
 /// Groups file paths by folder.
 fn tree(files: &[String]) -> Children {
     // The value says whether the path is a folder; the map removes duplicates.
@@ -1282,6 +1426,175 @@ pub mod tests {
         while folder.request.is_some() {
             wait(folder, rx);
         }
+    }
+
+    #[test]
+    fn tex_outputs_merge_with_rules_and_follow_rebuilds() {
+        let dir = TempDir::new("tex 목록");
+        let root = &dir.0;
+        project(root);
+        let write = |name: &str, text: &str| std::fs::write(root.join(name), text).unwrap();
+        write(".latexmkrc", "$out_dir = 'build';\n$aux_dir = 'output';");
+        write("build/main.pdf", "");
+        write("build/renamed.pdf", "");
+        write("output/renamed.synctex.gz", "");
+        write("build/unrelated.pdf", "");
+        write("build/main.log", "");
+        write(
+            ".nunjari.jsonc",
+            r#"{"fileScanInclusions":["build/main.log","build/main.pdf"]}"#,
+        );
+        let (mut f, rx) = open(root);
+        f.show_tex(false);
+        settle(&mut f, &rx);
+        assert!(f.outputs.is_empty());
+        f.show_tex(true);
+        settle(&mut f, &rx);
+        f.toggle("build");
+        let file = "build/renamed.pdf";
+        assert_eq!(f.tex_output(file), Some(".latexmkrc"));
+        assert_eq!(f.tex_output("build/main.pdf"), None);
+        assert_eq!(f.inclusion("build/main.pdf"), Some("build/main.pdf"));
+        assert!(f.inclusion("build/main.log").is_some());
+        assert!(
+            !f.files()
+                .unwrap()
+                .iter()
+                .any(|p| p == "build/unrelated.pdf")
+        );
+        f.show_all(true);
+        settle(&mut f, &rx);
+        assert!(!f.is_extra(file) && f.is_extra("build/unrelated.pdf"));
+        assert!(f.rows().iter().any(|r| r.path == file && !r.extra));
+        f.show_all(false);
+        write(".nunjari.jsonc", "{");
+        f.refresh();
+        settle(&mut f, &rx);
+        assert_eq!(f.message(), Some(language::invalid_inclusions()));
+        assert_eq!(f.tex_output("build/main.pdf"), Some(".latexmkrc"));
+        assert!(f.tex_output(file).is_some());
+        std::fs::remove_file(root.join(file)).unwrap();
+        f.find_files();
+        settle(&mut f, &rx);
+        assert!(f.tex_output(file).is_none());
+        assert!(!f.files().unwrap().iter().any(|p| p == file));
+        write(".nunjari.jsonc", r#"{"fileScanInclusions":["build/**"]}"#);
+        f.refresh();
+        settle(&mut f, &rx);
+        assert_eq!(f.inclusion("build"), Some("build/**"));
+        assert!(f.tex_output("build/main.pdf").is_none());
+    }
+
+    #[test]
+    fn tex_outputs_match_recorders_and_named_jobs_inside_the_open_folder() {
+        let dir = TempDir::new("tex jobs");
+        project(&dir.0);
+        let sub = dir.0.join("원고");
+        for name in ["build", "plots", ".vscode", "body", "extra"] {
+            std::fs::create_dir_all(sub.join(name)).unwrap();
+        }
+        let write = |name: &str, text: &str| std::fs::write(sub.join(name), text).unwrap();
+        write("main.tex", "\\documentclass{article}");
+        write("supp.tex", "\\documentclass{article}");
+        write("body/Body.pdf", "");
+        write("extra/Appendix.pdf", "");
+        write("plots/run-07.pdf", "");
+        write("plots/stale.pdf", "");
+        write(
+            "build/job.fls",
+            "PWD ..\r\nINPUT main.tex\r\nOUTPUT plots/run-07.pdf\r\n",
+        );
+        write(
+            "build/other.fls",
+            "PWD ..\nINPUT ../main.tex\nOUTPUT plots/stale.pdf\n",
+        );
+        write(
+            "build/outside.fls",
+            "PWD ..\nINPUT main.tex\nOUTPUT ../main.pdf\n",
+        );
+        write(
+            ".vscode/settings.json",
+            r#"{
+            "latex-workshop.latex.tools": [
+                {"args":["-output-directory=body","-jobname=Body","main.tex"]},
+                {"args":["-outdir=extra","-jobname=Appendix","supp.tex"]},
+                {"args":["-outdir=../","-jobname=main","main.tex"]},
+            ]
+        }"#,
+        );
+        let (mut f, rx) = open(&sub);
+        settle(&mut f, &rx);
+        assert_eq!(f.outputs.len(), 3, "{:?}", f.outputs);
+        assert_eq!(f.tex_output("plots/run-07.pdf"), Some("build/job.fls"));
+        for file in ["body/Body.pdf", "extra/Appendix.pdf"] {
+            assert_eq!(f.tex_output(file), Some(".vscode/settings.json"));
+        }
+        write("plots/new.pdf", "");
+        f.mapped_pdf(
+            &Location::Local(sub.join("main.tex")),
+            &Location::Local(sub.join("plots/new.pdf")),
+        );
+        settle(&mut f, &rx);
+        assert_eq!(f.tex_output("plots/new.pdf"), Some("main.tex"));
+        f.show_tex(false);
+        settle(&mut f, &rx);
+        assert!(f.outputs.is_empty());
+        assert!(!f.files().unwrap().iter().any(|p| p.ends_with(".pdf")));
+    }
+
+    #[test]
+    fn tex_outputs_disambiguate_pairs_and_preserve_tracked_pdfs() {
+        use std::io::Write;
+        let dir = TempDir::new("tex maps");
+        project(&dir.0);
+        let root = &dir.0;
+        std::fs::write(root.join(".nunjari.jsonc"), "{}").unwrap();
+        std::fs::write(
+            root.join(".latexmkrc"),
+            "$out_dir='build';\n$aux_dir='output';",
+        )
+        .unwrap();
+        for (name, source) in [
+            ("report", "main.tex"),
+            ("paper", "other.tex"),
+            ("tracked", "main.tex"),
+        ] {
+            std::fs::write(root.join(format!("build/{name}.pdf")), "").unwrap();
+            let file =
+                std::fs::File::create(root.join(format!("output/{name}.synctex.gz"))).unwrap();
+            let mut gz = flate2::write::GzEncoder::new(file, flate2::Compression::default());
+            write!(gz, "SyncTeX Version:1\nInput:1:./{source}\nContent:\n").unwrap();
+            gz.finish().unwrap();
+        }
+        assert!(
+            Command::new("git")
+                .arg("-C")
+                .arg(root)
+                .args(["add", "-f", "build/tracked.pdf"])
+                .status()
+                .unwrap()
+                .success()
+        );
+        let (mut f, rx) = open(root);
+        settle(&mut f, &rx);
+        assert_eq!(
+            f.tex_output("build/report.pdf"),
+            Some("output/report.synctex.gz")
+        );
+        assert_eq!(f.tex_output("build/tracked.pdf"), None);
+        assert_eq!(
+            f.files()
+                .unwrap()
+                .iter()
+                .filter(|p| p.ends_with(".pdf"))
+                .count(),
+            2
+        );
+        f.refresh();
+        f.show_tex(false);
+        settle(&mut f, &rx);
+        assert!(f.outputs.is_empty());
+        assert!(f.files().unwrap().iter().any(|p| p == "build/tracked.pdf"));
     }
 
     #[test]

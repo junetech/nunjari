@@ -1,5 +1,5 @@
 # Inspect only the named folders. Never run TeX or source a project file.
-top=$1 source=$2
+top=$1 sources=$2
 shift 2
 export LC_ALL=C
 remaining=256
@@ -26,10 +26,25 @@ safe() {
         [ -n "$path" ] || path=/
     done
 }
+while [ "$sources" -gt 0 ]; do
+    if safe "$1"; then
+        case "$1" in
+            *.synctex.gz)
+                if [ -f "$1" ] && [ -r "$1" ] && [ "$metadata" -gt 0 ]; then
+                    metadata=$((metadata - 1))
+                    printf 't%s\0' "$1"
+                    head -c 65536 -- "$1" | gzip -dc 2>/dev/null | head -c 65536 | tr '\000' ' '
+                    printf '\0'
+                fi ;;
+            *) text "$1" ;;
+        esac
+    fi
+    shift
+    sources=$((sources - 1))
+done
 for dir do
     safe "$dir" && [ -d "$dir" ] || continue
     dir=${dir%/}
-    if [ "$dir" = "${source%/*}" ]; then text "$source"; fi
     text "$dir/.latexmkrc"
     text "$dir/latexmkrc"
     if [ ! -L "$dir/.vscode" ]; then text "$dir/.vscode/settings.json"; fi

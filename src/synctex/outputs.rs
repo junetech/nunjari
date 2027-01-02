@@ -5,6 +5,7 @@
 mod build_tests;
 mod inventory;
 mod settings;
+pub(crate) mod visibility;
 
 use crate::{reference::below, source::Location, ssh::Stop};
 use inventory::Inventory;
@@ -148,25 +149,8 @@ impl Layout {
 /// A TeX recorder file can list thousands of packages. Check for the source path
 /// in an `INPUT` record before following an `OUTPUT` record.
 fn recorder(top: &Location, source: &Location, record: &Location, text: &str) -> Option<Layout> {
+    let (base, result) = recorded_output(top, record, text, |f| f.same(source))?;
     let here = record.parent();
-    let pwd = text.lines().find_map(|line| line.strip_prefix("PWD "));
-    let base = if let Some(pwd) = pwd {
-        inside(top, &here, pwd)?
-    } else {
-        here.clone()
-    };
-    let is_source = text
-        .lines()
-        .filter_map(|line| line.strip_prefix("INPUT "))
-        .any(|p| inside(top, &base, p).is_some_and(|f| f.same(source)));
-    if !is_source {
-        return None;
-    }
-    let result = text
-        .lines()
-        .filter_map(|l| l.strip_prefix("OUTPUT "))
-        .filter_map(|p| inside(top, &base, p))
-        .find(|f| f.has_extension(&["pdf"]));
     let output = result
         .as_ref()
         .map_or_else(|| here.clone(), Location::parent);
@@ -177,6 +161,34 @@ fn recorder(top: &Location, source: &Location, record: &Location, text: &str) ->
         aux: Some(here),
         job: Some(stem(&name).to_owned()),
     })
+}
+
+fn recorded_output(
+    top: &Location,
+    record: &Location,
+    text: &str,
+    matches: impl Fn(&Location) -> bool,
+) -> Option<(Location, Option<Location>)> {
+    let here = record.parent();
+    let pwd = text.lines().find_map(|line| line.strip_prefix("PWD "));
+    let base = if let Some(pwd) = pwd {
+        inside(top, &here, pwd)?
+    } else {
+        here.clone()
+    };
+    let is_source = text
+        .lines()
+        .filter_map(|line| line.strip_prefix("INPUT "))
+        .any(|p| inside(top, &base, p).is_some_and(|f| matches(&f)));
+    if !is_source {
+        return None;
+    }
+    let result = text
+        .lines()
+        .filter_map(|l| l.strip_prefix("OUTPUT "))
+        .filter_map(|p| inside(top, &base, p))
+        .find(|f| f.has_extension(&["pdf"]));
+    Some((base, result))
 }
 
 fn configs(

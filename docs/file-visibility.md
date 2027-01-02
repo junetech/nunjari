@@ -11,6 +11,31 @@ must be in the open folder's list.
 
 To browse ignored files temporarily, [show all files](#show-all-files).
 
+## TeX output PDFs
+
+In Git repositories, Nunjari can show output PDFs that Git ignores. For
+example, if `.latexmkrc` sends the output of `main.tex` to `build`, you can
+open `build/main.pdf` from the tree or find it with `Ctrl+P`. Other build
+files stay hidden unless a separate rule includes them.
+
+- A **TeX** mark beside a PDF means Nunjari added it automatically. Hover
+  over the mark to see which file helped identify it.
+- If `fileScanInclusions` also covers the PDF, the green funnel takes
+  precedence. Files already listed by Git have neither mark.
+- To turn off automatic inclusion, clear **View → Automatically show TeX
+  output PDFs** or set `showTexOutputPdfs` to `false` in your personal
+  `settings.json`. This leaves project rules and SyncTeX jumps intact.
+
+Nunjari checks TeX root directives, latexmk and LaTeX Workshop settings,
+recorder files (`.fls`) and SyncTeX maps. It never runs build commands.
+A PDF can appear without a SyncTeX map, but jumping between the source and
+PDF still requires one.
+
+The search covers a limited number of folders and files under the open
+folder, both locally and over SSH. After a build, press `F5` in **Files**
+or reopen `Ctrl+P`. If the PDF is still missing, try a `Ctrl`-click on a
+source line or add the PDF to `fileScanInclusions`.
+
 ## Show all files
 
 Click the filter button above the file tree or in `Ctrl+P` to show all files
@@ -163,7 +188,8 @@ git ls-files --others --ignored --exclude-standard -- ':(top,glob)build/paper.pd
 Use the `:(top,glob)` prefix only in the Git command. Refresh the file list or
 reopen `Ctrl+P` to reload the configuration.
 
-If Nunjari reports a configuration error, it uses the default list. Check
+If Nunjari reports a configuration error, it skips the inclusion patterns.
+Automatic TeX detection still works. Check
 that the file is a regular UTF-8 JSONC file of at most 16 KiB, including
 comments. Use `//` for line comments or `/* ... */` for block comments. Use an
 array of nonempty strings. Each path must be relative to the repository root.

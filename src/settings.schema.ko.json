@@ -46,6 +46,11 @@
       "type": "boolean",
       "default": true
     },
+    "showTexOutputPdfs": {
+      "description": "Git 저장소의 파일 목록과 Ctrl+P 검색 결과에 TeX 출력 PDF를 자동으로 표시합니다.",
+      "type": "boolean",
+      "default": true
+    },
     "document": {
       "description": "렌더링한 Markdown의 글꼴 크기입니다.",
       "$ref": "#/definitions/size",

@@ -211,9 +211,8 @@ ID와 명령 이름이 다른 패키지와 겹치지 않는지 다시 확인합�
 - [x] 분할 TeX 원고에서 PDF 이름이 주 원고와 다르거나 SyncTeX 파일이 다른
   폴더에 있어도
   [빌드 경로로 PDF를 찾습니다](design/synctex.md#빌드-경로로-pdf-찾기).
-- [ ] TeX 빌드 설정에서 찾은 출력 PDF를 파일 목록에 표시할 때 사용자가 지정한
-  `fileScanInclusions`와 함께 적용하는 방법을 정합니다. 빌드 명령이나 설정
-  파일의 코드는 실행하지 않습니다.
+- [x] [TeX 출력 PDF를 자동으로 표시합니다](design/files.md#tex-출력-pdf-자동-표시).
+  `fileScanInclusions`로 추가한 파일에는 기존 포함 규칙을 우선 표시합니다.
 - [x] 0.2.0부터 초록색 깔때기에 마우스를 올리면 파일을 추가한 포함 패턴이
   보입니다.
   [사용 예](../docs/file-visibility.md#copy-a-request-from-the-file-tree)를

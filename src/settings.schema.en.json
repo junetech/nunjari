@@ -46,6 +46,11 @@
       "type": "boolean",
       "default": true
     },
+    "showTexOutputPdfs": {
+      "description": "Automatically include TeX output PDFs in the file tree and Ctrl+P in Git repositories.",
+      "type": "boolean",
+      "default": true
+    },
     "document": {
       "description": "Font size for rendered Markdown.",
       "$ref": "#/definitions/size",

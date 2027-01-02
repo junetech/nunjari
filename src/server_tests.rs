@@ -277,6 +277,51 @@ fn settle(folder: &mut Folder, rx: &Receiver<()>) {
 
 #[test]
 #[ignore = "needs a server"]
+fn server_tex_outputs_use_bounded_batches_and_skip_links() {
+    let server = Server::new();
+    server.run(
+        r#"git init -q
+mkdir -p '원고/build' '원고/출력 1' '원고/maps' outside
+printf '*.pdf\nbuild/\nmaps/\n' > .gitignore
+cd 원고
+for i in $(seq 1 50); do touch "part$i.tex"; done
+touch main.tex '출력 1/a.pdf' '출력 1/b.pdf' '출력 1/c.pdf' '출력 1/d.pdf'
+printf 'PWD ..\nINPUT main.tex\nOUTPUT 출력 1/a.pdf\n' > build/a.fls
+printf 'Input:1:./main.tex\nContent:\n' | gzip > maps/b.synctex.gz
+printf 'Input:1:./other.tex\nContent:\n' | gzip > maps/c.synctex.gz
+printf "\$out_dir = '출력 1';\n\$aux_dir = 'maps';\n" > .latexmkrc
+echo 'system("touch EXECUTED");' >> .latexmkrc
+touch ../outside/bad.pdf
+ln -s ../outside linked
+ln -s ../../outside/bad.pdf '출력 1/link.pdf'
+printf 'PWD ..\nINPUT main.tex\nOUTPUT linked/bad.pdf\n' > build/bad.fls
+printf 'PWD ..\nINPUT main.tex\nOUTPUT 출력 1/link.pdf\n' > build/link.fls"#,
+    );
+    let before = started(&server);
+    let (tx, rx) = channel();
+    let mut folder = Folder::open(
+        server.at("원고/"),
+        Arc::new(move || tx.send(()).unwrap_or_default()),
+    );
+    settle(&mut folder, &rx);
+    assert!(started(&server) - before <= 5);
+    let files = folder
+        .files()
+        .unwrap()
+        .iter()
+        .filter(|p| p.ends_with(".pdf"))
+        .collect::<Vec<_>>();
+    assert_eq!(files, ["출력 1/a.pdf", "출력 1/b.pdf"]);
+    assert_eq!(folder.tex_output("출력 1/a.pdf"), Some("build/a.fls"));
+    assert_eq!(folder.tex_output("출력 1/b.pdf"), Some("maps/b.synctex.gz"));
+    assert_eq!(
+        server.run("test ! -e 원고/EXECUTED && echo ok").trim(),
+        "ok"
+    );
+}
+
+#[test]
+#[ignore = "needs a server"]
 fn server_all_files_need_few_connections() {
     let server = Server::new();
     server.run(
@@ -292,7 +337,8 @@ ln -s / away; ln -s .. output/loop; mkfifo output/pipe"#,
     let open = |path: &str| {
         let (tx, rx) = channel();
         let wake = Arc::new(move || tx.send(()).unwrap_or_default());
-        let mut folder = Folder::open(server.at(path), wake);
+        // Count the Git and directory requests in isolation. TeX batches are tested above.
+        let mut folder = Folder::with_tex(server.at(path), wake, false);
         settle(&mut folder, &rx);
         (folder, rx)
     };
