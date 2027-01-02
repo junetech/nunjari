@@ -55,8 +55,9 @@ Keep logs and reports private.
 Run `python tools/release.py power --prepare` on the build PC after
 `verify`. Copy the entire `power/` folder to the measurement PC and compare
 the SHA-256 of `protocol.json` with the value printed by the command.
-Use the signed-in user's local console, with the display on. Close Nunjari,
-Task Manager and any builds. Run these commands from the copied folder.
+Use the signed-in user's local console with the display on. Close Nunjari
+and Task Manager and wait for any builds to finish. Run these commands
+from the copied folder.
 
 ```powershell
 pwsh -NoProfile -File ./measure.ps1 -CheckOnly
@@ -75,38 +76,71 @@ remote activity. The script uses separate settings and session folders and
 closes only the processes it starts. It requires PowerShell 7, an interactive
 Windows desktop and the `RAPL_Package0_PKG` counter.
 
-Copy only `measurement.json` and `raw.csv` back from each attempt folder.
-Keep them together. Import attempts in order on the build PC.
+### Import measurements and recover interrupted transfers
+
+Copy `measurement.json` and `raw.csv` from each attempt to a separate
+folder on the build PC. Import the attempts in order.
 
 ```powershell
 python tools/release.py power --import ./attempt-000001/measurement.json
 python tools/release.py status
 ```
 
-The tool saves each attempt under `power-history/` and the latest verdict
-in `power-result.json`. Watt values are exact fractions in JSON. The
-console rounds them to three decimal places. The import command exits
-with zero only for `pass`.
+The measurement PC numbers each attempt and records the hash of every
+earlier `measurement.json`. The build PC checks the sequence, the kit and
+the CSV before saving each attempt in `power-history/`. It keeps failed
+measurements too. The JSON report stores power in watts as exact fractions.
+The console rounds the values to three decimal places.
+
+`power --import` exits with code 0 only for a `pass`. A successful
+`status` command can still report `fail`. Check the verdict and any
+pending transfers before uploading.
+
+If a file is missing or incomplete, copy the pair again from the same
+attempt on the measurement PC. If a later attempt arrived first, import
+the missing attempts in order, then retry the later one. The tool uses
+the hashes of earlier attempts to tell measurement sequences apart.
+A `pending-*` marker blocks uploads until the missing attempt arrives,
+even if the last imported result was `pass`. If the JSON is unreadable,
+reimporting the previous result cannot clear the warning. Leave the
+markers in place.
+
+The top-level `power-result.json` is a copy of the latest saved report.
+If the import stopped while saving this copy, repeat the same command.
+You can also import `measurement.json` from the latest attempt folder
+under `power-history/`. The tool rechecks the history and restores the
+copy only if it is missing or still contains the preceding report.
+Retrying an import never adds a duplicate attempt.
+
+Keep the original kit and use the same versions of `measure.ps1` and
+`PowerProbe.cs` when checking its results. If an older importer recorded
+a transfer error as an attempt, keep that folder intact. Copy the original
+candidate to a separate folder without the imported history or top-level
+power report and import the complete sequence from the measurement PC.
+If the measurement stopped before saving `measurement.json`, keep the
+partial files and start over with a fresh copy of the kit.
+
+### Interpret the diagnostics
 
 Both `-CheckOnly` and `measurement.json` report system-wide CPU usage in
 `system_cpu.one_cpu_percent`. One fully busy logical processor counts as
-100%, two as 200%. For each segment, the import command recalculates usage
-from the number of logical processors and the busy and total CPU times
+100% and two count as 200%. For each segment, the import command calculates
+usage from the number of logical processors and the busy and total CPU times
 recorded in 100 ns ticks.
 
-Check `reader_stops` for how each run ended. The import command warns if
-CPU usage averaged at least 20% of one logical processor in any segment,
-Nunjari did not exit normally or either record is missing. These warnings
+Check `reader_stops` to see how each run ended. The import command warns
+if CPU usage averaged at least 20% of one logical processor in any segment,
+if Nunjari did not exit normally or if either record is missing. These warnings
 do not affect the power verdict or upload eligibility. For reports saved
 under the earlier 12% threshold, `status` verifies the original warnings
 and displays the current ones without changing the saved report.
 
 A slow CIM query can extend a 180-second segment to about 185 seconds.
 Use the actual elapsed time (`time1 - time0` in milliseconds) in `raw.csv`.
-Keep the full segment. On one PC, all seven long segments out of 28
-coincided with Windows Background Intelligent Transfer Service (BITS)
-activity. The cause and the effect on measured power are unknown.
-The tool warns when a segment exceeds 190 seconds.
+Keep the full segment. The tool warns when a segment exceeds 190 seconds.
+On one PC, nine of 35 segments lasted about 185 seconds. Windows logged
+Background Intelligent Transfer Service (BITS) activity near the end of
+all nine. The cause of the delay and its effect on measured power are unknown.
 
 Check the cause of `fail`, `remeasure` or `invalid` before repeating.
 To repeat, keep the same kit and run `measure.ps1` with `-Reason` and a
