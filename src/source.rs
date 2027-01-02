@@ -144,12 +144,20 @@ impl Location {
         }
     }
 
-    /// Compare local paths without regard to ASCII case. Compare remote paths and host names
-    /// exactly.
+    /// On Windows, ignore ASCII case and treat both path separators alike.
+    /// Compare remote paths and host names exactly.
     pub fn same(&self, other: &Self) -> bool {
         match (self, other) {
             (Location::Local(a), Location::Local(b)) => {
-                a.as_os_str().eq_ignore_ascii_case(b.as_os_str())
+                if a.as_os_str().eq_ignore_ascii_case(b.as_os_str()) {
+                    return true;
+                }
+                let mut parts = b.components();
+                a.components().all(|part| {
+                    parts.next().is_some_and(|other| {
+                        part.as_os_str().eq_ignore_ascii_case(other.as_os_str())
+                    })
+                }) && parts.next().is_none()
             }
             _ => self == other,
         }
@@ -305,6 +313,16 @@ mod tests {
             host: "server".into(),
             path: path.into(),
         }
+    }
+
+    #[test]
+    fn compare_mixed_separators_only_on_windows() {
+        let a = Location::Local(r"C:\논문/pdf/report.pdf".into());
+        let b = Location::Local(r"c:\논문\PDF\report.pdf".into());
+        assert!(a.same(&b) && b.same(&a));
+        assert!(!a.same(&b.parent()) && !a.parent().same(&b));
+        assert!(!remote("/x/a.pdf").same(&remote(r"/x\a.pdf")));
+        assert!(!remote("/x/a.pdf").same(&remote("/x/A.pdf")));
     }
 
     #[test]

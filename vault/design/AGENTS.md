@@ -12,7 +12,7 @@
 | [Git 변경 내용 보기](git.md) | [diff 표시와 이동](git.md#4단계-로컬-git-diff-보기), [자동 새로 고침](git.md#14단계-diff-자동-새로-고침), [보던 상태 유지](git.md#14-3-보던-상태-유지) |
 | [SSH 서버 파일 읽기와 감시](remote.md) | [연결 방식](remote.md#ssh-연결-방식), [파일 읽기와 감시](remote.md#5-3-서버-파일-읽기와-감시), [뷰어별 서버 기능](remote.md#5-4-뷰어별-서버-기능) |
 | [창과 탭, 화면 설정](workspace.md) | [탭 복원](workspace.md#6-1-탭-복원), [서버 폴더 열기](workspace.md#6-4-서버-폴더-열기), [테마와 크기](workspace.md#7단계-테마-글꼴-크기), [화면 분할](workspace.md#10단계-화면-분할과-칸별-탭-관리), [글꼴과 설정 파일](workspace.md#11단계-글꼴-줄바꿈-설정-파일), [검색줄](workspace.md#12단계-검색줄), [언어와 앱 정보](workspace.md#13단계-언어-선택과-앱-정보), [여러 창](workspace.md#17단계-여러-창) |
-| [SyncTeX로 PDF와 소스 사이 이동](synctex.md) | [조작](synctex.md#9-1-조작), [줄을 찾는 방식](synctex.md#9-2-줄을-찾는-방식), [정확도](synctex.md#9-3-정확도) |
+| [SyncTeX로 PDF와 소스 사이 이동](synctex.md) | [조작](synctex.md#9-1-조작), [빌드 경로로 PDF 찾기](synctex.md#빌드-경로로-pdf-찾기), [줄을 찾는 방식](synctex.md#9-2-줄을-찾는-방식), [정확도](synctex.md#9-3-정확도) |
 | [참조 복사](copy-reference.md) | [참조 형식](copy-reference.md#15-2-참조의-형식), [텍스트와 Markdown 줄 번호](copy-reference.md#15-4-텍스트와-markdown의-줄-번호), [PDF 위치](copy-reference.md#15-5-pdf의-위치), [소스 위치](copy-reference.md#15-6-pdf의-소스-위치), [diff 위치](copy-reference.md#15-7-diff의-위치) |
 
 ## 단축키로 찾기
