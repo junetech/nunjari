@@ -189,6 +189,20 @@ def verify(path):
     print(f"[PASS] Four assets in {path / 'assets'}")
 
 
+def verified_assets(path, record):
+    """Require a completed verification of this build and these exact files."""
+    report = read_json(path / "verification.json")
+    require(report["build_sha256"] == digest(path / "build.json"), "Build record changed")
+    folder = path / "assets"
+    require(
+        {p.name for p in folder.iterdir()} == set(ASSETS)
+        and [describe(folder / name) for name in ASSETS] == report["assets"]
+        and report["assets"][0] == record["executable"],
+        "Verified assets changed",
+    )
+    return report
+
+
 def status(path):
     print(f"Candidate: {path}")
     if not (path / "build.json").is_file():
@@ -200,12 +214,8 @@ def status(path):
     if not (path / "verification.json").is_file():
         print("[WAIT] Run verify before measuring idle power.")
         return
-    report = read_json(path / "verification.json")
-    require(report["build_sha256"] == digest(path / "build.json"), "Build record changed")
-    folder = path / "assets"
-    require(
-        {p.name for p in folder.iterdir()} == set(ASSETS)
-        and [describe(folder / name) for name in ASSETS] == report["assets"],
-        "Verified assets changed",
-    )
-    print("[PASS] All four assets match the verification report. Next: measure idle power.")
+    verified_assets(path, record)
+    print("[PASS] All four assets match the verification report.")
+    for name in (f"release-notes-v{record['version']}.md", "draft.json"):
+        if (path / name).is_file():
+            print(f"[LOCAL] {path / name}")
