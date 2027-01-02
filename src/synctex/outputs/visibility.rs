@@ -125,7 +125,9 @@ pub(crate) fn find(
         if pairs.len() == 1 && !list.overflow {
             include(&pairs[0].pdf, proof);
         } else {
-            check.extend(pairs.into_iter().take(MAX_HEADERS));
+            // Later settings can identify more PDFs without reading their maps.
+            // Apply the limit in check_maps after removing all known outputs.
+            check.extend(pairs);
         }
     }
     // For unconfigured builds, require a source in the map, even for a single PDF.
