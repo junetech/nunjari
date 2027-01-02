@@ -324,6 +324,35 @@ class Release(unittest.TestCase):
         self.enterContext(patch.object(power, "sample", return_value=b"PDF"))
         return power.import_result(self.path, fixture(self.path, self.item))
 
+    def test_incomplete_transfer_blocks_an_earlier_pass_before_github_access(self):
+        first = self.allow_power()
+        second = fixture(self.path, self.item, [first["measurement_sha256"]])
+        raw = second.with_name("raw.csv")
+        raw.unlink()
+        with self.assertRaises(FileNotFoundError):
+            power.import_result(self.path, second)
+        with self.assertRaisesRegex(ValueError, "Incomplete transfer"):
+            draft.upload(self.path)
+        self.api.assert_not_called()
+
+    def test_unreadable_measurement_blocks_an_earlier_pass_until_retransmission(self):
+        first = self.allow_power()
+        second = fixture(self.path, self.item, [first["measurement_sha256"]])
+        original = second.read_bytes()
+        second.write_bytes(original[:40])
+        with self.assertRaisesRegex(ValueError, "Unreadable measurement.json"):
+            power.import_result(self.path, second)
+        self.assertEqual(len(power.attempts(self.path)), 1)
+        power.import_result(self.path, power.attempts(self.path)[0] / "measurement.json")
+        with self.assertRaisesRegex(ValueError, "Incomplete transfer"):
+            self.status()
+        with self.assertRaisesRegex(ValueError, "Incomplete transfer"):
+            draft.upload(self.path)
+        self.api.assert_not_called()
+        second.write_bytes(original)
+        power.import_result(self.path, second)
+        power.require_pass(self.path, self.item)
+
     def test_failed_or_unrelated_measurements_never_write(self):
         self.enterContext(patch.object(power, "sample", return_value=b"PDF"))
         history = []

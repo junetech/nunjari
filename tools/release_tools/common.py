@@ -42,9 +42,14 @@ def read_json(path):
 
 def save_json(path, data):
     # Readers must see either the old report or a complete new one.
-    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as tmp:
-        tmp.write((json.dumps(data, indent=2, ensure_ascii=False) + "\n").encode())
-    os.replace(tmp.name, path)
+    tmp = tempfile.NamedTemporaryFile(dir=path.parent, delete=False)
+    try:
+        with tmp:
+            tmp.write((json.dumps(data, indent=2, ensure_ascii=False) + "\n").encode())
+        os.replace(tmp.name, path)
+    except BaseException:
+        Path(tmp.name).unlink(missing_ok=True)
+        raise
 
 
 def digest(path):

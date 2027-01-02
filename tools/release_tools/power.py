@@ -7,6 +7,7 @@ import hashlib
 import io
 import json
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tempfile
@@ -122,7 +123,7 @@ def calculate(raw):
 
 
 def summarize(watts, warnings):
-    groups = {s: [w for state, w in zip(ORDER, watts) if state == s] for s in "ABC"}
+    groups = {s: [w for state, w in zip(ORDER, watts, strict=True) if state == s] for s in "ABC"}
     means = {s: sum(ws) / len(ws) for s, ws in groups.items()}
     limit = max(groups["A"]) - min(groups["A"])
     b, c = (means[s] - means["A"] for s in "BC")
@@ -182,7 +183,7 @@ def check_conditions(before, after, segments, rows):
         require(before[key] == after[key], f"Condition changed: {key}")
     require(len(segments) == len(rows), "Missing segment records")
     previous = None
-    for i, (seg, row) in enumerate(zip(segments, rows), 1):
+    for i, (seg, row) in enumerate(zip(segments, rows, strict=True), 1):
         state = row["state"]
         require(seg["index"] == i and seg["state"] == state, "Wrong segment order")
         require(
@@ -245,7 +246,7 @@ def diagnostic_warnings(data, threshold=CPU_WARNING_PERCENT):
     expected = [i for i, state in enumerate(ORDER, 1) if state == "C"]
     if len(stops) != len(expected):
         yield f"Expected {len(expected)} Nunjari exit records, found {len(stops)}"
-    for i, (stop, end) in enumerate(zip(stops, expected), 1):
+    for i, (stop, end) in enumerate(zip(stops, expected, strict=False), 1):
         if not isinstance(stop, dict) or stop.get("after_segment") != end:
             yield f"Run {i}: missing exit record after segment {end}"
         elif stop.get("method") == "killed":
@@ -256,8 +257,51 @@ def diagnostic_warnings(data, threshold=CPU_WARNING_PERCENT):
             yield f"Run {i}: could not confirm a normal exit"
 
 
+def valid_history(previous):
+    return isinstance(previous, list) and all(
+        isinstance(h, str) and re.fullmatch("[0-9a-f]{64}", h) for h in previous
+    )
+
+
+def read_attempt(measurement, plan):
+    """Check the attempt number, history and kit before saving the measurement."""
+    data = read_json(measurement)
+    require(isinstance(data, dict), "Expected a measurement record")
+    require(
+        type(data.get("schema")) is int
+        and data["schema"] == SCHEMA
+        and data.get("candidate") == plan["candidate"],
+        "The candidate or schema does not match the measurement kit",
+    )
+    require(data.get("method") == METHOD, "Measurement protocol changed")
+    attempt = data.get("attempt")
+    require(isinstance(attempt, dict), "Missing attempt record")
+    previous = attempt.get("previous")
+    require(
+        valid_history(previous)
+        and type(attempt.get("number")) is int
+        and attempt["number"] == len(previous) + 1,
+        "Invalid attempt number or history",
+    )
+    if previous:
+        reason = attempt.get("reason")
+        require(
+            isinstance(reason, str) and reason.strip(), "Missing reason for repeating the measurement"
+        )
+    files = data.get("files")
+    require(
+        isinstance(files, dict)
+        and files.get("before") == plan["files"]
+        and "after" in files
+        and isinstance(files.get("raw"), dict)
+        and type(data.get("exit_code")) is int,
+        "The measurement record is incomplete or comes from a different kit",
+    )
+    return data
+
+
 def evaluate(path, item, directory, history, *, threshold=CPU_WARNING_PERCENT):
-    """Treat imports as evidence, never as an asserted pass."""
+    """Recalculate the verdict from the recorded conditions and counters."""
     measurement = directory / "measurement.json"
     raw = directory / "raw.csv"
     result = dict(
@@ -273,24 +317,9 @@ def evaluate(path, item, directory, history, *, threshold=CPU_WARNING_PERCENT):
     )
     try:
         plan = package(path, item)
-        data = json.loads(measurement.read_bytes())
-        require(
-            type(data["schema"]) is int
-            and data["schema"] == SCHEMA
-            and data["candidate"] == plan["candidate"],
-            "Wrong candidate or schema",
-        )
-        attempt = data["attempt"]
-        require(
-            attempt["number"] == len(history) + 1 and attempt["previous"] == history,
-            "Wrong attempt history",
-        )
-        if history:
-            require(attempt["reason"].strip(), "Missing reason for repeating the measurement")
-        require(
-            data["method"] == METHOD and type(data["exit_code"]) is int and data["exit_code"] == 0,
-            "Measurement failed or protocol changed",
-        )
+        data = read_attempt(measurement, plan)
+        require(data["attempt"]["previous"] == history, "Wrong attempt history")
+        require(data["exit_code"] == 0, "Measurement failed or protocol changed")
         files = data["files"]
         require(files["raw"] == describe(raw), "Raw CSV changed")
         for phase in ("before", "after"):
@@ -314,7 +343,10 @@ def evaluate(path, item, directory, history, *, threshold=CPU_WARNING_PERCENT):
 
 def attempts(path):
     root = path / "power-history"
-    return sorted(root.glob("attempt-*"))
+    dirs = sorted(root.glob("attempt-*"))
+    for i, directory in enumerate(dirs, 1):
+        require(directory.name == f"attempt-{i:06d}" and directory.is_dir(), "Broken attempt history")
+    return dirs
 
 
 def show(result):
@@ -332,41 +364,135 @@ def show(result):
         print("This result does not authorize an upload.")
 
 
+def checked_report(path, item, directory, history):
+    result = evaluate(path, item, directory, history)
+    saved = read_json(directory / "power-result.json")
+    expected = result
+    if "cpu_warning_percent" not in saved and "cpu_warning_percent" in result:
+        # Verify the original warnings too, then display today's warnings without rewriting history.
+        previous = evaluate(path, item, directory, history, threshold=LEGACY_CPU_WARNING_PERCENT)
+        expected = dict(result, warnings=previous["warnings"])
+        del expected["cpu_warning_percent"]
+    require(saved == expected, "Idle power evidence changed")
+    return saved, result
+
+
+def checked_history(path, item, dirs):
+    history, reports = [], []
+    result = None
+    for directory in dirs:
+        saved, result = checked_report(path, item, directory, history)
+        reports.append(saved)
+        history.append(result["measurement_sha256"])
+    return history, reports, result
+
+
+def check_summary(path, reports, *, repair=False):
+    """Restore the latest verified report only when retrying an interrupted import."""
+    summary = path / "power-result.json"
+    if summary.exists():
+        saved = read_json(summary)
+        if reports and saved == reports[-1]:
+            return
+        require(len(reports) >= 2 and saved == reports[-2], "Idle power evidence changed")
+    elif not reports:
+        return
+    require(repair, "Incomplete import. Run power --import again with the latest measurement.json.")
+    save_json(summary, reports[-1])
+
+
+def marker_name(previous):
+    require(valid_history(previous), "Invalid pending transfer history")
+    key = hashlib.sha256("".join(previous).encode("ascii")).hexdigest()
+    return f"pending-{key}"
+
+
+def remember_transfer(root, previous):
+    # Two kits for the same build can have different first attempts.
+    save_json(root / marker_name(previous), previous)
+
+
+def pending_transfer(path, history, *, cleanup=False):
+    pending = False
+    for marker in (path / "power-history").glob("pending-*"):
+        old = re.fullmatch(r"pending-(\d{6})", marker.name)
+        if old and marker.stat().st_size == 0:
+            # The first trial recorded only the attempt number.
+            waiting = int(old[1]) > len(history)
+        else:
+            previous = read_json(marker)
+            require(marker.name == marker_name(previous), "Pending transfer record changed")
+            # Once an earlier hash differs, this attempt belongs to another sequence.
+            waiting = history == previous[: len(history)]
+        if waiting:
+            pending = True
+        elif cleanup:
+            marker.unlink(missing_ok=True)
+    return pending
+
+
 def import_result(path, source):
     item = candidate.load(path, archived=True)
     require(source.name == "measurement.json", "Select measurement.json and keep raw.csv beside it")
     root = path / "power-history"
     root.mkdir(exist_ok=True)
-    old = attempts(path)
-    history = [digest(p / "measurement.json") for p in old]
+    dirs = attempts(path)
+    history, reports, result = checked_history(path, item, dirs)
     with tempfile.TemporaryDirectory(dir=root) as tmp:
         stage = Path(tmp) / "incoming"
         stage.mkdir()
-        shutil.copyfile(source, stage / "measurement.json")
-        shutil.copyfile(source.with_name("raw.csv"), stage / "raw.csv")
-        require(digest(stage / "measurement.json") not in history, "Attempt already imported")
-        result = evaluate(path, item, stage, history)
-        save_json(stage / "power-result.json", result)
-        stage.rename(root / f"attempt-{len(old) + 1:06d}")
-    save_json(path / "power-result.json", result)
+        measurement = stage / "measurement.json"
+        raw = stage / "raw.csv"
+        plan = package(path, item)
+        try:
+            shutil.copyfile(source, measurement)
+            data = read_attempt(measurement, plan)
+        except (json.JSONDecodeError, UnicodeError) as error:
+            # We cannot tell which attempt was lost. Do not fall back to an old pass.
+            remember_transfer(root, history)
+            raise ValueError("Unreadable measurement.json. Copy it and raw.csv again.") from error
+        number = data["attempt"]["number"]
+        previous = data["attempt"]["previous"]
+        shared = min(len(history), len(previous))
+        require(
+            number >= len(dirs) and previous[:shared] == history[:shared],
+            "This attempt conflicts with the imported history",
+        )
+        # Remember a later attempt even if its CSV has not arrived. A previous pass
+        # must not authorize an upload while the transfer is incomplete.
+        if number > len(dirs):
+            remember_transfer(root, previous)
+            require(number == len(dirs) + 1, f"Import attempt {len(dirs) + 1} first")
+        shutil.copyfile(source.with_name("raw.csv"), raw)
+        require(describe(raw) == data["files"]["raw"], "Copy raw.csv again from the same attempt")
+        if number == len(dirs):
+            require(
+                digest(measurement) == history[-1] and digest(raw) == result["raw_sha256"],
+                "Different files for an existing attempt",
+            )
+            check_summary(path, reports, repair=True)
+        else:
+            check_summary(path, reports)
+            result = evaluate(path, item, stage, history)
+            save_json(stage / "power-result.json", result)
+            stage.rename(root / f"attempt-{number:06d}")
+            save_json(path / "power-result.json", result)
+            history.append(result["measurement_sha256"])
     show(result)
+    if pending_transfer(path, history, cleanup=True):
+        print(f"[WAIT] Import attempt {number + 1} next. Upload is blocked.")
     return result
 
 
 def latest(path, item):
     dirs = attempts(path)
     require(dirs, "Upload blocked: missing idle power measurement")
-    history = [digest(p / "measurement.json") for p in dirs[:-1]]
-    result = evaluate(path, item, dirs[-1], history)
-    saved = read_json(dirs[-1] / "power-result.json")
-    require(saved == read_json(path / "power-result.json"), "Idle power evidence changed")
-    expected = result
-    if "cpu_warning_percent" not in saved and "cpu_warning_percent" in result:
-        # Verify the original warnings too, then display today's warnings without rewriting history.
-        previous = evaluate(path, item, dirs[-1], history, threshold=LEGACY_CPU_WARNING_PERCENT)
-        expected = dict(result, warnings=previous["warnings"])
-        del expected["cpu_warning_percent"]
-    require(saved == expected, "Idle power evidence changed")
+    history, reports, result = checked_history(path, item, dirs)
+    check_summary(path, reports)
+    require(
+        not pending_transfer(path, history),
+        "Incomplete transfer. Copy the missing files and import the remaining attempts in order.",
+    )
     return result
 
 
@@ -376,7 +502,10 @@ def require_pass(path, item):
 
 def status(path, item=None):
     if not attempts(path):
-        print("[WAIT] No idle power measurement imported.")
+        if pending_transfer(path, []):
+            print("[WAIT] Incomplete transfer. Import attempt 1 first. Upload is blocked.")
+        else:
+            print("[WAIT] No idle power measurement imported.")
         return
     show(latest(path, item or candidate.load(path, archived=True)))
 

@@ -249,8 +249,8 @@ class Power(unittest.TestCase):
         a = power.import_result(self.path, first)
         self.assertEqual(a["missing_conditions"], ["brightness"])
         power.require_pass(self.path, self.item)
-        with self.assertRaises(ValueError):
-            power.import_result(self.path, first)
+        self.assertEqual(power.import_result(self.path, first), a)
+        self.assertEqual(len(power.attempts(self.path)), 1)
         second = fixture(self.path, self.item, [digest(first)], {2: 1})
         b = power.import_result(self.path, second)
         self.assertEqual(b["verdict"], "fail")
@@ -258,6 +258,193 @@ class Power(unittest.TestCase):
         save_json(self.path / "power-result.json", a)
         with self.assertRaises(ValueError):
             power.require_pass(self.path, self.item)
+
+    def test_import_in_measurement_order_after_attempt_two_arrives_first(self):
+        first = fixture(self.path, self.item)
+        second = fixture(self.path, self.item, [digest(first)])
+        with self.assertRaisesRegex(ValueError, "attempt 1 first"):
+            power.import_result(self.path, second)
+        self.assertEqual(power.attempts(self.path), [])
+        self.assertFalse((self.path / "power-result.json").exists())
+        power.import_result(self.path, first)
+        with self.assertRaisesRegex(ValueError, "Incomplete transfer"):
+            power.require_pass(self.path, self.item)
+        power.import_result(self.path, second)
+        power.require_pass(self.path, self.item)
+        with self.assertRaises(ValueError):
+            power.import_result(self.path, first)
+        self.assertEqual(len(power.attempts(self.path)), 2)
+
+    def test_wrong_candidate_or_history_does_not_claim_an_attempt(self):
+        first = fixture(self.path, self.item)
+        power.import_result(self.path, first)
+        second = fixture(self.path, self.item, [digest(first)])
+        original = read_json(second)
+        for field, key, value in (
+            ("candidate", "sha", "a" * 40),
+            ("attempt", "previous", ["a" * 64]),
+            ("attempt", "number", 3),
+            ("attempt", "reason", "  "),
+        ):
+            with self.subTest(key=key):
+                data = deepcopy(original)
+                data[field][key] = value
+                save_json(second, data)
+                with self.assertRaises(ValueError):
+                    power.import_result(self.path, second)
+                self.assertEqual(len(power.attempts(self.path)), 1)
+                self.assertFalse(power.pending_transfer(self.path, [digest(first)]))
+        save_json(second, original)
+        power.import_result(self.path, second)
+        power.require_pass(self.path, self.item)
+
+    def test_out_of_order_attempt_from_another_sequence_cannot_block_this_one(self):
+        first = fixture(self.path, self.item)
+        unrelated = fixture(self.path, self.item, ["b" * 64])
+        with self.assertRaisesRegex(ValueError, "attempt 1 first"):
+            power.import_result(self.path, unrelated)
+        power.import_result(self.path, first)
+        power.require_pass(self.path, self.item)
+        self.assertFalse(list((self.path / "power-history").glob("pending-*")))
+
+    def test_first_trial_marker_only_blocks_missing_attempts(self):
+        first = fixture(self.path, self.item)
+        power.import_result(self.path, first)
+        root = self.path / "power-history"
+        (root / "pending-000001").touch()
+        power.require_pass(self.path, self.item)
+        (root / "pending-000002").touch()
+        with self.assertRaisesRegex(ValueError, "Incomplete transfer"):
+            power.require_pass(self.path, self.item)
+        power.import_result(self.path, fixture(self.path, self.item, [digest(first)]))
+        self.assertFalse(list(root.glob("pending-*")))
+
+    def test_two_out_of_order_sequences_do_not_replace_each_others_markers(self):
+        first = fixture(self.path, self.item)
+        second = fixture(self.path, self.item, [digest(first)])
+        good = second.read_bytes()
+        with self.assertRaisesRegex(ValueError, "attempt 1 first"):
+            power.import_result(self.path, second)
+        foreign = read_json(second)
+        foreign["attempt"]["previous"] = ["b" * 64]
+        save_json(second, foreign)
+        with self.assertRaisesRegex(ValueError, "attempt 1 first"):
+            power.import_result(self.path, second)
+        power.import_result(self.path, first)
+        with self.assertRaisesRegex(ValueError, "Incomplete transfer"):
+            power.require_pass(self.path, self.item)
+        second.write_bytes(good)
+        power.import_result(self.path, second)
+        power.require_pass(self.path, self.item)
+
+    def test_retry_a_truncated_copy_without_counting_an_extra_attempt(self):
+        first = fixture(self.path, self.item)
+        power.import_result(self.path, first)
+        summary = self.path / "power-result.json"
+        before = summary.read_bytes()
+        second = fixture(self.path, self.item, [digest(first)], {2: 1})
+        raw = second.with_name("raw.csv")
+        contents = raw.read_bytes()
+        raw.write_bytes(contents[:-4])
+        with self.assertRaisesRegex(ValueError, "raw.csv"):
+            power.import_result(self.path, second)
+        self.assertEqual(len(power.attempts(self.path)), 1)
+        self.assertEqual(summary.read_bytes(), before)
+        with self.assertRaisesRegex(ValueError, "Incomplete transfer"):
+            power.require_pass(self.path, self.item)
+        raw.write_bytes(contents)
+        self.assertEqual(power.import_result(self.path, second)["verdict"], "fail")
+        self.assertEqual(len(power.attempts(self.path)), 2)
+        with self.assertRaises(ValueError):
+            power.require_pass(self.path, self.item)
+
+    def test_record_failed_measurement_with_an_empty_csv(self):
+        first = fixture(self.path, self.item)
+        raw = first.with_name("raw.csv")
+        raw.write_bytes(b"")
+        record = read_json(first)
+        record.update(exit_code=1, segments=[], after=None)
+        record["files"]["raw"] = describe(raw)
+        save_json(first, record)
+        self.assertEqual(power.import_result(self.path, first)["verdict"], "invalid")
+        second = fixture(self.path, self.item, [digest(first)])
+        power.import_result(self.path, second)
+        power.require_pass(self.path, self.item)
+        self.assertEqual(digest(power.attempts(self.path)[0] / "measurement.json"), digest(first))
+
+    def test_recover_missing_and_stale_summary_after_interrupted_save(self):
+        summary = self.path / "power-result.json"
+        history = []
+
+        def interrupt(path, result):
+            if path == summary:
+                raise OSError("interrupted")
+            save_json(path, result)
+
+        for i in (1, 2):
+            source = fixture(self.path, self.item, history)
+            with patch.object(power, "save_json", side_effect=interrupt):
+                with self.assertRaisesRegex(OSError, "interrupted"):
+                    power.import_result(self.path, source)
+            self.assertEqual(len(power.attempts(self.path)), i)
+            with self.assertRaisesRegex(ValueError, "Incomplete import"):
+                power.require_pass(self.path, self.item)
+            archive = power.attempts(self.path)[-1]
+            original = digest(archive / "power-result.json")
+            power.import_result(self.path, archive / "measurement.json")
+            self.assertEqual(len(power.attempts(self.path)), i)
+            self.assertEqual(digest(summary), original)
+            self.assertEqual(digest(archive / "power-result.json"), original)
+            power.require_pass(self.path, self.item)
+            history.append(digest(source))
+
+    def test_retry_cannot_overwrite_a_changed_measurement_or_report(self):
+        source = fixture(self.path, self.item)
+        saved = power.import_result(self.path, source)
+        summary = self.path / "power-result.json"
+        archive = power.attempts(self.path)[0]
+        save_json(summary, dict(saved, verdict="fail"))
+        with self.assertRaisesRegex(ValueError, "evidence changed"):
+            power.import_result(self.path, source)
+        self.assertEqual(read_json(summary)["verdict"], "fail")
+        save_json(summary, saved)
+        save_json(source, dict(read_json(source), exit_code=1))
+        with self.assertRaisesRegex(ValueError, "Different files"):
+            power.import_result(self.path, source)
+        self.assertEqual(digest(archive / "measurement.json"), saved["measurement_sha256"])
+
+    def test_interruption_after_both_reports_are_saved(self):
+        first = fixture(self.path, self.item)
+
+        def stop_after_save(path, result):
+            save_json(path, result)
+            if path == self.path / "power-result.json":
+                raise InterruptedError("before marker cleanup")
+
+        with patch.object(power, "save_json", side_effect=stop_after_save):
+            with self.assertRaises(InterruptedError):
+                power.import_result(self.path, first)
+        marker = self.path / "power-history" / power.marker_name([])
+        self.assertTrue(marker.exists())
+        power.require_pass(self.path, self.item)
+        self.assertTrue(marker.exists())  # Checking the result is read-only.
+        power.import_result(self.path, first)
+        self.assertFalse(marker.exists())
+        self.assertEqual(len(power.attempts(self.path)), 1)
+
+    @unittest.skipUnless(sys.platform == "win32", "Windows file sharing rules")
+    def test_locked_summary_leaves_no_temporary_report(self):
+        first = fixture(self.path, self.item)
+        power.import_result(self.path, first)
+        second = fixture(self.path, self.item, [digest(first)])
+        summary = self.path / "power-result.json"
+        before = set(self.path.iterdir())
+        with summary.open("rb"), self.assertRaises(PermissionError):
+            power.import_result(self.path, second)
+        self.assertEqual(set(self.path.iterdir()), before)
+        self.assertEqual(len(power.attempts(self.path)), 2)
+        power.import_result(self.path, second)
+        power.require_pass(self.path, self.item)
 
     def test_recompute_from_raw_even_if_result_says_pass(self):
         first = fixture(self.path, self.item)
