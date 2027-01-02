@@ -142,3 +142,89 @@ fn a_root_comment_finds_its_own_build_without_a_recorder() {
     assert_eq!(targets.len(), 1);
     assert_eq!(targets[0].pdf, root.join("build/main.pdf"));
 }
+
+fn write_map(folder: &std::path::Path, job: usize) {
+    use std::io::Write;
+    let file = fs::File::create(folder.join(format!("{job}.synctex.gz"))).unwrap();
+    let mut gz = flate2::write::GzEncoder::new(file, flate2::Compression::default());
+    writeln!(gz, "SyncTeX Version:1\nInput:1:./main.tex\nContent:").unwrap();
+    gz.finish().unwrap();
+}
+
+#[test]
+fn visible_pdfs_do_not_use_the_synctex_header_limit() {
+    let dir = TempDir::new("separate maps");
+    let root = Location::Local(dir.0.clone());
+    fs::create_dir(dir.0.join("pdf")).unwrap();
+    fs::create_dir(dir.0.join("maps")).unwrap();
+    fs::write(dir.0.join("main.tex"), "").unwrap();
+    fs::write(
+        dir.0.join(".latexmkrc"),
+        "$out_dir = 'pdf';\n$aux_dir = 'maps';",
+    )
+    .unwrap();
+    let paths: Vec<_> = (0..9).map(|i| format!("pdf/{i}.pdf")).collect();
+    for (i, path) in paths.iter().enumerate() {
+        fs::write(dir.0.join(path), "").unwrap();
+        write_map(&dir.0.join("maps"), i);
+    }
+
+    let find = |visible: &std::collections::HashSet<String>| {
+        visibility::find(
+            &root,
+            &["main.tex".into()],
+            &Default::default(),
+            visible,
+            &Stop::default(),
+        )
+    };
+    assert_eq!(find(&Default::default()).len(), 8);
+    // Try every hidden file so the test does not depend on directory order.
+    for (i, hidden) in paths.iter().enumerate() {
+        let visible = paths.iter().filter(|p| *p != hidden).cloned().collect();
+        let found = find(&visible);
+        assert_eq!(found.len(), 1, "hidden: {hidden}");
+        assert_eq!(found[hidden], format!("maps/{i}.synctex.gz"));
+    }
+}
+
+#[test]
+fn shared_maps_count_once_toward_the_synctex_header_limit() {
+    let dir = TempDir::new("shared maps");
+    let root = Location::Local(dir.0.clone());
+    for folder in [".vscode", "maps", "first", "copy", "last"] {
+        fs::create_dir(dir.0.join(folder)).unwrap();
+    }
+    fs::write(dir.0.join("main.tex"), "").unwrap();
+    fs::write(
+        dir.0.join(".vscode/settings.json"),
+        r#"{
+        "latex-workshop.latex.tools": [
+            {"args":["-outdir=first","-auxdir=maps"]},
+            {"args":["-outdir=copy","-auxdir=maps"]},
+            {"args":["-outdir=last","-auxdir=maps"]}
+        ]
+    }"#,
+    )
+    .unwrap();
+    for i in 0..8 {
+        write_map(&dir.0.join("maps"), i);
+        let folders = if i < 4 {
+            &["first", "copy"][..]
+        } else {
+            &["last"][..]
+        };
+        for folder in folders {
+            fs::write(dir.0.join(format!("{folder}/{i}.pdf")), "").unwrap();
+        }
+    }
+    let found = visibility::find(
+        &root,
+        &["main.tex".into()],
+        &Default::default(),
+        &Default::default(),
+        &Stop::default(),
+    );
+    // The first eight PDF paths use only four maps. Four more maps still fit.
+    assert_eq!(found.len(), 12, "{found:?}");
+}
