@@ -56,7 +56,7 @@ Keep your documents open while you work. Nunjari does almost nothing when idle.
 
 > Less than 0.1 seconds of CPU time over three minutes with a PDF open, whether the window was visible or minimized.
 >
-> [Measurements](vault/nunjari-plan.md#v020-유휴-전력) on Windows 11, Intel Core i5-7200U.
+> [Measured with Nunjari 0.2.0](vault/nunjari-plan.md#v020-유휴-전력) on Windows 11, Intel Core i5-7200U.
 
 ### Work with your server
 

@@ -2,15 +2,43 @@
 
 ## Unreleased
 
+## [0.2.1](https://github.com/junetech/nunjari/releases/tag/v0.2.1)
+
+Nunjari 0.2.1 fixes missing pixels in PDF images and opens large JPEGs
+faster. You can keep your settings and file visibility rules from 0.2.0.
+
 ### Changed
 
 - Nunjari can use less memory after you search a long PDF. It no longer
   caches the decompressed contents of every page it searches.
+  [#32](https://github.com/junetech/nunjari/pull/32)
+- Large JPEGs open faster when scaled down to fit the window.
+  [#33](https://github.com/junetech/nunjari/pull/33)
+- When you scroll through long text or source files, Nunjari reuses
+  lines it has already drawn to reduce CPU work.
+  [#33](https://github.com/junetech/nunjari/pull/33)
 
 ### Fixed
 
-- Zooming out in a PDF no longer causes images to lose a row or column
-  of pixels.
+- Zooming out in a PDF could make an image skip a row or column of pixels.
+  Nunjari now draws every row and column of the scaled image.
+  [#32](https://github.com/junetech/nunjari/pull/32)
+
+### Requirements and known limitations
+
+- Tested on Windows 11 x64. Windows 10 is untested.
+- Git diffs and filtering based on `.gitignore` require Git on the machine
+  that hosts the repository.
+- Remote access requires Windows OpenSSH configured to connect without a
+  prompt. Automatic refresh of remote Git diffs also requires Python 3 on
+  the server.
+- Nunjari shows only the first frame of animated images. Some SVG elements
+  may look different or be missing.
+- In Markdown, an equation immediately after an HTML tag can appear as
+  plain text. Try adding a blank line after the tag.
+  [#23](https://github.com/junetech/nunjari/issues/23)
+- An image after a duplicate footnote definition can disappear from the
+  Markdown preview. [#24](https://github.com/junetech/nunjari/issues/24)
 
 ## [0.2.0](https://github.com/junetech/nunjari/releases/tag/v0.2.0)
 
