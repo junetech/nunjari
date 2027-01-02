@@ -642,6 +642,50 @@ pub mod tests {
         assert!(ends(&ended, all / 2), "still running");
     }
 
+    fn render_ramp(width: u32, height: u32) -> Page {
+        use std::fmt::Write;
+
+        // The gradient fills the left half of a page measuring 200 × 100 points.
+        let mut content =
+            format!("q 100 0 0 100 0 0 cm BI /W {width} /H {height} /BPC 8 /CS /G /F /AHx ID ");
+        for i in 0..width * height {
+            write!(content, "{:02x}", 2 * i).unwrap();
+        }
+        content.push_str("> EI Q");
+        let pdf = Pdf::new(pdf_with(&[&content])).ok().unwrap();
+        let job = Job {
+            document: 1,
+            page: 0,
+            width: 100,
+        };
+        let page = render(&pdf, &RenderCache::new(), job).unwrap();
+        assert_eq!((page.width, page.height), (100, 50));
+        page
+    }
+
+    fn check_ramp(shades: [u8; 50]) {
+        // At half size, adjacent shades should differ by about 4.
+        // Skipping a row or column makes the difference about 8.
+        for (i, pair) in shades.windows(2).enumerate() {
+            let step = pair[1].saturating_sub(pair[0]);
+            assert!((2..=6).contains(&step), "at pixel {i}: {pair:?}");
+        }
+    }
+
+    #[test]
+    fn shrinking_a_pdf_image_keeps_each_output_row() {
+        let page = render_ramp(1, 100);
+        let width = page.width as usize;
+        check_ramp(std::array::from_fn(|y| page.rgba[(y * width + 25) * 4]));
+    }
+
+    #[test]
+    fn shrinking_a_pdf_image_keeps_each_output_column() {
+        let page = render_ramp(100, 1);
+        let width = page.width as usize;
+        check_ramp(std::array::from_fn(|x| page.rgba[(25 * width + x) * 4]));
+    }
+
     #[test]
     fn loads_renders_and_reloads() {
         let dir = TempDir::new("한글 공백");

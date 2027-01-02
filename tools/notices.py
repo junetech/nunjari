@@ -46,7 +46,7 @@ RULE = "=" * 80
 REGISTRY_PACKAGE = re.compile(
     rb"registry[/\\](?:src[/\\])?[^/\\\x00\s]+[/\\]([\w-]+)-(\d+\.\d+\.\d+)[/\\]"
 )
-# Rust line comments, block comments, and nested "//" headers in pic-scale.
+# Match copyright notices in Rust comments, including lines with a second "//" prefix.
 COPYRIGHT = re.compile(
     rb"^[ \t]*(?://[/!]?|/\*+|\*+)[ \t]*(?://[ \t]*)?"
     rb"((?:Modifications )?Copyright[ \t]+(?!(?:and permission|notice|holder|license)\b)[^\r\n]+)",

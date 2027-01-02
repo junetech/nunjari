@@ -1,5 +1,17 @@
 # Nunjari release notes
 
+## Unreleased
+
+### Changed
+
+- Nunjari can use less memory after you search a long PDF. It no longer
+  caches the decompressed contents of every page it searches.
+
+### Fixed
+
+- Zooming out in a PDF no longer causes images to lose a row or column
+  of pixels.
+
 ## [0.2.0](https://github.com/junetech/nunjari/releases/tag/v0.2.0)
 
 Download `nunj.exe` for Windows x64 from **Assets** on the release page.

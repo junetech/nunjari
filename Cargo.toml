@@ -14,7 +14,7 @@ path = "src/main.rs"
 
 [dependencies]
 flate2 = "1.1"
-hayro = { git = "https://github.com/LaurenzV/hayro", rev = "b2a41ae0ee82d0c7bc4e30e836bd71b717748058" }
+hayro = { git = "https://github.com/LaurenzV/hayro", rev = "8204d8aaf7c4e80478d7da83807ce545fec69210" }
 # Pin all Rune crates to the same revision. See vault/rune-fork.md for the patches
 # on top of anomalyco/rune at 0c0db417a and how to verify them.
 #
@@ -76,9 +76,6 @@ windows = { version = "0.62", features = [
     "Win32_UI_WindowsAndMessaging",
 ] }
 windows-registry = "0.6"
-# Pin zune-jpeg to 0.5.17 because this revision of hayro fails to compile with 0.5.19.
-# Nunjari does not call zune-jpeg directly.
-zune-jpeg = { version = "=0.5.17", default-features = false }
 
 [features]
 capture-ui = ["rune/tooling"]
