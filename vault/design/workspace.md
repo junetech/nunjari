@@ -316,8 +316,8 @@ Rune이 기본으로 따르는 유니코드 줄바꿈
   "wordWrap": true,
   "koreanLineBreak": "letter",
   "splitDiff": false,
-  "showTexOutputPdfs": true,
   "showVisibilityHint": true,
+  "showTexOutputPdfs": true,
   "document": { "now": 10.5, "default": 10.5 },
   "code": { "now": 9, "default": 9 }
 }
