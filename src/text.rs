@@ -8,8 +8,8 @@ use std::sync::Arc;
 
 use rune::text::{font_epoch, measure};
 use rune::{
-    El, GrowthSpec, Key, KeyEvent, Mods, ScrollSpec, SelectedText, TextEdit, TextHighlight,
-    TextSelection, TextStyle, Tx, col, row, text,
+    El, Key, KeyEvent, Mods, ScrollSpec, SelectedText, TextEdit, TextHighlight, TextSelection,
+    TextStyle, Tx, col, row, text,
 };
 use rune_kit::search::Fold;
 use rune_kit::syntax::{Highlight, SyntaxTheme};
@@ -673,7 +673,6 @@ impl TextView {
             .key(LINES)
             .w_full()
             .selection_group(true)
-            .growth(GrowthSpec::default())
             .virtual_rows(
                 document.count(),
                 print.ty.mono.line_px(),
@@ -818,10 +817,16 @@ impl TextView {
                 let text = col().grow(1.0).min_w(0.0);
                 (row.px(SIDE).gap(GAP).child(number), text)
             }
-            // Keep line numbers visible while the text scrolls horizontally behind them.
+            // Pin the line numbers as soon as wrapping is turned off.
             false => {
-                let number = col().pl(SIDE).pr(GAP).fill(k.c.bg_base).child(number);
-                (row.pr(SIDE).child(number.sticky_left(0.0)), col().grow(1.0))
+                let gutter = col()
+                    .pl(SIDE)
+                    .pr(GAP)
+                    .fill(k.c.bg_base)
+                    .child(number)
+                    .sticky_left(0.0)
+                    .instant_changes();
+                (row.pr(SIDE).child(gutter), col().grow(1.0))
             }
         };
         row.child(text.child(code.build(k))).on_press_with(
