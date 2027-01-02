@@ -1,7 +1,7 @@
 //! Map PDF coordinates to TeX source lines and back.
 //!
-//! TeX records positions and source line numbers for boxes, spaces, and kerns in a `.synctex.gz`
-//! file next to the PDF. A space after a word normally identifies the line where that word ends.
+//! TeX records positions and source lines for boxes, spaces, and kerns in a `.synctex.gz` file,
+//! usually next to the PDF. A space after a word usually identifies the line where the word ends.
 //! TeX can assign the last source line of the paragraph to line-end spaces and gaps between Korean
 //! syllables. To estimate the source line of a word, use the smallest relevant line number to its
 //! right.
@@ -11,6 +11,8 @@
 //! boxes by their sizes.
 
 pub mod discover;
+mod outputs;
+use outputs::Target;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::Read;
@@ -388,11 +390,11 @@ impl Sync {
         pieces.map(|p| p.file).collect()
     }
 
-    /// Locate source files. If a recorded path no longer exists, look for the file relative to the
-    /// PDF directory. Use `exist` to check the candidates.
+    /// Prefer the path recorded by TeX. If it no longer exists, resolve the relative path
+    /// from the build directory or, for a PDF opened directly, from its parent directory.
     fn locate(
         &mut self,
-        pdf: &Location,
+        base: &Location,
         exist: impl FnOnce(&[Location]) -> Result<Vec<bool>, String>,
     ) -> Result<(), String> {
         let folder = |p: &str| p.rfind(['/', '\\']).map_or(0, |i| i + 1);
@@ -407,7 +409,7 @@ impl Sync {
             } else {
                 (format!("{root}{path}"), path.clone())
             };
-            let given = match pdf {
+            let given = match base {
                 Location::Local(_) => {
                     let path = Path::new(&given);
                     // A path of a server is not absolute on Windows.
@@ -415,12 +417,15 @@ impl Sync {
                 }
                 Location::Remote { host, .. } => Location::remote(host, &given),
             };
-            let beside = pdf.parent().join(&below).normal();
-            places.push((file, given.map_or(beside.clone(), Location::normal), beside));
+            let fallback = base.join(&below).normal();
+            places.push((
+                file,
+                given.map_or(fallback.clone(), Location::normal),
+                fallback,
+            ));
         }
         let given: Vec<_> = places.iter().map(|p| p.1.clone()).collect();
-        // Skip the existence check if every recorded path matches its PDF-relative
-        // alternative.
+        // Avoid an SSH request when every fallback resolves to the recorded path.
         let there = if places.iter().all(|p| p.1 == p.2) {
             vec![true; places.len()]
         } else {
@@ -428,7 +433,7 @@ impl Sync {
         };
         let places = places.into_iter().zip(there);
         self.places = places
-            .map(|((file, given, beside), there)| (file, if there { given } else { beside }))
+            .map(|((file, given, fallback), there)| (file, if there { given } else { fallback }))
             .collect();
         Ok(())
     }
@@ -761,25 +766,39 @@ pub fn find_word<'a>(
 type Answer = Result<Sync, String>;
 
 enum State {
+    Stale,
     Reading(Receiver<Answer>),
     Read(Answer),
 }
 
 /// SyncTeX data for each PDF, loaded on the first jump.
 #[derive(Default)]
-pub struct Links(Vec<(Location, State)>);
+pub struct Links {
+    cache: Vec<(Target, State)>,
+    // Keep only paths until the user selects a PDF.
+    choices: Vec<Target>,
+}
 
 impl Links {
-    /// Return the SyncTeX data for `pdf`. Return None while the file loads and call `wake` when
-    /// the worker finishes.
+    pub fn choose(&mut self, pdf: &Location) {
+        if let Some(target) = self.choices.drain(..).find(|t| t.pdf.same(pdf)) {
+            self.cache.retain(|(t, _)| !t.pdf.same(pdf));
+            self.cache.push((target, State::Stale));
+        }
+    }
+
+    /// Load on the first jump or after a rebuild. Return None while loading and call
+    /// `wake` when the worker finishes.
     pub fn get(&mut self, pdf: &Location, wake: &Wake) -> Option<&Answer> {
-        let at = self.0.iter().position(|l| l.0 == *pdf);
+        let at = self.cache.iter().position(|(t, _)| t.pdf.same(pdf));
         let at = at.unwrap_or_else(|| {
-            let state = State::Reading(start(pdf.clone(), wake.clone()));
-            self.0.push((pdf.clone(), state));
-            self.0.len() - 1
+            self.cache.push((Target::beside(pdf), State::Stale));
+            self.cache.len() - 1
         });
-        let state = &mut self.0[at].1;
+        let (target, state) = &mut self.cache[at];
+        if matches!(state, State::Stale) {
+            *state = State::Reading(start(target.clone(), wake.clone()));
+        }
         if let State::Reading(answer) = state {
             match answer.try_recv() {
                 Ok(answer) => *state = State::Read(answer),
@@ -791,47 +810,69 @@ impl Links {
             }
         }
         match state {
-            State::Reading(_) => None,
+            State::Stale | State::Reading(_) => None,
             State::Read(answer) => Some(answer),
         }
     }
 
-    /// Reload the SyncTeX file next to `pdf` on the next request.
-    pub fn forget(&mut self, pdf: &Location) {
-        self.0.retain(|l| l.0 != *pdf);
+    /// Keep the build paths but discard positions from the previous PDF.
+    pub fn invalidate(&mut self, pdf: &Location) {
+        if let Some((_, state)) = self.cache.iter_mut().find(|(t, _)| t.pdf.same(pdf)) {
+            *state = State::Stale;
+        }
     }
 
-    /// Tries again to read the files that could not be read.
+    pub fn forget(&mut self, pdf: &Location) {
+        self.cache.retain(|(t, _)| !t.pdf.same(pdf));
+    }
+
+    /// Clear the previous choices and retry failed reads on the next jump.
     pub fn forget_errors(&mut self) {
-        self.0.retain(|l| !matches!(l.1, State::Read(Err(_))));
+        self.choices.clear();
+        for (_, state) in &mut self.cache {
+            if matches!(state, State::Read(Err(_))) {
+                *state = State::Stale;
+            }
+        }
     }
 }
 
-/// Reads the file beside a PDF in a thread of its own.
-fn start(pdf: Location, wake: Wake) -> Receiver<Answer> {
+/// Read the selected SyncTeX file on a worker thread.
+fn start(target: Target, wake: Wake) -> Receiver<Answer> {
     let (tx, rx) = channel();
     // If the thread fails to start, the closed channel signals failure.
     let _ = std::thread::Builder::new()
         .name("synctex".into())
         .spawn(move || {
-            if tx.send(read(&pdf)).is_ok() {
+            if tx.send(read_for(&target, None)).is_ok() {
                 wake();
             }
         });
     rx
 }
 
-fn read(pdf: &Location) -> Answer {
-    read_for(pdf, None)
+impl Target {
+    fn beside(pdf: &Location) -> Self {
+        let base = pdf.parent();
+        let name = pdf.name();
+        let stem = name.rsplit_once('.').map_or(name.as_str(), |n| n.0);
+        Self {
+            pdf: pdf.clone(),
+            data: base.join(&format!("{stem}.synctex.gz")),
+            base,
+        }
+    }
 }
 
-/// During discovery, skip source file checks for unrelated documents.
-/// In particular this avoids an extra SSH call for each unrelated PDF.
-fn read_for(pdf: &Location, source: Option<&Location>) -> Answer {
-    let name = pdf.name();
-    let stem = name.rsplit_once('.').map_or(name.as_str(), |n| n.0);
-    let name = format!("{stem}.synctex.gz");
-    let packed = match load(&pdf.parent().join(&name), None, Some(PACKED)) {
+#[cfg(test)]
+fn read(pdf: &Location) -> Answer {
+    read_for(&Target::beside(pdf), None)
+}
+
+/// Skip the SSH existence check for unrelated documents during discovery.
+fn read_for(target: &Target, source: Option<&Location>) -> Answer {
+    let name = target.data.name();
+    let packed = match load(&target.data, None, Some(PACKED)) {
         Ok(Loaded::Data(_, packed)) => packed,
         Ok(_) => return Err(language::synctex_too_large(&name)),
         Err(e) if e.message == language::no_file() => {
@@ -855,7 +896,7 @@ fn read_for(pdf: &Location, source: Option<&Location>) -> Answer {
             return Ok(sync);
         }
     }
-    sync.locate(pdf, exist)?;
+    sync.locate(&target.base, exist)?;
     Ok(sync)
 }
 
@@ -1103,7 +1144,7 @@ pub mod tests {
         }
         let mut sync = made_of(&["b.tex", "gone.tex"]);
         let pdf = file("b.pdf");
-        sync.locate(&pdf, |given| Ok(vec![false; given.len()]))
+        sync.locate(&pdf.parent(), |given| Ok(vec![false; given.len()]))
             .unwrap();
         let look = |page, x, name, line| {
             let around = Around::new("the first job", 4);
@@ -1144,7 +1185,7 @@ pub mod tests {
         let places = |files: &[&str], pdf: &Location, there: bool| {
             let mut sync = made_of(files);
             let mut asked = 0;
-            sync.locate(pdf, |given| {
+            sync.locate(&pdf.parent(), |given| {
                 asked = given.len();
                 Ok(vec![there; given.len()])
             })

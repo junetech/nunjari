@@ -1,16 +1,16 @@
 //! Look for PDFs on a forward jump only if no open PDF maps the source line.
 //!
-//! A PDF named after the source is checked alone first. Only when it does not map the line are the
-//! PDFs in the folder of the source and its ancestors listed.
+//! Try a PDF with the same stem as the source first. If it does not map the selected line,
+//! search the source directory and its parents, then check the build settings.
 
-use super::{Links, State, Sync, Wake, read_for};
+use super::{Links, State, Sync, Target, Wake, outputs, read_for};
 use crate::language;
 use crate::source::Location;
 use crate::ssh::{self, Stop};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
 // Bound the number of compressed files a single click can fetch and decompress.
-const MAX_PAIRS: usize = 32;
+pub(super) const MAX_PAIRS: usize = 32;
 
 fn directories(source: &Location, roots: &[Location]) -> Vec<Location> {
     let mut dir = source.parent().normal();
@@ -194,7 +194,7 @@ impl Drop for Search {
 
 #[derive(Default)]
 struct Matches {
-    pdfs: Vec<Location>,
+    targets: Vec<Target>,
     /// Keep parsed data only for an unambiguous match.
     sync: Option<Sync>,
     /// Why there is no match, if more is known than that.
@@ -234,17 +234,21 @@ impl Search {
             Err(TryRecvError::Disconnected) => Err(language::synctex_not_read().to_owned()),
         };
         Some(answer.and_then(|found| {
-            if found.pdfs.is_empty() {
+            links.choices.clear();
+            if found.targets.is_empty() {
                 let problem = found.problem;
                 return self.fallback.take().unwrap_or_else(|| {
                     Err(problem.unwrap_or_else(|| language::no_pdf().to_owned()))
                 });
             }
-            if let (Some(sync), [pdf]) = (found.sync, found.pdfs.as_slice()) {
-                links.forget(pdf);
-                links.0.push((pdf.clone(), State::Read(Ok(sync))));
+            let pdfs = found.targets.iter().map(|t| t.pdf.clone()).collect();
+            if let (Some(sync), [target]) = (found.sync, found.targets.as_slice()) {
+                links.forget(&target.pdf);
+                links.cache.push((target.clone(), State::Read(Ok(sync))));
+            } else {
+                links.choices = found.targets;
             }
-            Ok(found.pdfs)
+            Ok(pdfs)
         }))
     }
 }
@@ -268,26 +272,33 @@ fn find(
     let mut matches = Matches::default();
     let mut problem = None;
     let mut has_source = false;
-    let mut check = |pdf: Location| match read_for(&pdf, Some(source)) {
-        Ok(sync) if sync.has(source) => {
-            has_source = true;
-            if !sync.areas(source, line).is_empty() {
-                matches.pdfs.push(pdf);
-                matches.sync = (matches.pdfs.len() == 1).then_some(sync);
-                return true;
+    let mut checked = Vec::<Target>::new();
+    let mut check = |matches: &mut Matches, target: Target| -> Result<(), String> {
+        if matches.targets.iter().any(|t| t.pdf.same(&target.pdf)) || checked.contains(&target) {
+            return Ok(());
+        }
+        if checked.len() == MAX_PAIRS {
+            return Err(language::too_many_pdfs().to_owned());
+        }
+        checked.push(target.clone());
+        match read_for(&target, Some(source)) {
+            Ok(sync) if sync.has(source) => {
+                has_source = true;
+                if !sync.areas(source, line).is_empty() {
+                    matches.targets.push(target);
+                    matches.sync = (matches.targets.len() == 1).then_some(sync);
+                }
             }
-            false
+            Err(e) if target.pdf.same(&beside) => problem = Some(e),
+            _ => {}
         }
-        Err(e) if pdf.same(&beside) => {
-            problem = Some(e);
-            false
-        }
-        _ => false,
+        Ok(())
     };
     let mut found = candidates(source, &dirs, !is_open(&beside), stop)?;
     let named = found.named.take();
     if let Some(pdf) = &named {
-        if check(pdf.clone()) {
+        check(&mut matches, Target::beside(pdf))?;
+        if !matches.targets.is_empty() {
             return Ok(matches);
         }
         found = candidates(source, &dirs, false, stop)?;
@@ -302,10 +313,20 @@ fn find(
             if stop.is_stopped() {
                 break;
             }
-            check(pdf);
+            check(&mut matches, Target::beside(&pdf))?;
+        }
+        if matches.targets.is_empty() && !stop.is_stopped() {
+            let mut targets = outputs::discover(source, &found.dirs, stop)?;
+            targets.sort_by_cached_key(|t| t.pdf.path());
+            for target in targets {
+                if stop.is_stopped() {
+                    break;
+                }
+                check(&mut matches, target)?;
+            }
         }
     }
-    if !matches.pdfs.is_empty() {
+    if !matches.targets.is_empty() {
         return Ok(matches);
     }
     // The PDF of the source can be open without SyncTeX data. Those outside the folders that were

@@ -957,6 +957,7 @@ impl App {
             }
             Some(Panel::Pdfs(pdfs)) => {
                 if let Some((from, line, path)) = pdfs.chosen() {
+                    self.links.choose(&path);
                     self.close_panel();
                     if self.tab(from).is_some() {
                         self.open_beside(from, path, tx);
@@ -1259,7 +1260,7 @@ impl App {
         // Invalidate cached SyncTeX data for PDFs that may have changed in hidden tabs.
         for tab in self.halves.iter().flat_map(|h| &h.tabs) {
             if matches!(&tab.viewer, Some(Viewer::Pdf(p)) if p.may_have_changed()) {
-                self.links.forget(&tab.path);
+                self.links.invalidate(&tab.path);
             }
         }
         self.start_jump(id, Aim::Page { line, pdf: None }, tx);
@@ -1635,7 +1636,7 @@ pub fn poll(s: &mut App, _: f64, tx: &mut Tx) -> bool {
             Some(Viewer::Pdf(p)) => {
                 let changed = p.poll(tx);
                 if p.take_replaced() {
-                    s.links.forget(&tab.path);
+                    s.links.invalidate(&tab.path);
                 }
                 if let Some(problem) = p.take_problem() {
                     s.notice = Some(language::reference_not_copied(&problem));
